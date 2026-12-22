@@ -55,11 +55,12 @@ lic aosp/compiler-rt-21.1.8.src/LICENSE.TXT compiler-rt.txt
 lic bc7/basis_universal/LICENSE basis_universal.txt
 lic bc7/basis_universal/NOTICE basis_universal-NOTICE.txt
 lic astc-encoder/LICENSE.txt astc-encoder.txt
-lic bc7/block_compression/block_compression-0.3.0/LICENSE block_compression.txt
+pon 644 tools/bc7/gpu/block_compression-LICENSE "$L/block_compression.txt"
+pon 644 tools/bc7/mesa/LICENSE "$L/mesa.txt"
 # libc de bionic: su NOTICE entero son 260 KB de toda la libc; aquí van las cabeceras de licencia de los ficheros que se usan.
-python3 -I - "$T/aosp/bionic/libc" "$T/mesa-26.3.2" "$R/$L" <<'EOF'
+python3 -I - "$T/aosp/bionic/libc" "$R/$L" <<'EOF'
 import os, re, sys
-libc, mesa, out = sys.argv[1:]
+libc, out = sys.argv[1:]
 def cabecera(f):
     t = open(f, errors="replace").read()
     m = re.search(r"/\*.*?\*/", t, re.S)
@@ -76,8 +77,6 @@ junta("bionic-libc.txt", "Ficheros de bionic/libc (AOSP, etiqueta ndk-r29) compi
       [g + f + ".c" for f in "gethex gmisc hd_init hexnan misc smisc strtod strtodg strtof strtord strtorQ sum ulp".split()] +
       [libc + "/upstream-netbsd/lib/libc/stdlib/rand_r.c", libc + "/upstream-netbsd/common/lib/libc/stdlib/random.c",
        libc + "/stdio/parsefloat.c"] + [libc + f"/bionic/{f}.cpp" for f in "rand strtol strtold wcstod fpclassify".split()])
-junta("mesa.txt", "Código de Mesa 26.3.2 que usa la conversión ASTC -> BC7 (tools/bc7): tablas de ASTC y el decodificador de la GPU:",
-      [mesa + "/src/util/texcompress_astc_luts.cpp", mesa + "/src/compiler/glsl/astc_decoder.glsl"])
 EOF
 
 [ -z "${SOLO_RAIZ:-}" ] || exit 0   # scripts/build.sh: se usa desde ahí, sin hacer el RPM

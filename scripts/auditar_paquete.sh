@@ -36,12 +36,12 @@ CACHE_BC7=${PB3_CACHE_BC7:-$HOME/.cache/payback3/bc7}
 { find "$BUILD/CMakeFiles/pb3.dir/generated" -name '*.o'; echo "$BUILD/libpb3.so"; for f in ${PB3_LIBPB3_EXTRA:-}; do echo "$f"; done; } > "$W/compilado.lst"
 # Referencias: software que no es el juego. NDK: el de reproduce.sh, solo para leer; todas sus bibliotecas aarch64.
 : "${NDK:?pon en NDK la carpeta del Android NDK r30}"
-PROPIO=$(git ls-files --cached --others --exclude-standard runtime tools scripts paquete)   # también lo nuevo aún sin commit
+PROPIO=$(git ls-files --cached --others --exclude-standard runtime tools scripts paquete ':!tools/bc7/mesa')   # también lo nuevo aún sin commit
 python3 -I -W ignore tools/auditoria/literales.py $PROPIO > "$W/literales.bin"
 { printf "%s\n" $PROPIO | sed "s|^|$PWD/|"; echo "$W/literales.bin"
   find "$TERCEROS/aosp/bionic/libc" "$TERCEROS/aosp/bionic/libm" "$TERCEROS/aosp/arm-optimized-routines" "$TERCEROS/aosp/llvm-libc/src" \
        "$TERCEROS/aosp/compiler-rt-21.1.8.src/lib/builtins" "$TERCEROS/bc7/basis_universal/transcoder" "$TERCEROS/astc-encoder/Source" \
-       "$TERCEROS/mesa-26.3.2/src/util" -type f -size -4M \( -name '*.[chS]' -o -name '*.cpp' -o -name '*.inc' -o -name 'LICENSE*' -o -name 'NOTICE*' -o -name 'COPYING*' \)
+       "$PWD/tools/bc7/mesa" -type f -size -4M \( -name '*.[chS]' -o -name '*.cpp' -o -name '*.inc' -o -name 'LICENSE*' -o -name 'NOTICE*' -o -name 'COPYING*' \)
   find "$BUILD/CMakeFiles/bc7conv.dir" -name '*.o'   # objetos de terceros del conversor (astcenc, basis_universal, Mesa)
   ls /usr/lib64/{libstdc++.so.6,libc.so.6,libm.so.6,libgcc_s.so.1,ld-linux-x86-64.so.2,libSDL3.so.0,libvulkan.so.1,libzstd.so.1,libpng16.so.16,libcapstone.so.5,libcrypto.so.3,libz.so.1} 2>/dev/null | xargs -r realpath
   ls /usr/lib/clang/*/lib/*/libclang_rt.builtins*.a 2>/dev/null || true

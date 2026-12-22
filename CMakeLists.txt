@@ -150,14 +150,13 @@ if(BIONIC_SRCS)
 endif()
 
 # ---------------------------------------------------------------- ASTC -> BC7 (M6)
-# Código de terceros (scripts/terceros.sh), todo Apache-2.0 o MIT: ver THIRD_PARTY.md.
+# Código de terceros (scripts/terceros.sh y, el de Mesa, tools/bc7/mesa), todo Apache-2.0 o MIT: ver THIRD_PARTY.md.
 set(TERCEROS ${CMAKE_SOURCE_DIR}/third_party CACHE PATH "fuentes de terceros")
-set(MESA_UTIL ${TERCEROS}/mesa-26.3.2/src/util)
-if(EXISTS ${TERCEROS}/bc7/basis_universal AND EXISTS ${TERCEROS}/astc-encoder/Source AND EXISTS ${MESA_UTIL})
+if(EXISTS ${TERCEROS}/bc7/basis_universal AND EXISTS ${TERCEROS}/astc-encoder/Source)
   file(GLOB ASTCENC_SRCS ${TERCEROS}/astc-encoder/Source/astcenc_*.cpp)
   list(FILTER ASTCENC_SRCS EXCLUDE REGEX "astcenccli|astcenc_fuzz")
-  add_library(bc7conv STATIC tools/bc7/bc7conv.cpp tools/bc7/bc7cache.cpp tools/bc7/bc7gpu.cpp ${MESA_UTIL}/texcompress_astc_luts.cpp ${TERCEROS}/bc7/basis_universal/transcoder/basisu_transcoder.cpp ${ASTCENC_SRCS})
-  target_include_directories(bc7conv PUBLIC tools/bc7 ${TERCEROS}/bc7/basis_universal PRIVATE ${TERCEROS}/astc-encoder/Source ${MESA_UTIL})
+  add_library(bc7conv STATIC tools/bc7/bc7conv.cpp tools/bc7/bc7cache.cpp tools/bc7/bc7gpu.cpp tools/bc7/mesa/texcompress_astc_luts.cpp ${TERCEROS}/bc7/basis_universal/transcoder/basisu_transcoder.cpp ${ASTCENC_SRCS})
+  target_include_directories(bc7conv PUBLIC tools/bc7 ${TERCEROS}/bc7/basis_universal PRIVATE ${TERCEROS}/astc-encoder/Source tools/bc7/mesa)
   set(SIMD -O3 -g0 -march=x86-64-v3 -fno-strict-aliasing)
   set_source_files_properties(${ASTCENC_SRCS} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-w" COMPILE_DEFINITIONS
     "ASTCENC_SSE=41;ASTCENC_AVX=2;ASTCENC_POPCNT=1;ASTCENC_F16C=1;ASTCENC_X86_GATHERS=1;ASTCENC_NEON=0;ASTCENC_SVE=0")

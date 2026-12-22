@@ -7,12 +7,13 @@ What this project uses that was written by others, where it comes from and under
 
 | Files | Origin | Licence |
 |---|---|---|
+| `tools/bc7/mesa/texcompress_astc_luts.cpp` and `.h` | `src/util/`, Mesa 26.3.2, unchanged. From `https://archive.mesa3d.org/mesa-26.3.2.tar.xz`, sha256 `a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d` | MIT (`tools/bc7/mesa/LICENSE`) |
 | `tools/bc7/gpu/astc_decode.wgsl` and `.spv` | WGSL port of `src/compiler/glsl/astc_decoder.glsl` and tables from `src/util/texcompress_astc_luts.cpp`, Mesa 26.3.2 | MIT (notice 1) |
-| `tools/bc7/gpu/bc7_encode.spv`; edited excerpts in `generar.py` | `block_compression` 0.3.0 (crates.io), itself a port of Intel's ISPC Texture Compressor | MIT (notice 2) |
+| `tools/bc7/gpu/bc7_encode.spv`; edited excerpts in `generar.py` | `block_compression` 0.3.0 (crates.io), itself a port of Intel's ISPC Texture Compressor | MIT (notice 2 and `tools/bc7/gpu/block_compression-LICENSE`) |
 | `murmur3` in `tools/bc7/bc7cache.cpp` | MurmurHash3 by Austin Appleby | Public domain |
 | `runtime/sigs.inc`, `runtime/jni_names.inc`, `runtime/android/vk_fields.inc` | Function and field names and argument types listed from the public Android NDK, JNI and Vulkan headers. Interface facts, no code | Upstream headers: Apache-2.0 and BSD |
 
-The two `.spv` files are the only binaries in git. `tools/bc7/gpu/generar.py` rebuilds them with naga 31.0.1.
+The two `.spv` files are the only binaries in git. `tools/bc7/gpu/generar.py` rebuilds them with naga 31.0.1 and the `block_compression` source from `scripts/terceros.sh --todo`.
 
 ## Downloaded and compiled into the program
 
@@ -24,9 +25,28 @@ The two `.spv` files are the only binaries in git. `tools/bc7/gpu/generar.py` re
 | [compiler-rt](https://github.com/llvm/llvm-project) | 21.1.8 | libbionic (128-bit `long double`) | Apache-2.0 WITH LLVM-exception; two files MIT OR NCSA |
 | [Basis Universal](https://github.com/BinomialLLC/basis_universal) | `c9891ef68870` | BC7 encoder on the CPU | Apache-2.0, with NOTICE |
 | [astc-encoder](https://github.com/ARM-software/astc-encoder) | `506714d329c5` | ASTC decoder on the CPU | Apache-2.0 |
-| [Mesa](https://mesa3d.org) | 26.3.2 | `texcompress_astc_luts.cpp` | MIT |
 
-`scripts/terceros.sh --bancos` also downloads bc7enc_rdo (MIT or public domain) and ISPCTextureCompressor (MIT), used only by an encoder benchmark.
+Only the folders that are compiled, and the licences, are downloaded. Measured in December 2026, in MiB (network traffic includes git and TLS overhead; disk is what `du` reports):
+
+| Component | Network | Disk | Folders |
+|---|---|---|---|
+| bionic | 2.6 | 14.0 | `libm`, parts of `libc` |
+| arm-optimized-routines | 0.3 | 0.6 | `math`, without subfolders except `include` |
+| llvm-libc | 0.4 | 3.1 | `hdr`, `include`, `src/stdlib`, parts of `src/__support` |
+| compiler-rt | 2.5 | 2.2 | `lib/builtins` (the whole archive is downloaded) |
+| Basis Universal | 0.9 | 5.2 | `transcoder`, two zstd headers |
+| astc-encoder | 0.4 | 2.4 | `Source/astcenc*` |
+| **Total** | **7.1** | **27.5** | |
+
+`scripts/terceros.sh --todo` adds 0.7 MiB (4.9 on disk) that the normal build does not use:
+
+| Component | Version | Used for | Licence |
+|---|---|---|---|
+| [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) | `b9438627eef7` | encoder benchmark (`bench_bc7`) | MIT or public domain |
+| [ISPCTextureCompressor](https://github.com/GameTechDev/ISPCTextureCompressor) | `79ddbc90334f` | encoder benchmark | MIT |
+| [block_compression](https://crates.io/crates/block_compression) | 0.3.0 | rebuilding `bc7_encode.spv` | MIT |
+| Basis Universal, `encoder/basisu_bc7e_scalar.*` | as above | encoder benchmark | Apache-2.0 |
+| astc-encoder, the rest of `Source` | as above | `astcenc`, for the Vulkan ASTC test in `scripts/reproduce.sh` | Apache-2.0; `ThirdParty` has its own notices |
 
 ### libbionic in detail
 

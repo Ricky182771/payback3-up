@@ -38,7 +38,7 @@ paquete, juego, compilado, ref = lee("paquete.lst"), lee("juego.lst"), lee("comp
 rel = lambda p: p.split("/rpm/", 1)[-1]
 es_codigo = lambda g: g.endswith((".apk", ".so")) and ("arm64_v8a" in g or g.endswith(".so")) or "/recomp/all/" in g
 RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/"
-es_git = lambda r: r.startswith(RAIZ) and "/build-" not in r and "/third_party/" not in r or r.endswith("literales.bin")   # build-*: objetos de terceros
+es_git = lambda r: r.startswith(RAIZ) and "/build-" not in r and "/third_party/" not in r and "/bc7/mesa/" not in r or r.endswith("literales.bin")   # build-*: objetos de terceros
 SOS = [(open(f, "rb").read(), [tuple(int(x) if x.isdigit() else x for x in l.split()) for l in open(f + ".secciones")])
        for f in lee("sos.lst")]   # los .so de los APK, con sus secciones
 
@@ -242,7 +242,7 @@ for o, n, veces, p, pp, g in frag:
         c = "R2 tabla genérica (progresión, enteros pequeños)"
     elif (x := cubierto(o, n, lambda r: not es_git(r)))[0]:
         r = x[1]
-        c = ("R3 bibliotecas aarch64 del NDK" if "android-ndk" in r else "R3 fuentes de terceros o sus objetos" if "/src/" in r or "bc7conv.dir" in r
+        c = ("R3 bibliotecas aarch64 del NDK" if "android-ndk" in r else "R3 fuentes de terceros o sus objetos" if "/src/" in r or "/bc7/mesa/" in r or "bc7conv.dir" in r
              else "R3 licencias e iconos del sistema" if r.startswith("/usr/share/") else "R3 bibliotecas de Fedora")
     elif es_codigo(g) and (x := cubierto(o, n, es_git))[0]:
         c, r = "R4 código del port (git), frente al código del juego", x[1]

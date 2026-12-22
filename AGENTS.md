@@ -28,7 +28,7 @@ libpb3.so + runtime/ + libbionic ─ pb3_m4 ─ SDL3 window, Vulkan, audio
 | `runtime/` | Guest context and helpers (`recomp_rt.hpp`), ELF loader, libc shims, threads, locks |
 | `runtime/android/` | JNI, activity life cycle, looper, assets, OpenSL ES, Vulkan and the ASTC → BC7 layer |
 | `tools/run/` | The executable: window, config (`port.toml`), audio, input, on-screen interface |
-| `tools/bc7/` | Texture conversion, disk cache and GPU shaders |
+| `tools/bc7/` | Texture conversion, disk cache and GPU shaders. `mesa/` is third-party code, copied unchanged |
 | `tools/libc/`, `tools/libm/` | libbionic build and the probes that compare it with a phone |
 | `tools/lanzador/`, `paquete/` | Launcher and RPM packaging |
 | `tests/`, `scripts/` | Tests, and scripts that build, run, measure and audit |
@@ -47,12 +47,14 @@ Generated files (never in git): `generated/<version>/` (headers and recompiled C
 ## Build
 
 ```sh
-scripts/terceros.sh    # third-party sources, once (the only step that uses the network)
+scripts/terceros.sh    # third-party sources, once: 7 MB download, 28 MB on disk (the only step that uses the network)
 scripts/build.sh       # needs no game files; leaves ./payback3
 ./payback3 FOLDER_WITH_YOUR_APKS
 ```
 
 - Do not use more than `-j3` on machines with 8 GB of RAM or less. One clang process needs up to about 530 MB on the game's code.
+- `scripts/terceros.sh` downloads only the folders that `build.sh` compiles. If the build needs another file, add its folder to that script. `--todo` adds
+  1 MB for the encoder benchmark, the Vulkan ASTC test and rebuilding the `.spv` shaders, and works on top of a normal download.
 - `build.sh` links against an empty table (`generated/<version>/juego_vacio.cpp`) in place of the game. The launcher compiles the real library with the user's APK.
 - After changing `runtime/`, `tools/recomp/` or `recomp_rt.hpp`, run `scripts/build.sh` again and then `./payback3 --reconstruir`.
 - Useful variables: `PB3_TRABAJOS` (parallel jobs), `PB3_SOLO_PREPARAR=1` (prepare without opening the game), `PB3_INPUT_PLAY` (input script, `docs/GUION.md`),

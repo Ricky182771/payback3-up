@@ -52,7 +52,7 @@ Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs:
 
 | Step | Time | Disk |
 |---|---|---|
-| Downloading third-party sources | under 1 minute, depends on your connection | 700 MB |
+| Downloading third-party sources (7 MB over the network) | about 20 s, depends on your connection | 28 MB |
 | Building the port | 1 min 20 s | 80 MB |
 | Preparing the game (first run only) | about 8 min 30 s | 750 MB, plus your APK files (190 MB) |
 
@@ -79,11 +79,11 @@ Do not share these files.
 ```sh
 git clone https://github.com/Ricky182771/payback3-up ~/payback3-up        # the address of this repository
 cd ~/payback3-up
-scripts/terceros.sh                           # downloads third-party sources into third_party/
+scripts/terceros.sh                           # downloads third-party sources into third_party/ (7 MB)
 scripts/build.sh                              # builds the port and creates ./payback3
 ```
 
-None of this needs the game files.
+None of this needs the game files. If the download is interrupted, run `scripts/terceros.sh` again: it keeps what was already complete.
 
 ## Usage
 

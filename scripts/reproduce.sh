@@ -10,10 +10,10 @@
 #
 # Requisitos: los del README y además (capstone-devel, clang, lld, cmake, ninja,
 # opus-devel, python3-unicorn, llvm, vulkan-loader-devel, Ghidra 12.1.4 + JDK 21, Android NDK r30
-# en GHIDRA_HOME y NDK, astcenc compilado en $TERCEROS/astc-encoder). ccache se usa si está instalado.
+# en GHIDRA_HOME y NDK, astcenc compilado en $TERCEROS/astc-encoder, de scripts/terceros.sh --todo). ccache se usa si está instalado.
 # M4 además: SDL3-devel, vulkan-validation-layers, perf. Los pasos 19-22 EJECUTAN el juego recompilado
 # en una ventana (hace falta sesión gráfica), siempre con scripts/m4_run.sh: LOG de memoria y límite de GPU.
-# M6 además: ispc (solo el banco de codificadores), ffmpeg, ImageMagick, libpng-devel y las fuentes de scripts/terceros.sh (eso sí usa la red, una vez).
+# M6 además: ispc (solo el banco de codificadores), ffmpeg, ImageMagick, libpng-devel y las fuentes de scripts/terceros.sh --todo (eso sí usa la red, una vez).
 # M8 además: rpm-build y cpio (el RPM, sin instalarlo), y las fuentes de AOSP de scripts/terceros.sh (libbionic se compila de ellas).
 # La red no se usa. En el teléfono solo se tocan /data/local/tmp/pb3m2/, pb3m3/ y pb3m4/, que se borran.
 set -euo pipefail
