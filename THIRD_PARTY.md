@@ -1,7 +1,7 @@
 # Third-party code
 
 What this project uses that was written by others, where it comes from and under which licence. "Downloaded" sources are fetched by
-`scripts/terceros.sh` at the pinned version shown here and are not stored in this repository. The licence of this project's own code is still to be decided.
+`scripts/terceros.sh` at the pinned version shown here and are not stored in this repository.
 
 ## Included in this repository
 

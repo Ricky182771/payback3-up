@@ -3,6 +3,10 @@
 **Payback 3 UP (Unofficial Port)** (paquete `payback3`) es un proyecto no oficial para jugar en Linux a Payback 3, un juego de Apex Designs Entertainment Ltd. para
 Android. No está relacionado con Apex Designs ni tiene su aprobación. "Payback" y el juego son de sus autores.
 
+The port runs only the game's native code. The Android app's Java side,
+including its Google Play license check, is not run. Use this project only
+with a copy you obtained legitimately from Google Play.
+
 ## Qué hay en el paquete y qué no
 
 - El repositorio y el paquete **no contienen nada del juego**: ni el APK, ni sus gráficos, sonidos o textos, ni su código (ni en ARM ni
