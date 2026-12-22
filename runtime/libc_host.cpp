@@ -98,21 +98,48 @@ FWD(nanosleep) FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(renam
 FWD(usleep) FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
 FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(localtime) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
 FWD(ferror) FWD(fgets) FWD(fileno) FWD(fputc) FWD(fread) FWD(fseek) FWD(fseeko) FWD(ftell) FWD(ftello) FWD(rewind)
-FWD(fopen) FWD(opendir) FWD(readdir) FWD(closedir) FWD(open_memstream)
+FWD(fopen) FWD(opendir) FWD(closedir) FWD(open_memstream)
+#ifndef _WIN32
+FWD(readdir)
+#endif
 #undef FWD
 // Las de <cstring>/<cwchar> con sobrecargas C++ (const/no const): se elige la de C.
 void sh_strpbrk(Ctx* c) { fwd(c, "strpbrk", reinterpret_cast<void*>(static_cast<char* (*)(char*, const char*)>(&::strpbrk))); }
-void sh_wmemchr(Ctx* c) { fwd(c, "wmemchr", reinterpret_cast<void*>(static_cast<wchar_t* (*)(const wchar_t*, wchar_t, size_t)>(&::wmemchr))); }
+#ifdef _WIN32
+// En mingw wmemchr está sobrecargada (const y no const); se elige la de C con un wrapper.
+static wchar_t* sh_wmemchr_c(const wchar_t* p, wchar_t c, size_t n) { return const_cast<wchar_t*>(::wmemchr(p, c, n)); }
+#endif
+void sh_wmemchr(Ctx* c) {
+#ifdef _WIN32
+    fwd(c, "wmemchr", reinterpret_cast<void*>(&sh_wmemchr_c));
+#else
+    fwd(c, "wmemchr", reinterpret_cast<void*>(static_cast<wchar_t* (*)(const wchar_t*, wchar_t, size_t)>(&::wmemchr)));
+#endif
+}
 // GNU strerror_r (la que declaran las cabeceras de bionic con _GNU_SOURCE): devuelve char*.
 void sh_strerror_r(Ctx* c) { c->x[0] = reinterpret_cast<uint64_t>(::strerror_r((int)c->x[0], reinterpret_cast<char*>(c->x[1]), c->x[2])); }
 
 // open(path, flags, mode): O_DIRECTORY/O_NOFOLLOW/O_DIRECT/O_LARGEFILE tienen otros valores en arm64.
 void sh_open(Ctx* c) {
+#ifdef _WIN32
+    // O_* de bionic arm64 (el invitado): 0x40 CREATE, 0x80 EXCL, 0x200 TRUNC, 0x400 APPEND,
+    // 0x4000 DIRECTORY. Los de la CRT de Windows son otros y además hace falta _O_BINARY.
+    uint32_t f = (uint32_t)c->x[1];
+    int h = _O_BINARY | (int)(f & 3u);
+    if (f & 0x40) h |= _O_CREAT;
+    if (f & 0x80) h |= _O_EXCL;
+    if (f & 0x200) h |= _O_TRUNC;
+    if (f & 0x400) h |= _O_APPEND;
+    if (f & 0x4000) { errno = EISDIR; c->x[0] = (uint32_t)-1; return; }
+    int fd = ::open(reinterpret_cast<const char*>(c->x[0]), h, (int)c->x[2]);
+    c->x[0] = (uint32_t)fd;
+#else
     uint32_t f = (uint32_t)c->x[1], h = f & ~0x3C000u;
     if (f & 0x4000) h |= O_DIRECTORY;
     if (f & 0x8000) h |= O_NOFOLLOW;
     if (f & 0x10000) h |= O_DIRECT;
     c->x[0] = (uint32_t)::open(reinterpret_cast<const char*>(c->x[0]), (int)h, (mode_t)c->x[2]);
+#endif
 }
 // stat(path, struct stat*): diseño de asm-generic (arm64), 128 bytes.
 void sh_stat(Ctx* c) {
@@ -129,14 +156,46 @@ void sh_stat(Ctx* c) {
         st<uint32_t>(p + 28, sb.st_gid);
         st<uint64_t>(p + 32, sb.st_rdev);
         st<int64_t>(p + 48, sb.st_size);
+#ifdef _WIN32
+        st<int32_t>(p + 56, 4096);
+        st<int64_t>(p + 64, ((int64_t)sb.st_size + 511) / 512);
+        st<int64_t>(p + 72, (int64_t)sb.st_atime); st<int64_t>(p + 80, 0);
+        st<int64_t>(p + 88, (int64_t)sb.st_mtime); st<int64_t>(p + 96, 0);
+        st<int64_t>(p + 104, (int64_t)sb.st_ctime); st<int64_t>(p + 112, 0);
+#else
         st<int32_t>(p + 56, (int32_t)sb.st_blksize);
         st<int64_t>(p + 64, sb.st_blocks);
         st<int64_t>(p + 72, sb.st_atim.tv_sec); st<int64_t>(p + 80, sb.st_atim.tv_nsec);
         st<int64_t>(p + 88, sb.st_mtim.tv_sec); st<int64_t>(p + 96, sb.st_mtim.tv_nsec);
         st<int64_t>(p + 104, sb.st_ctim.tv_sec); st<int64_t>(p + 112, sb.st_ctim.tv_nsec);
+#endif
     }
     c->x[0] = (uint32_t)r;
 }
+#ifdef _WIN32
+// readdir con struct dirent de bionic arm64: d_ino 8, d_off 8, d_reclen 2, d_type 1,
+// d_name en +19. El de mingw tiene otro diseño (d_ino 4, d_namlen 2, d_name en +4).
+struct BionicDirent {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[256];
+};
+void sh_readdir(Ctx* c) {
+    thread_local BionicDirent de;
+    struct dirent* e = ::readdir(reinterpret_cast<DIR*>(c->x[0]));
+    if (!e) { c->x[0] = 0; return; }
+    size_t n = std::strlen(e->d_name);
+    if (n > 255) n = 255;
+    std::memset(&de, 0, sizeof de);
+    de.d_reclen = (uint16_t)(19 + n + 1);
+    // d_type: se deduce del nombre solo para "." y ".." (el resto, DT_UNKNOWN: el juego hace stat).
+    de.d_type = (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) ? 4 : 0;
+    std::memcpy(de.d_name, e->d_name, n);
+    c->x[0] = reinterpret_cast<uint64_t>(&de);
+}
+#endif
 // vasprintf(char** out, fmt, va_list) / vfprintf(FILE*, fmt, va_list)
 // shortcut: el búfer sale de malloc del anfitrión; en modo oráculo (heap "bump") no se usa.
 void sh_vasprintf(Ctx* c) {

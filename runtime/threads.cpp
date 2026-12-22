@@ -56,7 +56,11 @@ struct ThreadState {
 thread_local ThreadState t_state;
 
 Ctx* make_ctx(void** stack_out, BionicTls** tls_out) {
+#ifdef _WIN32
+    Ctx* c = static_cast<Ctx*>(win_aligned_alloc(64, sizeof(Ctx)));
+#else
     Ctx* c = static_cast<Ctx*>(std::aligned_alloc(64, sizeof(Ctx)));
+#endif
     std::memset(c, 0, sizeof *c);
     // Modo oráculo: la primera pila va donde la del oráculo (por si algo guarda su dirección).
     static std::atomic<bool> first{true};
@@ -67,7 +71,11 @@ Ctx* make_ctx(void** stack_out, BionicTls** tls_out) {
     c->stack_lo = reinterpret_cast<uint64_t>(st);
     c->stack_hi = c->stack_lo + kStack;
     c->sp = c->stack_hi - 64;
+#ifdef _WIN32
+    auto* tls = static_cast<BionicTls*>(win_aligned_alloc(64, sizeof(BionicTls)));
+#else
     auto* tls = static_cast<BionicTls*>(std::aligned_alloc(64, sizeof(BionicTls)));
+#endif
     std::memset(tls, 0, sizeof *tls);
     tls->slot_bionic_tls = reinterpret_cast<uint64_t>(tls->fake_bionic_tls);
     tls->slot[1] = reinterpret_cast<uint64_t>(tls->fake_pthread_internal);
@@ -103,8 +111,13 @@ ThreadState::~ThreadState() {
         if (!any) break;
     }
     munmap(stack, kStack);
+#ifdef _WIN32
+    win_free(tls);
+    win_free(ctx);
+#else
     std::free(tls);
     std::free(ctx);
+#endif
 }
 
 // ---------------------------------------------------------------- argumentos (ABI AArch64)
@@ -255,12 +268,23 @@ void sh___cxa_atexit(Ctx* c) {
 void sh_qsort(Ctx* c) {
     struct Cmp { Ctx* c; uint64_t fn; };
     Cmp cmp{c, X(c, 3)};
+#ifdef _WIN32
+    // mingw no tiene qsort_r (GNU): el contexto viaja en un thread_local.
+    static thread_local Cmp* t_cmp;
+    t_cmp = &cmp;
+    std::qsort(reinterpret_cast<void*>(X(c, 0)), X(c, 1), X(c, 2), [](const void* a, const void* b) {
+        Cmp* k = t_cmp;
+        return (int)(int32_t)call(k->c, k->fn, (uint64_t)a, (uint64_t)b);
+    });
+    t_cmp = nullptr;
+#else
     qsort_r(reinterpret_cast<void*>(X(c, 0)), X(c, 1), X(c, 2),
             [](const void* a, const void* b, void* u) {
                 auto* k = static_cast<Cmp*>(u);
                 return (int)(int32_t)call(k->c, k->fn, (uint64_t)a, (uint64_t)b);
             },
             &cmp);
+#endif
 }
 
 // __cxa_throw(objeto, type_info*, destructor): las excepciones C++ del invitado no se soportan

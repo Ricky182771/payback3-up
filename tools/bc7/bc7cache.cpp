@@ -79,7 +79,7 @@ bool write_all(int fd, const void* p, size_t n) {
 }
 // 1: correcta y en out (bc7_bytes); 0: no existe; -1: dañada.
 int load(const std::string& path, const Header& want, uint8_t* out) {
-    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_BINARY);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     size_t n = bc7_bytes((int)want.w, (int)want.h);
     Header h;
@@ -94,11 +94,17 @@ bool store(const std::string& dir, const std::string& name, Header h, const uint
     size_t n = bc7_bytes((int)h.w, (int)h.h);
     h.payload = murmur3(data, n, 1);
     std::string tmp = dir + "/" + name + ".tmp." + std::to_string(getpid()) + "." + std::to_string(serial++);
-    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_BINARY, 0644);
     if (fd < 0) return false;
     bool ok = write_all(fd, &h, sizeof h) && write_all(fd, data, n) && !fsync(fd);
     ok = !close(fd) && ok;
-    if (!ok || std::rename(tmp.c_str(), (dir + "/" + name).c_str())) { unlink(tmp.c_str()); return false; }
+    if (!ok) { unlink(tmp.c_str()); return false; }
+    {
+        // rename de POSIX sustituye el destino; en Windows std::rename de la CRT falla si existe.
+        std::error_code ec;
+        fs::rename(tmp, dir + "/" + name, ec);
+        if (ec) { unlink(tmp.c_str()); return false; }
+    }
     if (int d = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); d >= 0) fsync(d), close(d);
     return true;
 }
@@ -110,11 +116,11 @@ Cache::Cache(const std::string& dir) : dir_(dir + "/" + kEncoderName) {
     std::error_code ec;   // sin carpeta se sigue convirtiendo, solo que no se guarda
     fs::create_directories(dir_, ec);
     for (auto it = fs::directory_iterator(dir_, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        std::string n = it->path().filename();
+        std::string n = it->path().filename().string();
         size_t t = n.find(".tmp.");
         if (t == n.npos) continue;
         int pid = std::atoi(n.c_str() + t + 5);
-        if (pid <= 0 || (kill(pid, 0) && errno == ESRCH)) unlink(it->path().c_str());
+        if (pid <= 0 || (kill(pid, 0) && errno == ESRCH)) unlink(it->path().string().c_str());
     }
 }
 
@@ -152,19 +158,19 @@ int Cache::check(bool fix, int* total, uint64_t* bytes) const {
     int bad = 0;
     *total = 0, *bytes = 0;
     for (auto& e : fs::directory_iterator(dir_)) {
-        std::string n = e.path().filename();
+        std::string n = e.path().filename().string();
         if (n.find(".tmp.") != n.npos) continue;
         ++*total, *bytes += e.file_size();
         Header h{};
-        int fd = open(e.path().c_str(), O_RDONLY | O_CLOEXEC);
+        int fd = open(e.path().string().c_str(), O_RDONLY | O_CLOEXEC | O_BINARY);
         bool ok = fd >= 0 && read_all(fd, &h, sizeof h) && !std::memcmp(h.magic, kMagic, 8) && h.w && h.h && h.w <= 16384 && h.h <= 16384 && n == hex(h.key) + ".bc7";
         if (fd >= 0) close(fd);
         std::vector<uint8_t> buf(ok ? bc7_bytes((int)h.w, (int)h.h) : 0);
-        ok = ok && load(e.path(), h, buf.data()) == 1;
+        ok = ok && load(e.path().string(), h, buf.data()) == 1;
         if (ok) continue;
         bad++;
         std::printf("dañada: %s\n", n.c_str());
-        if (fix) unlink(e.path().c_str());
+        if (fix) unlink(e.path().string().c_str());
     }
     return bad;
 }

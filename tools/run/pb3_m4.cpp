@@ -143,7 +143,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "uso: %s libpayback3.so libbionic.so ASSETS OUT [segundos=60]\n", argv[0]);
         return 1;
     }
+#ifdef _WIN32
+    std::string home = pb3_home_env();
+#else
     std::string home = std::getenv("HOME") ? std::getenv("HOME") : ".";
+#endif
     auto env = [&](const char* k, const std::string& d) { const char* v = std::getenv(k); return std::string(v ? v : d.c_str()); };
     rt::android::Paths p;
     p.internal_data = env("PB3_DATA", home + "/.local/share/payback3");
@@ -168,7 +172,9 @@ int main(int argc, char** argv) {
 
     // Vulkan antes que SDL: con texturas = "astc_emulado", vk_require_astc tiene que estar puesto cuando se carga el driver.
     rt::android::vk_load();
+#ifndef _WIN32
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+#endif
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "[sdl] SDL_Init: %s\n", SDL_GetError()); return 1; }
     rt::android::Device& dev = rt::android::device();
@@ -208,7 +214,7 @@ int main(int argc, char** argv) {
         rt::android::set_java_method(m, [game_cache](auto&) { return rt::android::JavaResult{0, game_cache}; });
     // La identidad de esa caché es un hash de la ruta, el tamaño y la fecha del APK; sin él no guarda nada. PB3_APK: la copia
     // estable del APK base que deja el lanzador (ruta y fecha fijas, M8), para que reinstalar no la invalide; sin él vale el .so.
-    std::string so = std::filesystem::absolute(env("PB3_APK", argv[1]));
+    std::string so = std::filesystem::absolute(env("PB3_APK", argv[1])).string();
     rt::android::set_java_method("getPackageCodePath ()Ljava/lang/String;", [so](auto&) { return rt::android::JavaResult{0, so}; });
     if (cfg.audio) host::audio_init(out);
     std::string exs;

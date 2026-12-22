@@ -21,6 +21,7 @@
 // PB3_STOP=nombre: se para en esa función (vkCreateInstance por defecto, como en M3; el oráculo de
 // M4 usa vkCreateDevice; pb3_m4 la deja vacía).
 #include <dlfcn.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>   // también en el PC: el juego usa sus estructuras
@@ -883,11 +884,15 @@ VkSemaphore g_cap_sem = VK_NULL_HANDLE;
 VkFence g_cap_fence = VK_NULL_HANDLE;
 
 std::string proc_status() {
+#ifdef _WIN32
+    return "";   // sin /proc en Windows; el presupuesto de memoria sigue por VK_EXT_memory_budget
+#else
     std::ifstream f("/proc/self/status");
     std::string line, s;
     while (std::getline(f, line))
         if (line.rfind("VmRSS", 0) == 0 || line.rfind("VmHWM", 0) == 0) s += line.substr(0, 5) + " " + std::to_string(std::atol(line.c_str() + 6) / 1024) + " MB  ";
     return s;
+#endif
 }
 std::string budget() {
     auto f = D<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>("vkGetPhysicalDeviceMemoryProperties2KHR");
@@ -1210,6 +1215,9 @@ void vk_load() {
     if (tex_mode() == TEX_DRIVER) setenv("vk_require_astc", "true", 0);
 #ifdef __ANDROID__
     g_lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#elif defined(_WIN32)
+    // Windows: el cargador de Vulkan del sistema (vulkan-1.dll); sin selector de drivers de Mesa.
+    g_lib = dlopen("vulkan-1.dll", RTLD_NOW | RTLD_LOCAL);
 #else
     // Un Android tiene una sola GPU: se oculta llvmpipe (lavapipe) para que el juego vea lo mismo.
     setenv("VK_LOADER_DRIVERS_SELECT", "*radeon*", 0);

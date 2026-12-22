@@ -24,7 +24,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "uso: %s libpayback3.so libbionic.so ASSETS OUT [segundos]\n", argv[0]);
         return 1;
     }
+#ifdef _WIN32
+    std::string home = pb3_home_env();
+#else
     std::string home = std::getenv("HOME") ? std::getenv("HOME") : ".";
+#endif
     auto env = [&](const char* k, const std::string& d) { const char* v = std::getenv(k); return std::string(v ? v : d.c_str()); };
     rt::android::Paths p;
     p.internal_data = env("PB3_DATA", home + "/.local/share/payback3");

@@ -19,9 +19,13 @@
 namespace fs = std::filesystem;
 
 static int mem_available_mb() {
+#ifdef _WIN32
+    return 4096;   // sin /proc/meminfo; valor prudente para limitar los hilos
+#else
     std::ifstream f("/proc/meminfo");
     for (std::string s; std::getline(f, s);) if (s.rfind("MemAvailable:", 0) == 0) return std::atoi(s.c_str() + 13) / 1024;
     return 0;
+#endif
 }
 static int usage() {
     std::fprintf(stderr, "uso: pb3_cache --preparar libpayback3.so ASSETS [--hilos N] [--cache DIR]\n     pb3_cache --comprobar [--borrar] [--cache DIR]\n");
@@ -30,7 +34,11 @@ static int usage() {
 
 int main(int argc, char** argv) try {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);   // el lanzador lee el progreso por una tubería
+#ifdef _WIN32
+    std::string mode, so, assets, dir = std::string(pb3_home_env()) + "/.cache/payback3/bc7";
+#else
     std::string mode, so, assets, dir = std::string(std::getenv("HOME") ? std::getenv("HOME") : ".") + "/.cache/payback3/bc7";
+#endif
     int threads = (int)std::max(1u, std::thread::hardware_concurrency());
     bool fix = false;
     for (int i = 1; i < argc; i++) {
@@ -56,7 +64,7 @@ int main(int argc, char** argv) try {
     int biggest = 0;
     for (auto& e : fs::recursive_directory_iterator(assets))
         if (e.path().extension() == ".amct")
-            if (bc7::Amct a = bc7::read_amct(e.path(), false); a.bw) jobs.push_back({e.path(), a.w * a.h}), biggest = std::max(biggest, a.w * a.h);
+            if (bc7::Amct a = bc7::read_amct(e.path().string(), false); a.bw) jobs.push_back({e.path().string(), a.w * a.h}), biggest = std::max(biggest, a.w * a.h);
     if (jobs.empty()) throw std::runtime_error("no hay texturas ASTC (.amct) en " + assets);
     std::sort(jobs.begin(), jobs.end(), [](auto& x, auto& y) { return x.texels > y.texels; });
     // Cada hilo lleva una textura entera: el .amct, los bloques ASTC y los BC7 (8 bpp cada uno) y 2 MB de RGBA.
@@ -81,7 +89,7 @@ int main(int argc, char** argv) try {
         std::lock_guard<std::mutex> l(mu);
         done += jobs[i].texels;
         if (!err.empty()) failed++, std::printf("ERROR %s: %s\n", jobs[i].path.c_str(), err.c_str());
-        std::printf("[%3d/%zu] %3.0f %%  %s\n", ++n, jobs.size(), 100 * done / all, fs::path(jobs[i].path).stem().c_str());
+        std::printf("[%3d/%zu] %3.0f %%  %s\n", ++n, jobs.size(), 100 * done / all, fs::path(jobs[i].path).stem().string().c_str());
         std::fflush(stdout);
     });
     std::printf("%.1f s con %d hilos. %s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), threads, cache.report().c_str());

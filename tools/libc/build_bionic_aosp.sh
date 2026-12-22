@@ -44,7 +44,7 @@ fuera = set(lista(bloque(arm64, 'exclude_srcs')))
 print('\n'.join(x for x in srcs if x not in fuera))
 EOF
 )
-LIBMF=(-include freebsd-compat.h -fno-builtin -fno-math-errno -I"$B/libm" -I"$B/libm/upstream-freebsd/android/include" -I"$B/libm/upstream-freebsd/lib/msun/src" -I"$B/libc")
+LIBMF=(-include freebsd-compat.h -fno-builtin -fno-math-errno -I"$B/libm" -I"$B/libm/upstream-freebsd/android/include" -I"$B/libm/upstream-freebsd/lib/msun/src" -I"$B/libm/upstream-freebsd/lib/msun/ld128" -I"$B/libc")
 for f in "${LIBM[@]}"; do
   extra=; [[ $f == upstream-freebsd/lib/msun/ld128/* || $f == upstream-freebsd/lib/msun/src/*l.c || $f == */s_nexttoward*.c ]] && extra="-I$B/libm/upstream-freebsd/lib/msun/ld128"
   n=$(basename "${f%.*}"); [ "$n" != builtins ] || n=libm_builtins

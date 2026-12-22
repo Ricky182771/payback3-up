@@ -10,18 +10,25 @@ case "${1:-}" in '') TODO=;; --todo) TODO=1;; *) echo "opción desconocida: $1 (
 cd "$(dirname "$0")/.."
 source scripts/env.sh
 D=$TERCEROS; mkdir -p "$D"
+# Git en MSYS (Git Bash): rutas -C de Windows y sin convertir los patrones de sparse-checkout
+# (/libm/ -> C:/Program Files/Git/libm/). Fuera de MSYS usa git tal cual.
+if command -v cygpath >/dev/null 2>&1; then
+  gitw() { MSYS_NO_PATHCONV=1 git -C "$(cygpath -w "$1")" "${@:2}"; }
+else
+  gitw() { git -C "$1" "${@:2}"; }
+fi
 T=$(mktemp -d "$D/bajando.XXXXXX"); trap 'rm -rf "${T:?}"' EXIT   # se baja aquí y se mueve entero: un corte no deja nada a medias
 pon() { mkdir -p "$(dirname "$D/$2")"; mv "$1" "$D/$2"; echo "$2: bajado"; }
 repo() {   # repo DIR URL COMMIT RUTA...: de ese commit, solo esas rutas (patrones de sparse-checkout)
   local d="$D/$1"
   if [ ! -d "$d" ]; then
-    git init -q "$T/repo"; git -C "$T/repo" remote add origin "$2"; git -C "$T/repo" sparse-checkout set --no-cone "${@:4}"
-    git -C "$T/repo" fetch -q --depth 1 --filter=blob:none origin "$3"; git -C "$T/repo" checkout -q FETCH_HEAD
+    git init -q "$T/repo"; gitw "$T/repo" remote add origin "$2"; gitw "$T/repo" sparse-checkout set --no-cone "${@:4}"
+    gitw "$T/repo" fetch -q --depth 1 --filter=blob:none origin "$3"; gitw "$T/repo" checkout -q FETCH_HEAD
     pon "$T/repo" "$1"
-  elif [ "$(git -C "$d" rev-parse HEAD)" != "$3" ]; then echo "$1: AVISO, no es el commit probado ($3)"
-  elif [ "$(git -C "$d" config core.sparseCheckout)" = true ] && printf '%s\n' "${@:4}" | grep -qvxFf <(git -C "$d" sparse-checkout list); then
+  elif [ "$(gitw "$d" rev-parse HEAD)" != "$3" ]; then echo "$1: AVISO, no es el commit probado ($3)"
+  elif [ "$(gitw "$d" config core.sparseCheckout)" = true ] && printf '%s\n' "${@:4}" | grep -qvxFf <(gitw "$d" sparse-checkout list); then
     rm -f "$d"/.git/{index,info/sparse-checkout}.lock   # los deja un corte a la fuerza (kill -9, apagón) y no dejarían repetir
-    git -C "$d" sparse-checkout add "${@:4}"; echo "$1: ampliado"   # git apunta las rutas al final: si se corta, se repite
+    gitw "$d" sparse-checkout add "${@:4}"; echo "$1: ampliado"   # git apunta las rutas al final: si se corta, se repite
   else echo "$1: ya está"; fi
 }
 tar_de() {   # tar_de DIR_FINAL URL SHA256 [RUTA_DENTRO...]: todo o solo esas rutas
