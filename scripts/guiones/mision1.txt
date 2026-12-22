@@ -1,0 +1,64 @@
+# Del menú principal a la primera misión de la campaña y un minuto de juego, solo con teclado y ratón: caminar, subir
+# al camión, conducir, disparar, bajarse y volver a caminar. Formato: docs/GUION.md.
+# Esperas: kMenu = hay un menú abierto; kMenuAnim = 256 cuando termina de entrar; kRunning = se puede controlar.
+0 espera u8 kMenu == 1 150
+0 espera i32 kMenuAnim == 256 30
+1.5 marca menu
+15 lee f32 kRenderScale                  # resolución dinámica: sin ella no se comparan bien dos versiones
+16.5 marca menu_fin
+16.5 tecla abajo Return                 # PLAY
+16.6 tecla arriba Return
+16.8 espera i32 kMenuAnim == 256 10
+0.2 tecla abajo Return                  # CAMPAIGN
+0.3 tecla arriba Return
+0.4 espera u8 kMenu == 0 30
+0 espera u8 kMenu == 1 120            # fin de la cinemática: "Customise character?"
+0 espera i32 kMenuAnim == 256 10
+0.5 tecla abajo Down                    # DONE
+0.6 tecla arriba Down
+0.8 tecla abajo Return
+0.9 tecla arriba Return
+1 espera u8 kMenu == 0 30
+0 espera u8 kRunning == 1 60
+3 marca juego                           # la cámara termina de colocarse detrás del personaje
+3 espera u8 kRunning == 1 5
+0.2 tecla abajo W
+0.2 tecla abajo D
+0.55 tecla arriba D
+1.75 tecla arriba W
+2.2 tecla abajo E                       # subir al camión
+2.3 tecla arriba E
+5.5 foto camion
+6 marca conducir
+6 tecla abajo W
+14 tecla abajo A
+14.7 tecla arriba A
+14.7 lee f32 kRenderScale
+19 tecla abajo Left Ctrl                # disparar en marcha
+22 tecla arriba Left Ctrl
+25 tecla abajo D
+25.6 tecla arriba D
+25.6 lee f32 kRenderScale
+32 tecla arriba W
+32 tecla abajo S
+35 tecla arriba S
+35 lee f32 kRenderScale
+37 foto conduciendo
+38 marca a_pie
+38 tecla abajo E                        # bajar
+38.1 tecla arriba E
+41 tecla abajo Left Ctrl                # disparar a pie
+43 tecla arriba Left Ctrl
+43.5 raton 400 0                        # girar la cámara
+44 raton 400 -60
+44.5 raton 0 60
+45 tecla abajo W
+47 tecla abajo Space
+47.2 tecla arriba Space
+50 tecla arriba W
+50.5 foto a_pie
+51 tecla abajo S
+54 tecla arriba S
+54 lee f32 kRenderScale
+60 marca juego_fin
+61 fin

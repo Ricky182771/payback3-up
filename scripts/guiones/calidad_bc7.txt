@@ -1,0 +1,109 @@
+# Calidad de las texturas BC7 en la misión 1 (M6, scripts/m6_calidad.sh): en tres puntos se para la partida y se fotografía
+# la misma escena en el modo foto con el ASTC exacto (a1, a2), con BC7 (b1, b2) y con el ASTC otra vez (a3). El modo foto
+# casi no redibuja mientras está abierto: hay que salir y volver a entrar tras cambiar las texturas (lo dice el control).
+0 espera u8 kMenu == 1 150
+0 espera i32 kMenuAnim == 256 30
+1.5 marca menu
+16.5 marca menu_fin
+16.5 tecla abajo Return                 # PLAY
+16.6 tecla arriba Return
+16.8 espera i32 kMenuAnim == 256 10
+0.2 tecla abajo Return                  # CAMPAIGN
+0.3 tecla arriba Return
+0.4 espera u8 kMenu == 0 30
+0 espera u8 kMenu == 1 120            # fin de la cinemática: "Customise character?"
+0 espera i32 kMenuAnim == 256 10
+0.5 tecla abajo Down                    # DONE
+0.6 tecla arriba Down
+0.8 tecla abajo Return
+0.9 tecla arriba Return
+1 espera u8 kMenu == 0 30
+0 espera u8 kRunning == 1 60
+3 marca juego
+3 espera u8 kRunning == 1 5
+# --- salida: pausa, PHOTO, la X, cambio de texturas en la pausa (para el dibujo unos segundos) y otra vez PHOTO
+0.3 tecla abajo Escape
+0.4 tecla arriba Escape
+2 toque abajo 0 0.875 0.335
+2.1 toque arriba 0 0.875 0.335
+6.5 foto salida_a1
+7.5 foto salida_a2
+8.5 toque abajo 0 0.047 0.08
+8.6 toque arriba 0 0.047 0.08
+10 texturas
+15 toque abajo 0 0.875 0.335
+15.1 toque arriba 0 0.875 0.335
+20 foto salida_b1
+21 foto salida_b2
+22 toque abajo 0 0.047 0.08
+22.1 toque arriba 0 0.047 0.08
+23.5 texturas
+28.5 toque abajo 0 0.875 0.335
+28.6 toque arriba 0 0.875 0.335
+33.5 foto salida_a3
+34.5 toque abajo 0 0.047 0.08
+34.6 toque arriba 0 0.047 0.08
+36 tecla abajo Escape
+36.1 tecla arriba Escape
+37.5 espera u8 kMenu == 0 10
+0.2 tecla abajo W
+0.2 tecla abajo D
+0.55 tecla arriba D
+1.75 tecla arriba W
+2.2 tecla abajo E                       # subir al camión
+2.3 tecla arriba E
+6 espera u8 kRunning == 1 20
+# --- camion: pausa, PHOTO, la X, cambio de texturas en la pausa (para el dibujo unos segundos) y otra vez PHOTO
+0.3 tecla abajo Escape
+0.4 tecla arriba Escape
+2 toque abajo 0 0.875 0.335
+2.1 toque arriba 0 0.875 0.335
+6.5 foto camion_a1
+7.5 foto camion_a2
+8.5 toque abajo 0 0.047 0.08
+8.6 toque arriba 0 0.047 0.08
+10 texturas
+15 toque abajo 0 0.875 0.335
+15.1 toque arriba 0 0.875 0.335
+20 foto camion_b1
+21 foto camion_b2
+22 toque abajo 0 0.047 0.08
+22.1 toque arriba 0 0.047 0.08
+23.5 texturas
+28.5 toque abajo 0 0.875 0.335
+28.6 toque arriba 0 0.875 0.335
+33.5 foto camion_a3
+34.5 toque abajo 0 0.047 0.08
+34.6 toque arriba 0 0.047 0.08
+36 tecla abajo Escape
+36.1 tecla arriba Escape
+37.5 espera u8 kMenu == 0 10
+0.2 tecla abajo W
+12 tecla arriba W                       # y que la exposición automática se asiente
+24 espera u8 kRunning == 1 20
+# --- lejos: pausa, PHOTO, la X, cambio de texturas en la pausa (para el dibujo unos segundos) y otra vez PHOTO
+0.3 tecla abajo Escape
+0.4 tecla arriba Escape
+2 toque abajo 0 0.875 0.335
+2.1 toque arriba 0 0.875 0.335
+6.5 foto lejos_a1
+7.5 foto lejos_a2
+8.5 toque abajo 0 0.047 0.08
+8.6 toque arriba 0 0.047 0.08
+10 texturas
+15 toque abajo 0 0.875 0.335
+15.1 toque arriba 0 0.875 0.335
+20 foto lejos_b1
+21 foto lejos_b2
+22 toque abajo 0 0.047 0.08
+22.1 toque arriba 0 0.047 0.08
+23.5 texturas
+28.5 toque abajo 0 0.875 0.335
+28.6 toque arriba 0 0.875 0.335
+33.5 foto lejos_a3
+34.5 toque abajo 0 0.047 0.08
+34.6 toque arriba 0 0.047 0.08
+36 tecla abajo Escape
+36.1 tecla arriba Escape
+37.5 espera u8 kMenu == 0 10
+1 fin

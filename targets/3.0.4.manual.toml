@@ -1,0 +1,41 @@
+# Lo que migrar.py no resolvió solo de 3.0.2 a 3.0.4 y cómo se resolvió (docs/MIGRACION.md).
+
+[revision]
+minutos = 2
+nota = "reloj de toda la tanda (60-120 s), medido desde que salió la lista; lo hizo Claude con los dos desensamblados ya volcados. No se midió cada entrada por separado"
+
+[datos.kMenuAnim]
+addr = 0x3053a24
+motivo = "empate 1 a 1 entre dos direcciones: los demás datos del menú (kMenu, kMenuTable, kMenuTap...) se movieron todos +0x8940, y 0x304b0e4 + 0x8940 es esta; MENU_Update la sigue usando"
+
+[campos.kReleaseA]
+valor = 1
+sitios = [0x253704]
+motivo = "mismo cmp/ccmp/ccmp; el compilador metió detrás un bloque que antes estaba en otro sitio de la función"
+
+[campos.kReleaseB]
+valor = 14
+sitios = [0x253708]
+motivo = "como kReleaseA"
+
+[campos.kReleaseC]
+valor = 100
+sitios = [0x253700, 0x2537f4]
+motivo = "como kReleaseA; el segundo, en la rama de los vehículos, tiene al lado registros guardados en otro orden"
+
+[campos.kVkBlock]
+valor = 0x800000
+sitios = [0x1628ec]
+motivo = "la función se emparejó con otra; el mismo mov 8 MB + VkMemoryAllocateInfo está en el único sitio equivalente"
+
+[enganches.ctl_hud]
+addr = 0x20c03c
+motivo = "delante hay ahora una llamada (0x2525f0) que no toca el brillo ni x22/x23; el cbz x22 de después es el mismo"
+
+[enganches.menu_graphics]
+addr = 0x32e11c
+motivo = "es la primera instrucción de la función, que ahora también acepta el menú Personalizar; el enganche solo responde a nuestra tabla"
+
+[enganches.load]
+addr = 0x2ea1cc
+motivo = "FUN_003e1be4 se partió en dos: la carga está ahora en FUN_003e8b10. Encontrada por la llamada a la pareja de 0x32c7c8 y los mismos datos alrededor"

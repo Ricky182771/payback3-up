@@ -1,0 +1,65 @@
+# Nothing from the game, and nothing generated from it, goes into git. scripts/check-clean.sh checks what is staged.
+
+# Game files (your own copy)
+*.apk
+*.apks
+*.apkm
+*.xapk
+*.obb
+*.aab
+*.dex
+*.odex
+*.vdex
+*.amct
+*.ama
+*.dat
+*.pack
+/payback3-apk/
+
+# Generated code, builds and downloaded sources
+/generated/
+/analysis/
+/third_party/
+/build/
+/build-*/
+/payback3
+*.o
+*.a
+*.so
+*.so.*
+*.ll
+*.bc
+*.rpm
+*.tar.*
+__pycache__/
+compile_commands.json
+
+# Caches, saved games, captures, traces and logs
+*.bc7
+*.sav
+*.save
+*.ktx
+*.ktx2
+*.astc
+*.dds
+*.log
+*.trace
+perf.data*
+core.*
+/port.toml
+
+# Ghidra and other reverse-engineering projects
+*.gpr
+*.rep/
+*.gzf
+*.gar
+*.i64
+*.idb
+*.hop
+/jadx/
+
+# Local settings
+.env
+.claude/
+.vscode/
+.idea/

@@ -1,0 +1,63 @@
+// host.hpp — lo que pone el PC alrededor del juego (M5): configuración, entrada y audio con SDL3.
+// Va fuera de runtime/android porque el oráculo del teléfono compila aquello sin SDL.
+#pragma once
+
+#include <SDL3/SDL.h>
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace host {
+
+// ---------------------------------------------------------------- config.cpp: ~/.config/payback3/port.toml
+enum Screen { WINDOWED, FULLSCREEN, BORDERLESS };   // ventana.modo: "ventana", "completa", "sin_bordes"
+extern const char* const kScreenNames[3];
+constexpr int kMinScale = 20, kMaxScale = 250;      // [interfaz], en %
+struct Config {
+    int width = 1280, height = 720, dpi = 0;   // dpi 0: el del perfil de la resolución
+    int screen = WINDOWED;
+    bool pause_on_focus_loss = true;
+    bool audio = true;
+    float mouse_speed = 1;
+    bool mouse_invert = false;
+    int wheel_step = 40;                       // [raton] rueda: desplazamiento de una lista por paso de rueda, en dp
+    int hud_scale = 70, help_scale = 70, minimap_scale = 70;   // [interfaz], en % del tamaño que elige el juego
+    bool minimal_hud = false;
+    std::string locale = "en_US";
+    std::string quality = "menu";              // ajustes gráficos al arrancar
+    int mem_mb = 3906, gpu_mb = 2600;
+    std::string cached = "all";                // PB3_VK_CACHED (vk_mem.inc)
+    std::string textures = "bc7";              // PB3_TEXTURAS (vk_tex.inc)
+    std::map<std::string, std::vector<std::string>> keys, pad;   // acción -> teclas (SDL) / botones o ejes
+    std::string path;                          // de dónde se leyó; vacío: los cambios no se guardan
+};
+// Subconjunto de TOML: [sección], clave = "texto" | entero | true/false | ["a", "b"], y #. Lanza
+// std::runtime_error con la línea si algo no se entiende o la clave no existe. Las escalas de [interfaz] fuera de
+// kMinScale..kMaxScale se recortan, con un aviso en el registro.
+Config parse_config(const std::string& text);
+// Lee el fichero (lo crea con los valores por defecto, comentados, si no existe) y pone las variables
+// PB3_* que correspondan sin pisar las que ya estén en el entorno. path vacío o /dev/null: valores por defecto.
+Config load_config(const std::string& path);
+// Cambia opciones del texto de un port.toml sin tocar el resto (orden, comentarios). value ya va en TOML.
+struct Option { std::string section, key, value; };
+std::string set_option(const std::string& text, const Option& o);
+std::string toml_list(const std::vector<std::string>& v);   // ["a", "b"]
+std::string save_options(const std::string& path, const std::vector<Option>& o);   // devuelve el error, o ""
+int dpi_for(int width, int height);            // perfil coherente: el lado corto son ~360 dp
+
+// ---------------------------------------------------------------- input.cpp
+void input_init(const Config& cfg, SDL_Window* win, const std::string& out);
+// Un evento de SDL; true si era de entrada.
+bool input_event(const SDL_Event& e);
+// Una vez por vuelta del hilo principal: guion y captura del ratón. Devuelve un HostEvent.
+int input_tick();
+void set_screen(SDL_Window* win, const Config& cfg);   // aplica cfg.screen; hilo principal
+void input_release();                          // suelta todo (pérdida de foco: los KEY_UP no llegan)
+
+// ---------------------------------------------------------------- audio.cpp
+void audio_init(const std::string& out);       // OpenSL falso -> SDL_AudioStream
+void audio_suspend(bool on);                   // silencio y pausa (pérdida de foco, cierre)
+std::string audio_report();
+
+}  // namespace host

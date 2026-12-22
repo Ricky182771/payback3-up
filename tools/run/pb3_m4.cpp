@@ -1,0 +1,247 @@
+// pb3_m4 — el juego recompilado con Vulkan real y una ventana SDL3 (M4, tarea 1), con audio, entrada y
+// configuración (M5: audio.cpp, input.cpp, config.cpp), en el PC.
+//
+//   pb3_m4 libpayback3.so libbionic.so ASSETS OUT [segundos=60]
+//
+// Hilos, como en Android:
+//   * T0, el hilo principal del anfitrión = el "hilo UI" de Android: crea la SDL_Window de
+//     la resolución configurada (Wayland nativo, X11 de respaldo), hace de GameActivity (driver.cpp) y bombea los
+//     eventos de SDL entre vuelta y vuelta del looper: cerrar la ventana -> cierre ordenado del ciclo
+//     de vida; foco -> onWindowFocusChangedNative (y onPause/onResume si pausa_sin_foco).
+//   * T0.1 = android_main, que lo crea el glue del juego con pthread_create, igual que en Android.
+// El ANativeWindow falso queda respaldado por esta ventana: vkCreateAndroidSurfaceKHR crea la
+// superficie con SDL_Vulkan_CreateSurface (vulkan.cpp + la plataforma de abajo).
+//
+// Entorno: el de pb3_m3 (PB3_DATA, PB3_EXT, PB3_OBB, PB3_NOTRACE) y además:
+//   PB3_STOP (vacío por defecto: sin parada), PB3_VK_VALIDATION=1, PB3_VK_SYNC=1,
+//   PB3_APK=ruta para getPackageCodePath (el .so si no), PB3_SHOT_EVERY=segundos entre capturas (5), PB3_VK_FMT_REVERSE=1 (experimento del formato).
+//   PB3_CONFIG=port.toml (por defecto ~/.config/payback3/port.toml; /dev/null: valores por defecto),
+//   PB3_RES=1920x1080, PB3_LOCALE=es_MX, PB3_PAUSE=0|1, PB3_AUDIO=0|1 (mandan sobre el fichero),
+//   PB3_CACHE=dir (~/.cache/payback3): lo que se puede volver a generar (mips del juego, texturas BC7),
+//   PB3_INPUT_PLAY / PB3_INPUT_REC (input.cpp), PB3_AUDIO_REC=1 (audio.cpp).
+// En OUT: vulkan.txt (consultas y decisiones), frames.txt + frame_ms.tsv, captura_*.png,
+// validacion*.txt, tiempo.txt, las trazas por hilo y, con recomp --count, counts.tsv.
+#include <vulkan/vulkan.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#include <elf.h>
+#include <png.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+#include "android/android.hpp"
+#include "elf_image.hpp"
+#include "bc7cache.hpp"
+#include "host.hpp"
+#include "rt_count.hpp"
+#include "rt_host.hpp"
+#include "trace.hpp"
+
+namespace {
+
+SDL_Window* g_win = nullptr;
+bool g_pause_on_blur = true;
+int g_dpi = 0;   // el de port.toml; 0: según el tamaño
+
+// La superficie se crea desde el hilo del juego (T0.1, donde Android la crearía). En Wayland y X11,
+// SDL_Vulkan_CreateSurface solo llama a vkCreate{Wayland,Xlib}SurfaceKHR con los handles de la
+// ventana, que es seguro desde otro hilo.
+uint64_t create_surface(uint64_t instance) {
+    VkSurfaceKHR s = VK_NULL_HANDLE;
+    if (!SDL_Vulkan_CreateSurface(g_win, reinterpret_cast<VkInstance>(instance), nullptr, &s)) {
+        std::fprintf(stderr, "[sdl] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+        return 0;
+    }
+    return (uint64_t)s;
+}
+void window_size(uint32_t* w, uint32_t* h) { *w = (uint32_t)rt::android::device().width; *h = (uint32_t)rt::android::device().height; }
+void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) {
+    png_image img{};
+    img.version = PNG_IMAGE_VERSION;
+    img.width = w;
+    img.height = h;
+    img.format = PNG_FORMAT_RGBA;
+    if (!png_image_write_to_file(&img, path.c_str(), 0, rgba, 0, nullptr)) std::fprintf(stderr, "[png] %s: %s\n", path.c_str(), img.message);
+}
+void update_size() {
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(g_win, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    rt::android::Device& d = rt::android::device();
+    d.dpi = g_dpi ? g_dpi : host::dpi_for(w, h);   // antes que el tamaño: el juego lo relee al ver que este cambia
+    d.width = w, d.height = h;
+}
+
+// Eventos de SDL -> eventos del ciclo de vida (driver.cpp los traduce a nativos de GameActivity).
+int pump() {
+    using namespace rt::android;
+    static std::deque<int> next;
+    // Orden de Android al irse a segundo plano: onPause y después el foco; al volver, al revés. El audio
+    // se corta en cuanto se va el foco y vuelve con él.
+    auto focus = [](bool on) {
+        if (on) { next.push_back(HOST_RESUME); next.push_back(HOST_FOCUS_ON); }
+        else { next.push_back(HOST_PAUSE); next.push_back(HOST_FOCUS_OFF); }
+        host::audio_suspend(!on);
+    };
+    if (next.empty()) {
+        SDL_Event e;
+        while (next.empty() && SDL_PollEvent(&e)) {
+            if (host::input_event(e)) continue;
+            switch (e.type) {
+                case SDL_EVENT_QUIT:
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: host::audio_suspend(true); return HOST_CLOSE;
+                case SDL_EVENT_WINDOW_FOCUS_GAINED: if (g_pause_on_blur) focus(true); break;
+                case SDL_EVENT_WINDOW_FOCUS_LOST: host::input_release(); if (g_pause_on_blur) focus(false); break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: update_size(); break;
+                default: break;
+            }
+        }
+    }
+    if (next.empty()) {
+        int r = host::input_tick();
+        if (r == HOST_CLOSE) host::audio_suspend(true);
+        if (r == HOST_FOCUS_ON || r == HOST_FOCUS_OFF) focus(r == HOST_FOCUS_ON);   // "foco" del guion
+        else return r;
+    }
+    int r = next.front();
+    next.pop_front();
+    return r;
+}
+
+bc7::Cache* g_tex_cache = nullptr;
+bool convert_texture(int bw, int bh, int w, int h, const uint8_t* astc, rt::android::VkPlatform::Texture to, uint8_t* out) {
+    using P = rt::android::VkPlatform;
+    const bc7::Astc a{bw, bh, w, h, astc};
+    static const int threads = (int)std::max(1u, std::thread::hardware_concurrency());
+    if (to == P::TO_BC7) return g_tex_cache->get(a, threads, out);
+    if (to == P::TO_RGBA8) {
+        std::atomic<bool> ok{true};
+        bc7::parallel_for((h + bc7::kStrip - 1) / bc7::kStrip, threads, [&](int i) {
+            const int y = i * bc7::kStrip;
+            if (!bc7::decode_rows(a, y, std::min(bc7::kStrip, h - y), out + (size_t)y * w * 4)) ok = false;
+        });
+        return ok;
+    }
+    std::vector<uint8_t> bc(bc7::bc7_bytes(w, h));
+    if (!g_tex_cache->get(a, threads, bc.data())) return false;
+    bc7::decode_bc7(bc.data(), w, h, threads, out);
+    return true;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 5) {
+        std::fprintf(stderr, "uso: %s libpayback3.so libbionic.so ASSETS OUT [segundos=60]\n", argv[0]);
+        return 1;
+    }
+    std::string home = std::getenv("HOME") ? std::getenv("HOME") : ".";
+    auto env = [&](const char* k, const std::string& d) { const char* v = std::getenv(k); return std::string(v ? v : d.c_str()); };
+    rt::android::Paths p;
+    p.internal_data = env("PB3_DATA", home + "/.local/share/payback3");
+    p.external_data = env("PB3_EXT", home + "/.local/share/payback3-ext");
+    p.obb = env("PB3_OBB", home + "/.local/share/payback3-obb");
+    p.assets = argv[3];
+    rt::android::set_paths(p);
+    rt::android::reserve_low_fds();
+    std::string out = argv[4];
+    int timeout = argc > 5 ? std::atoi(argv[5]) : 60;
+    setenv("TZ", "UTC", 1);
+    setenv("PB3_STOP", "", 0);   // sin parada salvo que se pida
+    // memoria_mb y limite_mb: sus valores por defecto y el porqué, en config.cpp.
+    host::Config cfg;
+    try {
+        cfg = host::load_config(env("PB3_CONFIG", home + "/.config/payback3/port.toml"));
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "[config] port.toml: %s\n", e.what());
+        return 1;
+    }
+    g_pause_on_blur = cfg.pause_on_focus_loss;
+
+    // Vulkan antes que SDL: con texturas = "astc_emulado", vk_require_astc tiene que estar puesto cuando se carga el driver.
+    rt::android::vk_load();
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "[sdl] SDL_Init: %s\n", SDL_GetError()); return 1; }
+    rt::android::Device& dev = rt::android::device();
+    g_dpi = cfg.dpi;
+    dev.language = cfg.locale.substr(0, 2);
+    dev.country = cfg.locale.substr(3);
+    g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, SDL_WINDOW_VULKAN);
+    if (!g_win) { std::fprintf(stderr, "[sdl] SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
+    if (cfg.screen != host::WINDOWED) host::set_screen(g_win, cfg), SDL_SyncWindow(g_win);
+    update_size();
+    Uint32 n = 0;
+    const char* const* ex = SDL_Vulkan_GetInstanceExtensions(&n);
+    static rt::android::VkPlatform plat;
+    for (Uint32 i = 0; i < n; i++) plat.instance_extensions.push_back(ex[i]);
+    plat.create_surface = create_surface;
+    plat.window_size = window_size;
+    plat.save_png = save_png;
+    plat.rewrite_surface = true;
+    plat.convert_texture = convert_texture;
+    const bc7::Gpu& tg = bc7::gpu();
+    plat.tex_decode = tg.decode, plat.tex_decode_bytes = tg.decode_bytes;
+    plat.tex_encode = tg.encode, plat.tex_encode_bytes = tg.encode_bytes;
+    plat.tex_lut = tg.lut.data(), plat.tex_lut_bytes = tg.lut.size() * 4;
+    rt::android::set_vk_platform(&plat);
+    rt::android::set_host_pump(pump);
+    host::input_init(cfg, g_win, out);
+    // El juego los vuelve a pedir cuando cambia el tamaño; la tabla de jni.cpp se queda con los del arranque.
+    rt::android::set_java_method("ANDROID_getScreenDensity ()F", [](auto&) { return rt::android::JavaResult{rt::android::device().density(), ""}; });
+    rt::android::set_java_method("ANDROID_getScreenPPI ()F", [](auto&) { return rt::android::JavaResult{(double)rt::android::device().dpi, ""}; });
+    // Con carpeta de caché el juego guarda los mips que genera (MipGen_<textura>.bin) y no los rehace en cada arranque.
+    // java.io.File es aquí su propia ruta: lo único que el juego hace con él es getAbsolutePath.
+    std::string cache = env("PB3_CACHE", home + "/.cache/payback3"), game_cache = cache + "/juego";
+    std::filesystem::create_directories(game_cache);
+    static bc7::Cache tex_cache(cache + "/bc7");
+    g_tex_cache = &tex_cache;
+    for (const char* m : {"getCacheDir ()Ljava/io/File;", "getAbsolutePath ()Ljava/lang/String;"})
+        rt::android::set_java_method(m, [game_cache](auto&) { return rt::android::JavaResult{0, game_cache}; });
+    // La identidad de esa caché es un hash de la ruta, el tamaño y la fecha del APK; sin él no guarda nada. PB3_APK: la copia
+    // estable del APK base que deja el lanzador (ruta y fecha fijas, M8), para que reinstalar no la invalide; sin él vale el .so.
+    std::string so = std::filesystem::absolute(env("PB3_APK", argv[1]));
+    rt::android::set_java_method("getPackageCodePath ()Ljava/lang/String;", [so](auto&) { return rt::android::JavaResult{0, so}; });
+    if (cfg.audio) host::audio_init(out);
+    std::string exs;
+    for (auto& e : plat.instance_extensions) exs += " " + e;
+    std::fprintf(stderr, "[sdl] vídeo %s, ventana %ux%u píxeles, extensiones:%s\n", SDL_GetCurrentVideoDriver(), (unsigned)dev.width, (unsigned)dev.height, exs.c_str());
+
+    if (!std::getenv("PB3_NOTRACE")) {
+        rt::trace_start(out);
+        rt::trace_path_alias(p.internal_data, "$DATA");
+        rt::trace_path_alias(p.external_data, "$EXT");
+        rt::trace_path_alias(p.obb, "$OBB");
+        rt::trace_path_alias(p.assets, "$ASSETS");
+        rt::g_trace_handle_name = rt::handle_name;
+    }
+    rt::load_bionic(argv[2]);
+    rt::check_target(argv[1]);
+    rt::load_image(argv[1]);
+    rt::trace_image(rt::g_base, rt::image_span());
+    rt::Ctx* c = rt::thread_ctx();
+    rt::trace_set_thread("T0", c->stack_lo, c->stack_hi);
+
+    // Constructores (DT_INIT_ARRAY) y JNI_OnLoad, como System.loadLibrary.
+    elfimg::Image img(argv[1]);
+    uint64_t arr = img.dyn(DT_INIT_ARRAY), cnt = img.dyn(DT_INIT_ARRAYSZ) / 8;
+    rt::trace_note("carga: DT_INIT_ARRAY (" + std::to_string(cnt) + ")");
+    for (uint64_t i = 0; i < cnt; i++) rt::call(c, rt::ld<uint64_t>(rt::g_base + arr + 8 * i));
+    rt::trace_note("carga: JNI_OnLoad");
+    uint64_t r = rt::call(c, rt::g_base + rt::export_addr("JNI_OnLoad"), rt::jni_vm(), 0);
+    rt::trace_note("carga: JNI_OnLoad = " + std::to_string((uint32_t)r));
+    rt::android::set_before_exit([](const std::string& o) {
+        rt::write_counts((o + "/counts.tsv").c_str());
+        std::ofstream(o + "/audio.txt") << host::audio_report();
+        std::fprintf(stderr, "[bc7] caché: %s\n", g_tex_cache->report().c_str());
+    });
+    return rt::android::run_lifecycle(out, timeout);
+}

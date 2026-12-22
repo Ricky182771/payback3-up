@@ -1,0 +1,89 @@
+# Third-party code
+
+What this project uses that was written by others, where it comes from and under which licence. "Downloaded" sources are fetched by
+`scripts/terceros.sh` at the pinned version shown here and are not stored in this repository. The licence of this project's own code is still to be decided.
+
+## Included in this repository
+
+| Files | Origin | Licence |
+|---|---|---|
+| `tools/bc7/gpu/astc_decode.wgsl` and `.spv` | WGSL port of `src/compiler/glsl/astc_decoder.glsl` and tables from `src/util/texcompress_astc_luts.cpp`, Mesa 26.3.2 | MIT (notice 1) |
+| `tools/bc7/gpu/bc7_encode.spv`; edited excerpts in `generar.py` | `block_compression` 0.3.0 (crates.io), itself a port of Intel's ISPC Texture Compressor | MIT (notice 2) |
+| `murmur3` in `tools/bc7/bc7cache.cpp` | MurmurHash3 by Austin Appleby | Public domain |
+| `runtime/sigs.inc`, `runtime/jni_names.inc`, `runtime/android/vk_fields.inc` | Function and field names and argument types listed from the public Android NDK, JNI and Vulkan headers. Interface facts, no code | Upstream headers: Apache-2.0 and BSD |
+
+The two `.spv` files are the only binaries in git. `tools/bc7/gpu/generar.py` rebuilds them with naga 31.0.1.
+
+## Downloaded and compiled into the program
+
+| Component | Version | Used for | Licence |
+|---|---|---|---|
+| [bionic](https://android.googlesource.com/platform/bionic) | `a63b21091ada` (ndk-r29) | libbionic (below) | BSD-2-Clause, BSD-3-Clause, ISC, MIT, SunPro, Gay/Lucent, Apache-2.0, public domain |
+| [arm-optimized-routines](https://android.googlesource.com/platform/external/arm-optimized-routines) | `d7c644304e83` | libbionic | MIT OR Apache-2.0 WITH LLVM-exception (used under MIT) |
+| [llvm-libc](https://android.googlesource.com/platform/external/llvm-libc) | `efa01529d88e` | libbionic (`qsort`) | Apache-2.0 WITH LLVM-exception |
+| [compiler-rt](https://github.com/llvm/llvm-project) | 21.1.8 | libbionic (128-bit `long double`) | Apache-2.0 WITH LLVM-exception; two files MIT OR NCSA |
+| [Basis Universal](https://github.com/BinomialLLC/basis_universal) | `c9891ef68870` | BC7 encoder on the CPU | Apache-2.0, with NOTICE |
+| [astc-encoder](https://github.com/ARM-software/astc-encoder) | `506714d329c5` | ASTC decoder on the CPU | Apache-2.0 |
+| [Mesa](https://mesa3d.org) | 26.3.2 | `texcompress_astc_luts.cpp` | MIT |
+
+`scripts/terceros.sh --bancos` also downloads bc7enc_rdo (MIT or public domain) and ISPCTextureCompressor (MIT), used only by an encoder benchmark.
+
+### libbionic in detail
+
+The game was built against Android's C library, whose results differ from glibc's (`docs/TECHNICAL.md`, section 4). `tools/libc/build_bionic_aosp.sh` compiles 277
+objects from the sources above into an AArch64 `libbionic.so`, which `scripts/bionic.sh` then recompiles to x86-64.
+
+- **It is not derived from the NDK binaries.** An early version linked `libm.a` and `libc.a` from the Android NDK, whose SDK licence agreement restricts
+  redistribution. That was dropped: everything now comes from AOSP source, with the system clang and bionic's own headers.
+- Neither the sources nor the result are in this repository. A binary package does contain both the AArch64 library and its x86-64 translation, so it
+  has to carry the notices. `scripts/paquete.sh` collects them from the downloaded sources into `usr/share/licenses/payback3/`.
+- Licences found by reading the header of each compiled file:
+
+| Part | Files | Licence |
+|---|---|---|
+| libm, FreeBSD msun and NetBSD complex | most of `bionic/libm` | SunPro, BSD-2-Clause, BSD-3-Clause, ISC, MIT; `w_cabs*.c` and `w_drem*.c` public domain |
+| libm, Android glue | `fake_long_double.c`, `builtins.cpp` | Apache-2.0 |
+| libc, gdtoa (via OpenBSD) | `strtod`, `gdtoa` helpers | David M. Gay / Lucent permissive notice |
+| libc, NetBSD and Android | `rand_r`, `random`, `strtol`, `parsefloat`, `strtold`, `wcstod`, `fpclassify`, `rand` | BSD-3-Clause, BSD-2-Clause, Apache-2.0 (`rand.cpp`) |
+| arm-optimized-routines, llvm-libc, compiler-rt | 24 + 1 + 29 files | as in the table above |
+
+No file is under the GPL or has an advertising clause. Five msun files carry no notice of their own (four 6-line wrappers and `s_signgam.c`); they belong to msun and are covered by its licence.
+
+## System libraries and tools (installed with dnf, not redistributed)
+
+| Package | Used by | Licence |
+|---|---|---|
+| SDL3 | the game window, input and audio | Zlib |
+| Vulkan loader and headers | graphics | Apache-2.0 |
+| Capstone | the recompiler | BSD-3-Clause (parts under other permissive licences) |
+| zstd | required by the Basis Universal library | BSD-3-Clause OR GPL-2.0-only |
+| libpng | debug screenshots | libpng |
+| Opus | a decoder test | BSD-3-Clause |
+| libstdc++, glibc | everything | GPL-3.0 with the GCC runtime exception; LGPL-2.1-or-later |
+| clang, lld | building, and recompiling the game on the user's machine | Apache-2.0 WITH LLVM-exception |
+| Python 3, zenity | launcher | PSF; LGPL-2.1-or-later |
+
+For development only: Unicorn (**GPL-2.0-only**, imported by the comparison tests), Ghidra (Apache-2.0), the Android NDK (its own agreement; nothing from it is redistributed) and
+jadx (Apache-2.0).
+
+## Not included
+
+Nothing from Payback 3 is included: see `LEGAL.md`. The icon in `paquete/payback3.svg` is an original drawing.
+
+## Notices
+
+**1. Mesa** — Copyright (c) 2017-2022 Hans-Kristian Arntzen. Copyright (c) 2022 Intel Corporation.
+
+**2. block_compression** — Copyright (c) 2025, Nils Hasenbanck. Copyright (c) 2016-2024, Intel Corporation.
+
+Both under the MIT licence:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in
+> the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+> Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+> PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+> ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -1,0 +1,1292 @@
+// vulkan.cpp — capa Vulkan (M4, tarea 2). Compartida PC/teléfono.
+//
+// El juego importa 93 funciones vk* y pide algunas más con dlsym/vkGet*ProcAddr. Cada una es un
+// shim "void(Ctx*)" de una tabla (VK_LIST): lee los argumentos del ABI AArch64 (x0..x7 y 4
+// palabras de la pila, para vkCmdPipelineBarrier, que tiene 10) y llama a la función REAL de
+// libvulkan (la del PC o la del teléfono) con esos mismos valores. Se puede pasar todo tal cual:
+//   * las estructuras Vulkan tienen el mismo diseño en arm64 y x86-64 (LP64);
+//   * los handles dispatchables son punteros del anfitrión y el juego solo los guarda;
+//   * vkMapMemory devuelve un puntero del anfitrión, que el juego usa directamente (memoria
+//     del invitado = memoria del anfitrión).
+// Ninguna función de la tabla recibe float/double por valor; si el juego pidiera una que no está
+// en la tabla, vkGet*ProcAddr devuelve NULL y queda registrado.
+//
+// Algunas funciones tienen un tratamiento especial (sp_*): cambiar la superficie de Android por
+// la de SDL, reescribir lo que el PC no admite (extensión, transformación, compositeAlpha,
+// presentMode), registrar las consultas del juego y sus decisiones, capas de validación, tiempos
+// de frame y capturas en vkQueuePresentKHR.
+//
+// Modo M3 (PB3_VK_HOST=fichero): vkEnumerateInstance* responde con los datos del fichero (más
+// VK_KHR_android_surface) sin cargar libvulkan, como en M3.
+// PB3_STOP=nombre: se para en esa función (vkCreateInstance por defecto, como en M3; el oráculo de
+// M4 usa vkCreateDevice; pb3_m4 la deja vacía).
+#include <dlfcn.h>
+#include <sys/stat.h>
+#include <vulkan/vulkan.h>
+#include <vulkan/vulkan_android.h>   // también en el PC: el juego usa sus estructuras
+#include <vulkan/vk_enum_string_helper.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <sstream>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "android.hpp"
+#include "target.hpp"
+#include "vk_fields.inc"
+
+namespace rt::android {
+
+namespace {
+
+// ---------------------------------------------------------------- estado
+void (*g_stop)(const std::string&, const std::string&) = nullptr;
+const VkPlatform* g_plat = nullptr;
+void* g_lib = nullptr;
+PFN_vkGetInstanceProcAddr g_gipa = nullptr;
+PFN_vkGetDeviceProcAddr g_gdpa = nullptr;
+VkInstance g_inst = VK_NULL_HANDLE;
+VkPhysicalDevice g_phys = VK_NULL_HANDLE;
+VkDevice g_dev = VK_NULL_HANDLE;
+std::string g_out;
+
+bool fake_mode() { static bool f = std::getenv("PB3_VK_HOST") != nullptr; return f; }
+const std::string& stop_name() {
+    static std::string s = [] { const char* e = std::getenv("PB3_STOP"); return std::string(e ? e : "vkCreateInstance"); }();
+    return s;
+}
+bool env_on(const char* k) { const char* v = std::getenv(k); return v && *v && std::strcmp(v, "0") != 0; }
+bool rewrite() { return g_plat && g_plat->rewrite_surface; }
+
+// ---------------------------------------------------------------- texturas ASTC (M6; el resto, en vk_tex.inc)
+// PB3_TEXTURAS: "bc7" o "rgba8" (las convierte la capa; el driver no sabe nada de ASTC) o "astc_emulado" (RADV con
+// vk_require_astc, M2-M5). Sin la variable, ASTC va al driver tal cual: el teléfono lo tiene en hardware.
+enum TexMode { TEX_DRIVER, TEX_BC7, TEX_RGBA8 };
+TexMode tex_mode() {
+    static TexMode m = [] {
+        const char* e = std::getenv("PB3_TEXTURAS");
+        return !e ? TEX_DRIVER : !std::strcmp(e, "bc7") ? TEX_BC7 : !std::strcmp(e, "rgba8") ? TEX_RGBA8 : TEX_DRIVER;
+    }();
+    return m;
+}
+struct AstcFmt { int bw = 0, bh = 0; bool srgb = false; };   // bw 0: no es ASTC LDR
+AstcFmt astc_fmt(VkFormat f) {
+    static const uint8_t k[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6}, {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+    int i = (int)f - VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+    if (i < 0 || i >= 28) return {};
+    return {k[i / 2][0], k[i / 2][1], (i & 1) != 0};
+}
+// El formato con el que se crea de verdad una imagen que el juego pide en f.
+VkFormat tex_real(VkFormat f) {
+    AstcFmt a = astc_fmt(f);
+    if (tex_mode() == TEX_DRIVER || !a.bw) return f;
+    return tex_mode() == TEX_BC7 ? (a.srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK) : (a.srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM);
+}
+
+// ---------------------------------------------------------------- registro (OUT/vulkan.txt)
+std::mutex g_log_mu;
+FILE* g_log = nullptr;
+void vlog(const std::string& s) {
+    std::lock_guard<std::mutex> l(g_log_mu);
+    if (!g_log) return;
+    std::fputs(s.c_str(), g_log);
+    if (s.empty() || s.back() != '\n') std::fputc('\n', g_log);
+    std::fflush(g_log);
+}
+std::string fmt(const char* f, ...) __attribute__((format(printf, 1, 2)));
+std::string fmt(const char* f, ...) {
+    char b[1024];
+    va_list ap;
+    va_start(ap, f);
+    std::vsnprintf(b, sizeof b, f, ap);
+    va_end(ap);
+    return b;
+}
+// true solo la primera vez que aparece la clave (para registrar cada consulta una vez).
+std::set<std::string> g_once;
+bool first_time(const std::string& key) {
+    std::lock_guard<std::mutex> l(g_log_mu);
+    return g_once.insert(key).second;
+}
+
+// ---------------------------------------------------------------- datos de M3 (PB3_VK_HOST)
+struct HostVk { uint32_t version = (1u << 22) | (3u << 12); std::vector<std::pair<std::string, uint32_t>> ext, layers; };
+const HostVk& host_vk() {
+    static HostVk h;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        // Formato: "version M.m.p" / "ext NOMBRE REV" / "layer NOMBRE SPECVERSION"
+        std::ifstream in(std::getenv("PB3_VK_HOST"));
+        std::string kind, name;
+        while (in >> kind) {
+            if (kind == "version") {
+                unsigned M, m, p;
+                char d;
+                in >> M >> d >> m >> d >> p;
+                h.version = (M << 22) | (m << 12) | p;
+            } else {
+                uint32_t v;
+                in >> name >> v;
+                (kind == "ext" ? h.ext : h.layers).push_back({name, v});
+            }
+        }
+        h.ext.push_back({"VK_KHR_android_surface", 6});
+        log("Vulkan falso: " + std::to_string(h.ext.size()) + " extensiones de instancia (con VK_KHR_android_surface falso), " +
+            std::to_string(h.layers.size()) + " capas");
+    });
+    return h;
+}
+
+// Patrón count/array de Vulkan: VK_INCOMPLETE si no caben.
+template <class T> VkResult give(uint64_t pcount, uint64_t parr, const std::vector<T>& v) {
+    if (!parr) { st<uint32_t>(pcount, (uint32_t)v.size()); return VK_SUCCESS; }
+    uint32_t k = (uint32_t)std::min<size_t>(ld<uint32_t>(pcount), v.size());
+    std::memcpy(reinterpret_cast<void*>(parr), v.data(), k * sizeof(T));
+    st<uint32_t>(pcount, k);
+    return k < v.size() ? VK_INCOMPLETE : VK_SUCCESS;
+}
+VkExtensionProperties ext_prop(const std::string& n, uint32_t v) {
+    VkExtensionProperties p{};
+    std::strncpy(p.extensionName, n.c_str(), sizeof p.extensionName - 1);
+    p.specVersion = v;
+    return p;
+}
+
+// ---------------------------------------------------------------- volcados
+std::string ver(uint32_t v) { return fmt("%u:%u.%u.%u (0x%x)", v >> 29, (v >> 22) & 0x7f, (v >> 12) & 0x3ff, v & 0xfff, v); }
+std::string strs(uint32_t n, const char* const* arr) {
+    std::string s;
+    for (uint32_t i = 0; i < n; i++) s += "\n    - " + std::string(arr[i]);
+    return s;
+}
+std::string hexbytes(const void* p, int n) {
+    std::string s;
+    for (int i = 0; i < n; i++) { s += fmt("%02x", static_cast<const uint8_t*>(p)[i]); if (i % 8 == 7 && i + 1 < n) s += ' '; }
+    return s;
+}
+std::string pnext_chain(const void* p) {
+    std::string s;
+    int k = 0;
+    for (auto* b = static_cast<const VkBaseInStructure*>(p); b && k < 16; b = b->pNext, k++)
+        s += fmt("\n    - sType %u %s: ", (unsigned)b->sType, string_VkStructureType(b->sType)) + hexbytes(b, 48);
+    return k ? s : " NULL";
+}
+// Estructuras de Android en una cadena pNext (VK_ANDROID_*, ANDROID_native_buffer): RADV no las
+// conoce. Se registran y se quitan (desenganchándolas de la cadena del juego).
+bool android_stype(VkStructureType t) { return (t >= 1000129000 && t < 1000130000) || (t >= 1000010000 && t < 1000011000); }
+void strip_android(const char* fn, const void* head) {
+    auto* prev = static_cast<VkBaseOutStructure*>(const_cast<void*>(head));
+    for (VkBaseOutStructure* p = prev->pNext; p; p = p->pNext) {
+        bool first = first_time(std::string("pnext ") + fn + " " + std::to_string(p->sType));
+        if (first) vlog(fmt("pNext en %s: %s%s", fn, string_VkStructureType(p->sType), android_stype(p->sType) ? " (Android: se quita)" : ""));
+        if (android_stype(p->sType)) prev->pNext = p->pNext;
+        else prev = p;
+    }
+}
+
+thread_local uint64_t t_alloc_orig = 0;   // pAllocator que pasó el juego (el shim lo pone a NULL)
+
+// ---------------------------------------------------------------- tabla de funciones
+using Special = uint64_t (*)(uint64_t* a, void* real);
+using F12 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                         uint64_t, uint64_t);
+struct Entry {
+    const char* name;
+    int alloc;      // índice del argumento pAllocator (-1: no tiene)
+    bool result;    // devuelve VkResult (se registran los errores)
+    Special sp;
+    std::atomic<void*> real{nullptr};
+    std::atomic<uint64_t> calls{0};
+};
+extern Entry g_e[];
+int find_entry(const std::string& n);
+
+// Resuelve la función real: con dispositivo, vkGetDeviceProcAddr (sin el trampolín del cargador);
+// si no (o si es de instancia), vkGetInstanceProcAddr (las globales con instancia NULL).
+void* resolve(const char* n) {
+    if (!g_gipa) return nullptr;
+    void* f = nullptr;
+    if (g_dev && g_gdpa) f = reinterpret_cast<void*>(g_gdpa(g_dev, n));
+    if (!f) f = reinterpret_cast<void*>(g_gipa(g_inst, n));
+    return f;
+}
+void* real_of(Entry& e) {
+    void* f = e.real.load(std::memory_order_relaxed);
+    if (!f && (f = resolve(e.name))) e.real.store(f, std::memory_order_relaxed);
+    return f;
+}
+template <class PFN> PFN R(const char* n) { return reinterpret_cast<PFN>(real_of(g_e[find_entry(n)])); }
+// Funciones que usa solo la capa (capturas, presupuesto de memoria), fuera de la tabla del juego.
+template <class PFN> PFN D(const char* n) { return reinterpret_cast<PFN>(resolve(n)); }
+
+std::atomic<int> g_errors{0};
+template <int I> void sh(Ctx* c) {
+    Entry& e = g_e[I];
+    e.calls.fetch_add(1, std::memory_order_relaxed);
+    uint64_t a[12];
+    for (int i = 0; i < 8; i++) a[i] = c->x[i];
+    for (int i = 0; i < 4; i++) a[8 + i] = ld<uint64_t>(c->sp + 8 * i);
+    t_alloc_orig = e.alloc >= 0 ? a[e.alloc] : 0;
+    if (t_alloc_orig) {
+        // shortcut: los allocators del juego se ignoran (habría que llamarlos con rt::call); hoy no pasa ninguno
+        if (first_time(std::string("alloc ") + e.name)) vlog(fmt("AVISO: %s con pAllocator≠NULL: se ignora", e.name));
+        a[e.alloc] = 0;
+    }
+    void* f = real_of(e);
+    uint64_t r;
+    if (e.sp) r = e.sp(a, f);
+    else if (!f) {
+        if (first_time(std::string("sin real ") + e.name)) { log(std::string("Vulkan: ") + e.name + " no existe en el driver"); vlog(fmt("ERROR: %s no existe en el driver", e.name)); }
+        r = (uint64_t)(int64_t)VK_ERROR_EXTENSION_NOT_PRESENT;
+    } else r = reinterpret_cast<F12>(f)(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
+    if (e.result && (int32_t)r < 0 && g_errors.fetch_add(1) < 50) {
+        log(fmt("Vulkan: %s = %s", e.name, string_VkResult((VkResult)(int32_t)r)));
+        vlog(fmt("ERROR: %s = %s", e.name, string_VkResult((VkResult)(int32_t)r)));
+    }
+    ret(c, r);
+}
+#define FWD(f, T) reinterpret_cast<T>(f)
+#define RES(x) ((uint64_t)(int64_t)(x))
+
+// ---------------------------------------------------------------- consultas del dispositivo
+std::string limits_str(const VkPhysicalDeviceLimits& l) {
+    std::string s;
+    auto put = [&](const std::string& n, auto v) {
+        using V = std::decay_t<decltype(v)>;
+        if constexpr (std::is_same_v<V, float>) s += fmt("    %s = %g\n", n.c_str(), (double)v);
+        else if constexpr (std::is_signed_v<V>) s += fmt("    %s = %lld\n", n.c_str(), (long long)v);
+        else s += fmt("    %s = %llu\n", n.c_str(), (unsigned long long)v);
+    };
+#define L(t, n, k)                                                                                  \
+    for (int i = 0; i < k; i++) put(k == 1 ? std::string(#n) : std::string(#n) + "[" + std::to_string(i) + "]", \
+                                    reinterpret_cast<const t*>(&l.n)[i]);
+    VK_LIMITS(L)
+#undef L
+    return s;
+}
+std::string features_str(const VkPhysicalDeviceFeatures& f) {
+    std::string on, off;
+#define F(n) (f.n ? on : off) += std::string(" ") + #n;
+    VK_FEATURES(F)
+#undef F
+    return "  sí:" + on + "\n  no:" + off + "\n";
+}
+
+uint64_t sp_vkEnumerateInstanceVersion(uint64_t* a, void* f) {
+    if (fake_mode() || !f) { st<uint32_t>(a[0], fake_mode() ? host_vk().version : VK_API_VERSION_1_0); return VK_SUCCESS; }
+    VkResult r = FWD(f, PFN_vkEnumerateInstanceVersion)(reinterpret_cast<uint32_t*>(a[0]));
+    vlog("vkEnumerateInstanceVersion = " + ver(ld<uint32_t>(a[0])));
+    return RES(r);
+}
+std::vector<VkExtensionProperties> real_instance_exts() {
+    std::vector<VkExtensionProperties> v;
+    auto f = R<PFN_vkEnumerateInstanceExtensionProperties>("vkEnumerateInstanceExtensionProperties");
+    uint32_t n = 0;
+    if (!f || f(nullptr, &n, nullptr) != VK_SUCCESS) return v;
+    v.resize(n);
+    f(nullptr, &n, v.data());
+    v.resize(n);
+    return v;
+}
+bool has_ext(const std::vector<VkExtensionProperties>& v, const char* n) {
+    return std::any_of(v.begin(), v.end(), [&](auto& e) { return std::strcmp(e.extensionName, n) == 0; });
+}
+uint64_t sp_vkEnumerateInstanceExtensionProperties(uint64_t* a, void* f) {
+    std::vector<VkExtensionProperties> v;
+    if (fake_mode()) {
+        if (a[0]) { st<uint32_t>(a[1], 0); return VK_SUCCESS; }   // extensiones de una capa: ninguna
+        for (auto& [n, r] : host_vk().ext) v.push_back(ext_prop(n, r));
+        return RES(give(a[1], a[2], v));
+    }
+    if (a[0])
+        return RES(FWD(f, PFN_vkEnumerateInstanceExtensionProperties)(reinterpret_cast<const char*>(a[0]), reinterpret_cast<uint32_t*>(a[1]),
+                                                                       reinterpret_cast<VkExtensionProperties*>(a[2])));
+    v = real_instance_exts();
+    // En el PC no hay VK_KHR_android_surface: se anuncia (vkCreateInstance la cambia por las de SDL).
+    if (rewrite() && !has_ext(v, "VK_KHR_android_surface")) v.push_back(ext_prop("VK_KHR_android_surface", 6));
+    if (a[2] && first_time("instexts")) {
+        std::string s = fmt("vkEnumerateInstanceExtensionProperties: %zu", v.size());
+        for (auto& e : v) s += std::string("\n  ") + e.extensionName;
+        vlog(s);
+    }
+    return RES(give(a[1], a[2], v));
+}
+uint64_t sp_vkEnumerateInstanceLayerProperties(uint64_t* a, void* f) {
+    std::vector<VkLayerProperties> v;
+    if (fake_mode() || !f) {
+        if (fake_mode())
+            for (auto& [n, sv] : host_vk().layers) {
+                VkLayerProperties p{};
+                std::strncpy(p.layerName, n.c_str(), sizeof p.layerName - 1);
+                p.specVersion = sv;
+                p.implementationVersion = 1;
+                v.push_back(p);
+            }
+        return RES(give(a[0], a[1], v));
+    }
+    return RES(FWD(f, PFN_vkEnumerateInstanceLayerProperties)(reinterpret_cast<uint32_t*>(a[0]), reinterpret_cast<VkLayerProperties*>(a[1])));
+}
+
+// ---------------------------------------------------------------- validación (PB3_VK_VALIDATION, PB3_VK_SYNC)
+std::mutex g_val_mu;
+std::map<std::string, int> g_val_count;   // "severidad id" -> veces
+FILE* g_val = nullptr;
+VKAPI_ATTR VkBool32 VKAPI_CALL val_cb(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT,
+                                      const VkDebugUtilsMessengerCallbackDataEXT* d, void*) {
+    const char* s = sev >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? "ERROR" : sev >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT ? "AVISO" : "info";
+    std::string id = d->pMessageIdName ? d->pMessageIdName : "?";
+    double t = since_oncreate_ms();
+    // Los de sincronización, por comandos: todos comparten id y uno de vk_tex.inc se confundiría con los del juego.
+    if (id.rfind("SYNC-", 0) == 0 && d->pMessage) {
+        std::string_view m = d->pMessage;
+        for (size_t i = 0; (i = m.find("vkCmd", i)) != m.npos;) {
+            size_t e = i;
+            while (e < m.size() && std::isalnum((unsigned char)m[e])) e++;
+            id += " " + std::string(m.substr(i, e - i));
+            i = e;
+        }
+    }
+    std::lock_guard<std::mutex> l(g_val_mu);
+    int n = ++g_val_count[std::string(s) + " " + id];
+    if (n <= 10 && g_val) { std::fprintf(g_val, "[%s] %s (t=%.0f ms, vez %d)\n%s\n\n", s, id.c_str(), t, n, d->pMessage ? d->pMessage : ""); std::fflush(g_val); }
+    if (n == 1) std::fprintf(stderr, "[validación] %s %s\n", s, id.c_str());
+    return VK_FALSE;
+}
+VkDebugUtilsMessengerCreateInfoEXT messenger_info() {
+    VkDebugUtilsMessengerCreateInfoEXT m{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    m.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    m.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                    VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    m.pfnUserCallback = val_cb;
+    return m;
+}
+
+// ---------------------------------------------------------------- instancia
+uint64_t sp_vkCreateInstance(uint64_t* a, void* f) {
+    auto* gci = reinterpret_cast<const VkInstanceCreateInfo*>(a[0]);
+    std::ostringstream o;
+    o << "VkInstanceCreateInfo:\n";
+    o << "  sType: " << gci->sType << " " << string_VkStructureType(gci->sType) << "\n";
+    o << "  flags: 0x" << std::hex << gci->flags << std::dec << "\n";
+    if (auto* ai = gci->pApplicationInfo) {
+        o << "  pApplicationInfo:\n";
+        o << "    sType: " << ai->sType << " " << string_VkStructureType(ai->sType) << ", pNext: " << (ai->pNext ? "≠NULL" : "NULL") << "\n";
+        o << "    pApplicationName: \"" << (ai->pApplicationName ? ai->pApplicationName : "") << "\"\n";
+        o << "    applicationVersion: " << ai->applicationVersion << "\n";
+        o << "    pEngineName: \"" << (ai->pEngineName ? ai->pEngineName : "") << "\"\n";
+        o << "    engineVersion: " << ai->engineVersion << "\n";
+        o << "    apiVersion: " << ver(ai->apiVersion) << "\n";
+    } else {
+        o << "  pApplicationInfo: NULL\n";
+    }
+    o << "  enabledLayerCount: " << gci->enabledLayerCount << strs(gci->enabledLayerCount, gci->ppEnabledLayerNames) << "\n";
+    o << "  enabledExtensionCount: " << gci->enabledExtensionCount << strs(gci->enabledExtensionCount, gci->ppEnabledExtensionNames) << "\n";
+    o << "  pNext:" << pnext_chain(gci->pNext) << "\n";
+    o << "  pAllocator: " << (t_alloc_orig ? "≠NULL" : "NULL") << "\n";
+    std::string dump = o.str();
+    vlog(dump);
+    if (stop_name() == "vkCreateInstance") {
+        std::fprintf(stderr, "%s", dump.c_str());
+        trace_note("vkCreateInstance: parada (volcado en vkCreateInstance.txt)");
+        log("llegó a vkCreateInstance");
+        if (g_stop) g_stop("vkCreateInstance", dump);
+        return RES(VK_ERROR_INITIALIZATION_FAILED);
+    }
+    if (!f) return RES(VK_ERROR_INITIALIZATION_FAILED);
+
+    // Lo que recibe el driver: las extensiones de superficie de la plataforma (SDL) en lugar de
+    // VK_KHR_android_surface, get_physical_device_properties2 para leer el presupuesto de memoria,
+    // y las capas de validación si se piden.
+    VkInstanceCreateInfo ci = *gci;
+    auto avail = real_instance_exts();
+    std::vector<std::string> ext(gci->ppEnabledExtensionNames, gci->ppEnabledExtensionNames + gci->enabledExtensionCount);
+    std::vector<std::string> lay(gci->ppEnabledLayerNames, gci->ppEnabledLayerNames + gci->enabledLayerCount);
+    auto add = [&](const std::string& n) { if (std::find(ext.begin(), ext.end(), n) == ext.end()) ext.push_back(n); };
+    if (g_plat && !g_plat->instance_extensions.empty()) {
+        ext.erase(std::remove(ext.begin(), ext.end(), "VK_KHR_android_surface"), ext.end());
+        for (auto& e : g_plat->instance_extensions) add(e);
+    }
+    if (has_ext(avail, "VK_KHR_get_physical_device_properties2")) add("VK_KHR_get_physical_device_properties2");
+    bool val = env_on("PB3_VK_VALIDATION"), sync = val && env_on("PB3_VK_SYNC");
+    VkDebugUtilsMessengerCreateInfoEXT mi = messenger_info();
+    VkValidationFeatureEnableEXT feat[] = {VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
+    VkValidationFeaturesEXT vf{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    if (val) {
+        lay.push_back("VK_LAYER_KHRONOS_validation");
+        setenv("VK_LAYER_DUPLICATE_MESSAGE_LIMIT", "1000000", 0);   // la capa calla a los 10 de cada id: aquí se cuentan todos
+        add("VK_EXT_debug_utils");
+        if (sync) { vf.enabledValidationFeatureCount = 1; vf.pEnabledValidationFeatures = feat; vf.pNext = ci.pNext; mi.pNext = &vf; }
+        else mi.pNext = ci.pNext;
+        ci.pNext = &mi;
+        g_val = std::fopen((g_out + "/validacion.txt").c_str(), "w");
+    }
+    strip_android("vkCreateInstance", &ci);
+    std::vector<const char*> pe, pl;
+    for (auto& e : ext) pe.push_back(e.c_str());
+    for (auto& l : lay) pl.push_back(l.c_str());
+    ci.enabledExtensionCount = (uint32_t)pe.size();
+    ci.ppEnabledExtensionNames = pe.data();
+    ci.enabledLayerCount = (uint32_t)pl.size();
+    ci.ppEnabledLayerNames = pl.data();
+    VkResult r = FWD(f, PFN_vkCreateInstance)(&ci, nullptr, reinterpret_cast<VkInstance*>(a[2]));
+    std::string s = "vkCreateInstance real: capas [";
+    for (auto& l : lay) s += " " + l;
+    s += " ], extensiones [";
+    for (auto& e : ext) s += " " + e;
+    s += std::string(" ] = ") + string_VkResult(r) + (sync ? " (con validación de sincronización)" : "");
+    vlog(s);
+    if (r == VK_SUCCESS) {
+        g_inst = *reinterpret_cast<VkInstance*>(a[2]);
+        g_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_gipa(g_inst, "vkGetDeviceProcAddr"));
+        if (val) {
+            auto cm = D<PFN_vkCreateDebugUtilsMessengerEXT>("vkCreateDebugUtilsMessengerEXT");
+            VkDebugUtilsMessengerEXT m;
+            VkDebugUtilsMessengerCreateInfoEXT mi2 = messenger_info();
+            if (cm) cm(g_inst, &mi2, nullptr, &m);
+        }
+    }
+    return RES(r);
+}
+
+// vkGetInstanceProcAddr / vkGetDeviceProcAddr: una ranura de shim de la tabla si el driver tiene la
+// función; NULL si no la tiene (VK_GOOGLE_display_timing en RADV) o si no está en la tabla.
+uint64_t proc_addr(const char* who, uint64_t handle_arg, const std::string& n, bool device);
+uint64_t sp_vkGetInstanceProcAddr(uint64_t* a, void*) { return proc_addr("vkGetInstanceProcAddr", a[0], cstr(a[1]), false); }
+uint64_t sp_vkGetDeviceProcAddr(uint64_t* a, void*) { return proc_addr("vkGetDeviceProcAddr", a[0], cstr(a[1]), true); }
+
+uint64_t sp_vkEnumeratePhysicalDevices(uint64_t* a, void* f) {
+    VkResult r = FWD(f, PFN_vkEnumeratePhysicalDevices)(reinterpret_cast<VkInstance>(a[0]), reinterpret_cast<uint32_t*>(a[1]),
+                                                       reinterpret_cast<VkPhysicalDevice*>(a[2]));
+    if (a[2] && r >= 0) {
+        std::string s = fmt("vkEnumeratePhysicalDevices: %u", ld<uint32_t>(a[1]));
+        auto gp = D<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties");
+        for (uint32_t i = 0; i < ld<uint32_t>(a[1]) && gp; i++) {
+            VkPhysicalDeviceProperties p;
+            gp(reinterpret_cast<VkPhysicalDevice*>(a[2])[i], &p);
+            s += fmt("\n  [%u] %s (%s)", i, p.deviceName, string_VkPhysicalDeviceType(p.deviceType));
+        }
+        vlog(s);
+    }
+    return RES(r);
+}
+uint64_t sp_vkGetPhysicalDeviceProperties(uint64_t* a, void* f) {
+    FWD(f, PFN_vkGetPhysicalDeviceProperties)(reinterpret_cast<VkPhysicalDevice>(a[0]), reinterpret_cast<VkPhysicalDeviceProperties*>(a[1]));
+    if (first_time(fmt("props %llx", (unsigned long long)a[0]))) {
+        auto* p = reinterpret_cast<const VkPhysicalDeviceProperties*>(a[1]);
+        vlog(fmt("vkGetPhysicalDeviceProperties:\n  deviceName = %s\n  apiVersion = %s\n  driverVersion = 0x%x\n  vendorID = 0x%x\n  deviceID = 0x%x\n  deviceType = %s\n  limits:\n",
+                 p->deviceName, ver(p->apiVersion).c_str(), p->driverVersion, p->vendorID, p->deviceID, string_VkPhysicalDeviceType(p->deviceType)) +
+             limits_str(p->limits));
+    }
+    return 0;
+}
+uint64_t sp_vkGetPhysicalDeviceFeatures(uint64_t* a, void* f) {
+    FWD(f, PFN_vkGetPhysicalDeviceFeatures)(reinterpret_cast<VkPhysicalDevice>(a[0]), reinterpret_cast<VkPhysicalDeviceFeatures*>(a[1]));
+    if (tex_mode() != TEX_DRIVER) reinterpret_cast<VkPhysicalDeviceFeatures*>(a[1])->textureCompressionASTC_LDR = VK_TRUE;   // la pone la capa
+    if (first_time(fmt("feat %llx", (unsigned long long)a[0])))
+        vlog("vkGetPhysicalDeviceFeatures:\n" + features_str(*reinterpret_cast<const VkPhysicalDeviceFeatures*>(a[1])));
+    return 0;
+}
+std::string mem_props_str(const VkPhysicalDeviceMemoryProperties& m) {
+    std::string s;
+    for (uint32_t i = 0; i < m.memoryHeapCount; i++)
+        s += fmt("  heap %u: %llu MB %s\n", i, (unsigned long long)(m.memoryHeaps[i].size >> 20), string_VkMemoryHeapFlags(m.memoryHeaps[i].flags).c_str());
+    for (uint32_t i = 0; i < m.memoryTypeCount; i++)
+        s += fmt("  tipo %u: heap %u %s\n", i, m.memoryTypes[i].heapIndex, string_VkMemoryPropertyFlags(m.memoryTypes[i].propertyFlags).c_str());
+    return s;
+}
+VkPhysicalDeviceMemoryProperties g_memprops{};
+uint64_t sp_vkGetPhysicalDeviceMemoryProperties(uint64_t* a, void* f) {
+    FWD(f, PFN_vkGetPhysicalDeviceMemoryProperties)(reinterpret_cast<VkPhysicalDevice>(a[0]), reinterpret_cast<VkPhysicalDeviceMemoryProperties*>(a[1]));
+    g_memprops = *reinterpret_cast<const VkPhysicalDeviceMemoryProperties*>(a[1]);
+    if (first_time(fmt("mem %llx", (unsigned long long)a[0]))) vlog("vkGetPhysicalDeviceMemoryProperties:\n" + mem_props_str(g_memprops));
+    return 0;
+}
+uint64_t sp_vkGetPhysicalDeviceQueueFamilyProperties(uint64_t* a, void* f) {
+    FWD(f, PFN_vkGetPhysicalDeviceQueueFamilyProperties)(reinterpret_cast<VkPhysicalDevice>(a[0]), reinterpret_cast<uint32_t*>(a[1]),
+                                                        reinterpret_cast<VkQueueFamilyProperties*>(a[2]));
+    if (a[2] && first_time(fmt("qf %llx", (unsigned long long)a[0]))) {
+        std::string s = fmt("vkGetPhysicalDeviceQueueFamilyProperties: %u", ld<uint32_t>(a[1]));
+        for (uint32_t i = 0; i < ld<uint32_t>(a[1]); i++) {
+            auto& q = reinterpret_cast<const VkQueueFamilyProperties*>(a[2])[i];
+            s += fmt("\n  familia %u: %u colas, %s, timestampValidBits %u, granularidad %ux%ux%u", i, q.queueCount,
+                     string_VkQueueFlags(q.queueFlags).c_str(), q.timestampValidBits, q.minImageTransferGranularity.width,
+                     q.minImageTransferGranularity.height, q.minImageTransferGranularity.depth);
+        }
+        vlog(s);
+    }
+    return 0;
+}
+uint64_t sp_vkGetPhysicalDeviceFormatProperties(uint64_t* a, void* f) {
+    // ASTC convertido: lo que el driver dice de BC7 (también con RGBA8, para que el juego haga lo mismo en los dos modos).
+    VkFormat q = (VkFormat)a[1];
+    if (AstcFmt af = astc_fmt(q); af.bw && tex_mode() != TEX_DRIVER) q = af.srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+    FWD(f, PFN_vkGetPhysicalDeviceFormatProperties)(reinterpret_cast<VkPhysicalDevice>(a[0]), q, reinterpret_cast<VkFormatProperties*>(a[2]));
+    auto* p = reinterpret_cast<const VkFormatProperties*>(a[2]);
+    if (first_time(fmt("fmt %u", (unsigned)a[1])))
+        vlog(fmt("vkGetPhysicalDeviceFormatProperties(%s): linear 0x%x, optimal 0x%x, buffer 0x%x", string_VkFormat((VkFormat)a[1]),
+                 p->linearTilingFeatures, p->optimalTilingFeatures, p->bufferFeatures));
+    return 0;
+}
+uint64_t sp_vkEnumerateDeviceExtensionProperties(uint64_t* a, void* f) {
+    VkResult r = FWD(f, PFN_vkEnumerateDeviceExtensionProperties)(reinterpret_cast<VkPhysicalDevice>(a[0]), reinterpret_cast<const char*>(a[1]),
+                                                                 reinterpret_cast<uint32_t*>(a[2]), reinterpret_cast<VkExtensionProperties*>(a[3]));
+    if (a[3] && r >= 0 && first_time(fmt("devext %llx", (unsigned long long)a[0]))) {
+        std::string s = fmt("vkEnumerateDeviceExtensionProperties: %u", ld<uint32_t>(a[2]));
+        for (uint32_t i = 0; i < ld<uint32_t>(a[2]); i++) s += std::string("\n  ") + reinterpret_cast<const VkExtensionProperties*>(a[3])[i].extensionName;
+        vlog(s);
+    }
+    return RES(r);
+}
+
+// ---------------------------------------------------------------- superficie
+std::vector<VkSurfaceFormatKHR> g_formats;
+std::vector<VkPresentModeKHR> g_modes;
+VkSurfaceCapabilitiesKHR g_caps{};
+uint64_t sp_vkCreateAndroidSurfaceKHR(uint64_t* a, void* f) {
+    auto* ci = reinterpret_cast<const VkAndroidSurfaceCreateInfoKHR*>(a[1]);
+    vlog(fmt("vkCreateAndroidSurfaceKHR: window %s, flags 0x%x, pNext %s", ci->window ? "ANativeWindow" : "NULL", ci->flags, ci->pNext ? "≠NULL" : "NULL"));
+    if (g_plat && g_plat->create_surface) {
+        uint64_t s = g_plat->create_surface(a[0]);
+        vlog(std::string("  -> superficie de la plataforma: ") + (s ? "creada" : "ERROR"));
+        if (!s) return RES(VK_ERROR_INITIALIZATION_FAILED);
+        st<uint64_t>(a[3], s);
+        return VK_SUCCESS;
+    }
+    return RES(FWD(f, PFN_vkCreateAndroidSurfaceKHR)(reinterpret_cast<VkInstance>(a[0]), ci, nullptr, reinterpret_cast<VkSurfaceKHR*>(a[3])));
+}
+uint64_t sp_vkGetPhysicalDeviceSurfaceSupportKHR(uint64_t* a, void* f) {
+    VkResult r = FWD(f, PFN_vkGetPhysicalDeviceSurfaceSupportKHR)(reinterpret_cast<VkPhysicalDevice>(a[0]), (uint32_t)a[1], (VkSurfaceKHR)a[2],
+                                                                 reinterpret_cast<VkBool32*>(a[3]));
+    if (first_time(fmt("support %u", (unsigned)a[1]))) vlog(fmt("vkGetPhysicalDeviceSurfaceSupportKHR(familia %u) = %u", (unsigned)a[1], ld<uint32_t>(a[3])));
+    return RES(r);
+}
+std::string caps_str(const VkSurfaceCapabilitiesKHR& c) {
+    return fmt("minImageCount %u, maxImageCount %u, currentExtent %ux%u, min %ux%u, max %ux%u, maxImageArrayLayers %u,\n    supportedTransforms %s, currentTransform %s,\n    supportedCompositeAlpha %s, supportedUsageFlags %s",
+               c.minImageCount, c.maxImageCount, c.currentExtent.width, c.currentExtent.height, c.minImageExtent.width, c.minImageExtent.height,
+               c.maxImageExtent.width, c.maxImageExtent.height, c.maxImageArrayLayers, string_VkSurfaceTransformFlagsKHR(c.supportedTransforms).c_str(),
+               string_VkSurfaceTransformFlagBitsKHR(c.currentTransform), string_VkCompositeAlphaFlagsKHR(c.supportedCompositeAlpha).c_str(),
+               string_VkImageUsageFlags(c.supportedUsageFlags).c_str());
+}
+uint64_t sp_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(uint64_t* a, void* f) {
+    auto* c = reinterpret_cast<VkSurfaceCapabilitiesKHR*>(a[2]);
+    VkResult r = FWD(f, PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)(reinterpret_cast<VkPhysicalDevice>(a[0]), (VkSurfaceKHR)a[1], c);
+    if (r != VK_SUCCESS) return RES(r);
+    std::string before = caps_str(*c);
+    if (rewrite()) {
+        // Wayland no fija el tamaño (0xFFFFFFFF: lo decide el swapchain); el juego de Android espera
+        // el de la ventana. Sin rotación: IDENTITY.
+        if (c->currentExtent.width == 0xFFFFFFFFu && g_plat->window_size) g_plat->window_size(&c->currentExtent.width, &c->currentExtent.height);
+        c->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        c->supportedTransforms |= VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    }
+    g_caps = *c;
+    std::string after = caps_str(*c);
+    if (first_time("caps " + after)) vlog("vkGetPhysicalDeviceSurfaceCapabilitiesKHR:\n  driver:   " + before + (after != before ? "\n  al juego: " + after : ""));
+    return VK_SUCCESS;
+}
+uint64_t sp_vkGetPhysicalDeviceSurfaceFormatsKHR(uint64_t* a, void* f) {
+    uint32_t n = 0;
+    auto fn = FWD(f, PFN_vkGetPhysicalDeviceSurfaceFormatsKHR);
+    VkResult r = fn(reinterpret_cast<VkPhysicalDevice>(a[0]), (VkSurfaceKHR)a[1], &n, nullptr);
+    if (r != VK_SUCCESS) return RES(r);
+    std::vector<VkSurfaceFormatKHR> v(n);
+    fn(reinterpret_cast<VkPhysicalDevice>(a[0]), (VkSurfaceKHR)a[1], &n, v.data());
+    v.resize(n);
+    // Experimento (tarea 2): PB3_VK_FMT_REVERSE=1 da la lista al revés, para ver si el juego elige
+    // de la lista o tiene el formato fijo.
+    if (env_on("PB3_VK_FMT_REVERSE")) std::reverse(v.begin(), v.end());
+    g_formats = v;
+    if (a[3] && first_time("formats")) {
+        std::string s = fmt("vkGetPhysicalDeviceSurfaceFormatsKHR: %zu%s", v.size(), env_on("PB3_VK_FMT_REVERSE") ? " (orden invertido)" : "");
+        for (auto& x : v) s += fmt("\n  %s / %s", string_VkFormat(x.format), string_VkColorSpaceKHR(x.colorSpace));
+        vlog(s);
+    }
+    return RES(give(a[2], a[3], v));
+}
+uint64_t sp_vkGetPhysicalDeviceSurfacePresentModesKHR(uint64_t* a, void* f) {
+    VkResult r = FWD(f, PFN_vkGetPhysicalDeviceSurfacePresentModesKHR)(reinterpret_cast<VkPhysicalDevice>(a[0]), (VkSurfaceKHR)a[1],
+                                                                       reinterpret_cast<uint32_t*>(a[2]), reinterpret_cast<VkPresentModeKHR*>(a[3]));
+    if (a[3] && r >= 0) {
+        g_modes.assign(reinterpret_cast<VkPresentModeKHR*>(a[3]), reinterpret_cast<VkPresentModeKHR*>(a[3]) + ld<uint32_t>(a[2]));
+        if (first_time("modes")) {
+            std::string s = "vkGetPhysicalDeviceSurfacePresentModesKHR:";
+            for (auto m : g_modes) s += std::string(" ") + string_VkPresentModeKHR(m);
+            vlog(s);
+        }
+    }
+    return RES(r);
+}
+
+// ---------------------------------------------------------------- dispositivo
+std::mutex g_mu;
+std::map<VkQueue, uint32_t> g_queue_family;
+void tex_gpu_warm();   // vk_tex.inc
+uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
+    auto* gci = reinterpret_cast<const VkDeviceCreateInfo*>(a[1]);
+    std::ostringstream o;
+    o << "VkDeviceCreateInfo:\n  flags: 0x" << std::hex << gci->flags << std::dec << "\n  queueCreateInfoCount: " << gci->queueCreateInfoCount << "\n";
+    for (uint32_t i = 0; i < gci->queueCreateInfoCount; i++) {
+        auto& q = gci->pQueueCreateInfos[i];
+        o << "    - familia " << q.queueFamilyIndex << ", " << q.queueCount << " colas, prioridades";
+        for (uint32_t k = 0; k < q.queueCount; k++) o << " " << q.pQueuePriorities[k];
+        o << ", flags 0x" << std::hex << q.flags << std::dec << ", pNext " << (q.pNext ? "≠NULL" : "NULL") << "\n";
+    }
+    o << "  enabledLayerCount: " << gci->enabledLayerCount << strs(gci->enabledLayerCount, gci->ppEnabledLayerNames) << "\n";
+    o << "  enabledExtensionCount: " << gci->enabledExtensionCount << strs(gci->enabledExtensionCount, gci->ppEnabledExtensionNames) << "\n";
+    o << "  pEnabledFeatures:" << (gci->pEnabledFeatures ? "\n" + features_str(*gci->pEnabledFeatures) : std::string(" NULL\n"));
+    o << "  pNext:" << pnext_chain(gci->pNext) << "\n";
+    o << "  pAllocator: " << (t_alloc_orig ? "≠NULL" : "NULL") << "\n";
+    std::string dump = o.str();
+    vlog(dump);
+    if (stop_name() == "vkCreateDevice") {
+        trace_note("vkCreateDevice: parada (volcado en vkCreateDevice.txt)");
+        log("llegó a vkCreateDevice");
+        if (g_stop) g_stop("vkCreateDevice", dump);
+    }
+    VkDeviceCreateInfo ci = *gci;
+    strip_android("vkCreateDevice", &ci);
+    VkPhysicalDeviceFeatures feat{};
+    std::vector<const char*> exts(ci.ppEnabledExtensionNames, ci.ppEnabledExtensionNames + ci.enabledExtensionCount);
+    if (tex_mode() != TEX_DRIVER) {
+        if (ci.pEnabledFeatures) feat = *ci.pEnabledFeatures;
+        feat.textureCompressionASTC_LDR = VK_FALSE, feat.textureCompressionBC = VK_TRUE;
+        ci.pEnabledFeatures = &feat;   // el juego no encadena VkPhysicalDeviceFeatures2 (pNext NULL)
+        exts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);   // ruta GPU de vk_tex.inc
+        exts.push_back(VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME);   // sus shaders, con la instancia 1.0 del juego
+        ci.ppEnabledExtensionNames = exts.data(), ci.enabledExtensionCount = (uint32_t)exts.size();
+    }
+    VkResult r = FWD(f, PFN_vkCreateDevice)(reinterpret_cast<VkPhysicalDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkDevice*>(a[3]));
+    vlog(std::string("vkCreateDevice = ") + string_VkResult(r));
+    if (r == VK_SUCCESS) {
+        g_phys = reinterpret_cast<VkPhysicalDevice>(a[0]);
+        g_dev = *reinterpret_cast<VkDevice*>(a[3]);
+        if (tex_mode() != TEX_DRIVER) tex_gpu_warm();
+    }
+    return RES(r);
+}
+uint64_t sp_vkGetDeviceQueue(uint64_t* a, void* f) {
+    FWD(f, PFN_vkGetDeviceQueue)(reinterpret_cast<VkDevice>(a[0]), (uint32_t)a[1], (uint32_t)a[2], reinterpret_cast<VkQueue*>(a[3]));
+    std::lock_guard<std::mutex> l(g_mu);
+    g_queue_family[*reinterpret_cast<VkQueue*>(a[3])] = (uint32_t)a[1];
+    vlog(fmt("vkGetDeviceQueue(familia %u, índice %u)", (unsigned)a[1], (unsigned)a[2]));
+    return 0;
+}
+
+// ---------------------------------------------------------------- swapchain
+struct Swap { VkFormat fmt; VkExtent2D ext; std::vector<VkImage> images; };
+std::map<VkSwapchainKHR, Swap> g_swaps;
+std::set<VkImage> g_swap_images;
+VkFormat g_remap_from = VK_FORMAT_UNDEFINED, g_remap_to = VK_FORMAT_UNDEFINED;   // formato fijo no soportado -> soportado
+VkFormat swap_rb(VkFormat x) {
+    switch (x) {
+        case VK_FORMAT_R8G8B8A8_UNORM: return VK_FORMAT_B8G8R8A8_UNORM;
+        case VK_FORMAT_R8G8B8A8_SRGB: return VK_FORMAT_B8G8R8A8_SRGB;
+        case VK_FORMAT_B8G8R8A8_UNORM: return VK_FORMAT_R8G8B8A8_UNORM;
+        case VK_FORMAT_B8G8R8A8_SRGB: return VK_FORMAT_R8G8B8A8_SRGB;
+        default: return x;
+    }
+}
+#include "vk_dump.inc"
+
+uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
+    VkSwapchainCreateInfoKHR ci = *reinterpret_cast<const VkSwapchainCreateInfoKHR*>(a[1]);
+    std::string s = fmt("vkCreateSwapchainKHR (lo que pide el juego): %s / %s, minImageCount %u, %ux%u, usage %s, preTransform %s, compositeAlpha %s, presentMode %s, clipped %u, oldSwapchain %s, sharing %u",
+                        string_VkFormat(ci.imageFormat), string_VkColorSpaceKHR(ci.imageColorSpace), ci.minImageCount, ci.imageExtent.width,
+                        ci.imageExtent.height, string_VkImageUsageFlags(ci.imageUsage).c_str(), string_VkSurfaceTransformFlagBitsKHR(ci.preTransform),
+                        string_VkCompositeAlphaFlagBitsKHR(ci.compositeAlpha), string_VkPresentModeKHR(ci.presentMode), ci.clipped,
+                        ci.oldSwapchain ? "≠NULL" : "NULL", ci.imageSharingMode);
+    auto it = std::find_if(g_formats.begin(), g_formats.end(), [&](auto& x) { return x.format == ci.imageFormat && x.colorSpace == ci.imageColorSpace; });
+    s += it != g_formats.end() ? fmt("\n  formato: posición %zu de %zu en la lista del driver", (size_t)(it - g_formats.begin()), g_formats.size())
+                               : std::string("\n  formato: NO está en la lista del driver");
+    if (rewrite()) {
+        std::string ch;
+        if (it == g_formats.end() && !g_formats.empty()) {
+            // Formato fijo no soportado: el equivalente de la lista (RGBA <-> BGRA, UNORM/SRGB), y lo
+            // mismo en las image views del swapchain y en los render passes que acaban en PRESENT_SRC.
+            VkFormat alt = swap_rb(ci.imageFormat);
+            auto j = std::find_if(g_formats.begin(), g_formats.end(), [&](auto& x) { return x.format == alt; });
+            g_remap_from = ci.imageFormat;
+            g_remap_to = j != g_formats.end() ? alt : g_formats[0].format;
+            ci.imageFormat = g_remap_to;
+            ci.imageColorSpace = j != g_formats.end() ? j->colorSpace : g_formats[0].colorSpace;
+            ch += fmt(" formato %s -> %s;", string_VkFormat(g_remap_from), string_VkFormat(g_remap_to));
+        }
+        if (!(g_caps.supportedCompositeAlpha & ci.compositeAlpha)) {
+            VkCompositeAlphaFlagBitsKHR c = (g_caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
+                                                ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+                                                : (VkCompositeAlphaFlagBitsKHR)(g_caps.supportedCompositeAlpha & (0u - g_caps.supportedCompositeAlpha));
+            ch += fmt(" compositeAlpha %s -> %s;", string_VkCompositeAlphaFlagBitsKHR(ci.compositeAlpha), string_VkCompositeAlphaFlagBitsKHR(c));
+            ci.compositeAlpha = c;
+        }
+        // Con FIFO, Wayland frena a 1 fps la ventana que no se ve; las pruebas no pueden depender de eso.
+        if (const char* m = std::getenv("PB3_PRESENT"); m && !std::strcmp(m, "mailbox")) ci.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+        if (std::find(g_modes.begin(), g_modes.end(), ci.presentMode) == g_modes.end()) {
+            ch += fmt(" presentMode %s -> FIFO;", string_VkPresentModeKHR(ci.presentMode));
+            ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        }
+        if (ci.preTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+            ch += fmt(" preTransform %s -> IDENTITY;", string_VkSurfaceTransformFlagBitsKHR(ci.preTransform));
+            ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        }
+        if (g_caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;   // capturas
+        s += "\n  cambios:" + (ch.empty() ? std::string(" ninguno;") : ch) + " usage += TRANSFER_SRC (capturas)";
+    }
+    strip_android("vkCreateSwapchainKHR", &ci);
+    VkResult r = FWD(f, PFN_vkCreateSwapchainKHR)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkSwapchainKHR*>(a[3]));
+    s += std::string("\n  = ") + string_VkResult(r);
+    vlog(s);
+    if (r == VK_SUCCESS) {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_swaps[*reinterpret_cast<VkSwapchainKHR*>(a[3])] = {ci.imageFormat, ci.imageExtent, {}};
+    }
+    return RES(r);
+}
+uint64_t sp_vkGetSwapchainImagesKHR(uint64_t* a, void* f) {
+    VkResult r = FWD(f, PFN_vkGetSwapchainImagesKHR)(reinterpret_cast<VkDevice>(a[0]), (VkSwapchainKHR)a[1], reinterpret_cast<uint32_t*>(a[2]),
+                                                    reinterpret_cast<VkImage*>(a[3]));
+    if (a[3] && r >= 0) {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto& sw = g_swaps[(VkSwapchainKHR)a[1]];
+        sw.images.assign(reinterpret_cast<VkImage*>(a[3]), reinterpret_cast<VkImage*>(a[3]) + ld<uint32_t>(a[2]));
+        for (VkImage i : sw.images) g_swap_images.insert(i);
+        vlog(fmt("vkGetSwapchainImagesKHR: %u imágenes", ld<uint32_t>(a[2])));
+    }
+    return RES(r);
+}
+uint64_t sp_vkCreateImageView(uint64_t* a, void* f) {
+    VkImageViewCreateInfo ci = *reinterpret_cast<const VkImageViewCreateInfo*>(a[1]);
+    if (g_remap_from != VK_FORMAT_UNDEFINED && ci.format == g_remap_from && g_swap_images.count(ci.image)) ci.format = g_remap_to;
+    ci.format = tex_real(ci.format);
+    VkResult r = FWD(f, PFN_vkCreateImageView)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkImageView*>(a[3]));
+    if (r == VK_SUCCESS) dump_view(*reinterpret_cast<VkImageView*>(a[3]), ci.image);
+    return RES(r);
+}
+std::atomic<int> g_rp_logged{0};
+uint64_t sp_vkCreateRenderPass(uint64_t* a, void* f) {
+    VkRenderPassCreateInfo ci = *reinterpret_cast<const VkRenderPassCreateInfo*>(a[1]);
+    std::vector<VkAttachmentDescription> att(ci.pAttachments, ci.pAttachments + ci.attachmentCount);
+    if (g_rp_logged.fetch_add(1) < 40) {
+        std::string s = fmt("vkCreateRenderPass: %u adjuntos, %u subpasos, %u dependencias", ci.attachmentCount, ci.subpassCount, ci.dependencyCount);
+        for (auto& d : att)
+            s += fmt("\n  %s x%u load %s store %s stencil %s/%s %s -> %s", string_VkFormat(d.format), (unsigned)d.samples, string_VkAttachmentLoadOp(d.loadOp),
+                     string_VkAttachmentStoreOp(d.storeOp), string_VkAttachmentLoadOp(d.stencilLoadOp), string_VkAttachmentStoreOp(d.stencilStoreOp),
+                     string_VkImageLayout(d.initialLayout), string_VkImageLayout(d.finalLayout));
+        vlog(s);
+    }
+    // Con el formato del swapchain remapeado: los adjuntos que acaban en PRESENT_SRC usan el nuevo.
+    for (auto& d : att)
+        if (g_remap_from != VK_FORMAT_UNDEFINED && d.format == g_remap_from && d.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) d.format = g_remap_to;
+    ci.pAttachments = att.data();
+    VkResult r = FWD(f, PFN_vkCreateRenderPass)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkRenderPass*>(a[3]));
+    if (r == VK_SUCCESS) dump_renderpass(*reinterpret_cast<VkRenderPass*>(a[3]), ci);
+    return RES(r);
+}
+
+// ---------------------------------------------------------------- imágenes y memoria (resumen de decisiones)
+struct MemAgg { uint64_t n = 0, bytes = 0, live = 0, peak = 0, maxone = 0; };
+std::map<uint32_t, MemAgg> g_mem_agg;
+std::map<VkDeviceMemory, std::pair<uint32_t, VkDeviceSize>> g_mem_live;
+#include "vk_mem.inc"
+#include "vk_tex.inc"
+struct ImgAgg { uint64_t n = 0, bytes = 0, maxone = 0; VkImageUsageFlags usage = 0; std::set<std::string> shapes; };
+std::map<VkFormat, ImgAgg> g_img_agg;
+uint64_t sp_vkCreateImage(uint64_t* a, void* f) {
+    VkImageCreateInfo real = *reinterpret_cast<const VkImageCreateInfo*>(a[1]);
+    auto* ci = &real;
+    if (ci->pNext) strip_android("vkCreateImage", ci);
+    const VkFormat asked = real.format;
+    real.format = tex_real(asked);
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto& g = g_img_agg[ci->format];
+        g.n++;
+        g.usage |= ci->usage;
+        if (g.shapes.size() < 6)
+            g.shapes.insert(fmt("%ux%u mips %u capas %u x%u %s", ci->extent.width, ci->extent.height, ci->mipLevels, ci->arrayLayers, (unsigned)ci->samples,
+                                ci->tiling == VK_IMAGE_TILING_OPTIMAL ? "optimal" : "linear"));
+    }
+    VkResult r = FWD(f, PFN_vkCreateImage)(reinterpret_cast<VkDevice>(a[0]), ci, nullptr, reinterpret_cast<VkImage*>(a[3]));
+    if (r == VK_SUCCESS) {   // lo que ocupa de verdad en este driver (con ASTC emulado, mucho más que en el móvil)
+        VkMemoryRequirements mr;
+        R<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(reinterpret_cast<VkDevice>(a[0]), *reinterpret_cast<VkImage*>(a[3]), &mr);
+        std::lock_guard<std::mutex> l(g_mu);
+        auto& g = g_img_agg[ci->format];
+        dump_image(*reinterpret_cast<VkImage*>(a[3]), *ci);
+        if (AstcFmt af = astc_fmt(asked); af.bw) g_tex[(VkImage)ld<uint64_t>(a[3])] = {*ci, af};
+        g.bytes += mr.size, g.maxone = std::max<uint64_t>(g.maxone, mr.size);
+    }
+    return RES(r);
+}
+uint64_t sp_vkAllocateMemory(uint64_t* a, void* f) {
+    VkMemoryAllocateInfo info = *reinterpret_cast<const VkMemoryAllocateInfo*>(a[1]);
+    auto* ai = &info;
+    if (ai->pNext) strip_android("vkAllocateMemory", ai);
+    // Tope propio: RADV deja asignar por encima del heap, y al agotarse la GTT amdgpu rechaza las
+    // órdenes de TODOS los procesos (cayó la terminal). Mejor un error de memoria solo para el juego.
+    static const uint64_t cap = (std::getenv("PB3_VRAM_MB") ? std::strtoull(std::getenv("PB3_VRAM_MB"), nullptr, 10) : 2600) << 20;
+    std::lock_guard<std::mutex> l(g_mu);
+    uint64_t live = 0;
+    for (auto& [t, m] : g_mem_agg) live += m.live;
+    if (live + ai->allocationSize > cap) {
+        vlog(fmt("TOPE: vkAllocateMemory de %llu MB con %llu MB vivos (PB3_VRAM_MB)", (unsigned long long)(ai->allocationSize >> 20), (unsigned long long)(live >> 20)));
+        return RES(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+    info.memoryTypeIndex = remap_type(info.memoryTypeIndex, info.allocationSize);
+    VkResult r = FWD(f, PFN_vkAllocateMemory)(reinterpret_cast<VkDevice>(a[0]), ai, nullptr, reinterpret_cast<VkDeviceMemory*>(a[3]));
+    if (r == VK_SUCCESS) {
+        auto& m = g_mem_agg[ai->memoryTypeIndex];
+        m.n++, m.bytes += ai->allocationSize, m.live += ai->allocationSize;
+        m.peak = std::max(m.peak, m.live), m.maxone = std::max<uint64_t>(m.maxone, ai->allocationSize);
+        g_mem_live[*reinterpret_cast<VkDeviceMemory*>(a[3])] = {ai->memoryTypeIndex, ai->allocationSize};
+        g_mem_log[*reinterpret_cast<VkDeviceMemory*>(a[3])] = g_mem_rows.size();
+        g_mem_rows.push_back({since_oncreate_ms(), ai->memoryTypeIndex, ai->allocationSize, (VkDeviceMemory)ld<uint64_t>(a[3])});
+    }
+    return RES(r);
+}
+uint64_t sp_vkFreeMemory(uint64_t* a, void* f) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto it = g_mem_live.find((VkDeviceMemory)a[1]);
+        if (it != g_mem_live.end()) { g_mem_agg[it->second.first].live -= it->second.second; g_mem_live.erase(it); }
+        if (auto r = g_mem_log.find((VkDeviceMemory)a[1]); r != g_mem_log.end()) { mem_watch_forget(g_mem_rows[r->second].map); g_mem_log.erase(r); }
+    }
+    FWD(f, PFN_vkFreeMemory)(reinterpret_cast<VkDevice>(a[0]), (VkDeviceMemory)a[1], nullptr);
+    return 0;
+}
+
+// ---------------------------------------------------------------- frames, capturas y memoria
+using Clock = std::chrono::steady_clock;
+std::vector<double> g_present_ms;          // instante de cada present (ms desde el primero)
+Clock::time_point g_first_present{};
+double g_first_present_since_start = -1;
+std::string g_mem_samples;                 // una línea por captura (RSS, presupuesto)
+double g_next_shot = 0;
+std::string g_shot_name;                   // vk_shot(): captura pedida (bajo g_mu)
+int g_shot_n = 0;
+VkCommandPool g_cap_pool = VK_NULL_HANDLE;
+uint32_t g_cap_family = ~0u;
+VkSemaphore g_cap_sem = VK_NULL_HANDLE;
+VkFence g_cap_fence = VK_NULL_HANDLE;
+
+std::string proc_status() {
+    std::ifstream f("/proc/self/status");
+    std::string line, s;
+    while (std::getline(f, line))
+        if (line.rfind("VmRSS", 0) == 0 || line.rfind("VmHWM", 0) == 0) s += line.substr(0, 5) + " " + std::to_string(std::atol(line.c_str() + 6) / 1024) + " MB  ";
+    return s;
+}
+std::string budget() {
+    auto f = D<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>("vkGetPhysicalDeviceMemoryProperties2KHR");
+    if (!f || !g_phys) return "(sin presupuesto de memoria)";
+    static int has = -1;
+    if (has < 0) {
+        auto e = D<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+        uint32_t n = 0;
+        e(g_phys, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> v(n);
+        e(g_phys, nullptr, &n, v.data());
+        has = has_ext(v, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }
+    if (!has) return "(sin VK_EXT_memory_budget)";
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &b};
+    f(g_phys, &p);
+    std::string s;
+    for (uint32_t i = 0; i < p.memoryProperties.memoryHeapCount; i++)
+        s += fmt("heap%u %s: uso %llu MB de %llu  ", i, (p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? "VRAM" : "RAM",
+                 (unsigned long long)(b.heapUsage[i] >> 20), (unsigned long long)(b.heapBudget[i] >> 20));
+    return s;
+}
+
+// Copia la imagen del swapchain a un buffer antes de presentarla: el submit espera a los semáforos
+// del present y el present espera al semáforo de la copia. Solo con save_png (el PC).
+void capture(VkQueue q, const VkPresentInfoKHR* pi, VkPresentInfoKHR& out, double t_ms) {
+    VkSwapchainKHR sc = pi->pSwapchains[0];
+    Swap sw;
+    uint32_t fam;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (!g_swaps.count(sc) || !g_queue_family.count(q)) return;
+        sw = g_swaps[sc];
+        fam = g_queue_family[q];
+    }
+    if (pi->pImageIndices[0] >= sw.images.size()) return;
+    VkImage img = sw.images[pi->pImageIndices[0]];
+    uint32_t w = sw.ext.width, h = sw.ext.height;
+#define DF(n) auto n = D<PFN_##n>(#n)
+    DF(vkCreateCommandPool); DF(vkAllocateCommandBuffers); DF(vkBeginCommandBuffer); DF(vkEndCommandBuffer); DF(vkCmdPipelineBarrier);
+    DF(vkCmdCopyImageToBuffer); DF(vkQueueSubmit); DF(vkWaitForFences); DF(vkResetFences); DF(vkCreateBuffer); DF(vkGetBufferMemoryRequirements);
+    DF(vkAllocateMemory); DF(vkBindBufferMemory); DF(vkMapMemory); DF(vkDestroyBuffer); DF(vkFreeMemory); DF(vkCreateSemaphore); DF(vkCreateFence);
+    DF(vkFreeCommandBuffers);
+#undef DF
+    if (fam != g_cap_family) {
+        VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, fam};
+        vkCreateCommandPool(g_dev, &pci, nullptr, &g_cap_pool);
+        g_cap_family = fam;
+        VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        vkCreateSemaphore(g_dev, &si, nullptr, &g_cap_sem);
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        vkCreateFence(g_dev, &fi, nullptr, &g_cap_fence);
+    }
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = (VkDeviceSize)w * h * 4;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    VkBuffer buf;
+    if (vkCreateBuffer(g_dev, &bi, nullptr, &buf) != VK_SUCCESS) return;
+    VkMemoryRequirements mr;
+    vkGetBufferMemoryRequirements(g_dev, buf, &mr);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type = ~0u;
+    for (uint32_t i = 0; i < g_memprops.memoryTypeCount && type == ~0u; i++)
+        if ((mr.memoryTypeBits >> i & 1) && (g_memprops.memoryTypes[i].propertyFlags & want) == want) type = i;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, type};
+    VkDeviceMemory mem;
+    if (type == ~0u || vkAllocateMemory(g_dev, &ai, nullptr, &mem) != VK_SUCCESS) { vkDestroyBuffer(g_dev, buf, nullptr); return; }
+    vkBindBufferMemory(g_dev, buf, mem, 0);
+    VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, g_cap_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    VkCommandBuffer cb;
+    vkAllocateCommandBuffers(g_dev, &cai, &cb);
+    VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    vkBeginCommandBuffer(cb, &cbi);
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = img;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    VkBufferImageCopy rg{};
+    rg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    rg.imageExtent = {w, h, 1};
+    vkCmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &rg);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    b.dstAccessMask = 0;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    vkEndCommandBuffer(cb);
+    std::vector<VkPipelineStageFlags> stages(pi->waitSemaphoreCount, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, pi->waitSemaphoreCount, pi->pWaitSemaphores, stages.data(), 1, &cb, 1, &g_cap_sem};
+    vkResetFences(g_dev, 1, &g_cap_fence);
+    if (vkQueueSubmit(q, 1, &si, g_cap_fence) == VK_SUCCESS) {
+        out.waitSemaphoreCount = 1;
+        out.pWaitSemaphores = &g_cap_sem;
+        vkWaitForFences(g_dev, 1, &g_cap_fence, VK_TRUE, 5'000'000'000ull);
+        void* p = nullptr;
+        vkMapMemory(g_dev, mem, 0, VK_WHOLE_SIZE, 0, &p);
+        std::vector<uint8_t> rgba(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + (size_t)w * h * 4);
+        bool bgr = sw.fmt == VK_FORMAT_B8G8R8A8_UNORM || sw.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+        for (size_t i = 0; i < rgba.size(); i += 4) {
+            if (bgr) std::swap(rgba[i], rgba[i + 2]);
+            rgba[i + 3] = 255;   // la ventana es opaca
+        }
+        std::string name;
+        { std::lock_guard<std::mutex> l(g_mu); name.swap(g_shot_name); }
+        std::string path = name.empty() ? fmt("%s/captura_%02d_%06.0fms.png", g_out.c_str(), g_shot_n++, t_ms) : g_out + "/foto_" + name + ".png";
+        g_plat->save_png(path, w, h, rgba.data());
+        vlog(fmt("captura %s (%s)", path.c_str(), string_VkFormat(sw.fmt)));
+    }
+    vkFreeCommandBuffers(g_dev, g_cap_pool, 1, &cb);
+    vkDestroyBuffer(g_dev, buf, nullptr);
+    vkFreeMemory(g_dev, mem, nullptr);
+}
+
+uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
+    auto* pi = reinterpret_cast<const VkPresentInfoKHR*>(a[1]);
+    VkPresentInfoKHR info = *pi;
+    auto now = Clock::now();
+    double t;
+    bool shot = false;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (g_present_ms.empty()) {
+            g_first_present = now;
+            g_first_present_since_start = since_oncreate_ms();
+            vlog(fmt("PRIMER vkQueuePresentKHR (%u swapchain, %u semáforos) a los %.1f ms de onCreate", pi->swapchainCount, pi->waitSemaphoreCount,
+                     g_first_present_since_start));
+            log(fmt("primer vkQueuePresentKHR a los %.1f ms de onCreate", g_first_present_since_start));
+        }
+        t = std::chrono::duration<double, std::milli>(now - g_first_present).count();
+        g_present_ms.push_back(t);
+        const char* ev = std::getenv("PB3_SHOT_EVERY");
+        double every = ev ? std::atof(ev) * 1000 : 5000;
+        if (t >= g_next_shot && g_plat && g_plat->save_png && pi->swapchainCount == 1) { shot = true; g_next_shot = t + every; }
+        if (!g_shot_name.empty() && g_plat && g_plat->save_png) shot = true;
+    }
+    peek(t);
+    mem_watch_present(t);
+    dump_present(reinterpret_cast<VkQueue>(a[0]), t);
+    tex_swap_present(reinterpret_cast<VkQueue>(a[0]));
+    if (shot) {
+        capture(reinterpret_cast<VkQueue>(a[0]), pi, info, t);
+        std::string m = fmt("t=%7.1f s  frame %zu  ", t / 1000, g_present_ms.size()) + proc_status() + budget();
+        std::lock_guard<std::mutex> l(g_mu);
+        g_mem_samples += m + "\n";
+    }
+    if (info.pNext) strip_android("vkQueuePresentKHR", &info);
+    return RES(FWD(f, PFN_vkQueuePresentKHR)(reinterpret_cast<VkQueue>(a[0]), &info));
+}
+
+// ---------------------------------------------------------------- la tabla
+// X(nombre, índice de pAllocator o -1, devuelve VkResult, tratamiento especial o NO)
+#define SP(n) sp_##n
+#define NO nullptr
+#define VK_LIST(X)                                                                                      \
+    X(vkEnumerateInstanceVersion, -1, 1, SP(vkEnumerateInstanceVersion))                               \
+    X(vkEnumerateInstanceExtensionProperties, -1, 1, SP(vkEnumerateInstanceExtensionProperties))       \
+    X(vkEnumerateInstanceLayerProperties, -1, 1, SP(vkEnumerateInstanceLayerProperties))               \
+    X(vkCreateInstance, 1, 1, SP(vkCreateInstance))                                                    \
+    X(vkGetInstanceProcAddr, -1, 0, SP(vkGetInstanceProcAddr))                                         \
+    X(vkGetDeviceProcAddr, -1, 0, SP(vkGetDeviceProcAddr))                                             \
+    X(vkEnumeratePhysicalDevices, -1, 1, SP(vkEnumeratePhysicalDevices))                               \
+    X(vkGetPhysicalDeviceProperties, -1, 0, SP(vkGetPhysicalDeviceProperties))                         \
+    X(vkGetPhysicalDeviceFeatures, -1, 0, SP(vkGetPhysicalDeviceFeatures))                             \
+    X(vkGetPhysicalDeviceMemoryProperties, -1, 0, SP(vkGetPhysicalDeviceMemoryProperties))             \
+    X(vkGetPhysicalDeviceQueueFamilyProperties, -1, 0, SP(vkGetPhysicalDeviceQueueFamilyProperties))   \
+    X(vkGetPhysicalDeviceFormatProperties, -1, 0, SP(vkGetPhysicalDeviceFormatProperties))             \
+    X(vkEnumerateDeviceExtensionProperties, -1, 1, SP(vkEnumerateDeviceExtensionProperties))           \
+    X(vkCreateDevice, 2, 1, SP(vkCreateDevice))                                                        \
+    X(vkGetDeviceQueue, -1, 0, SP(vkGetDeviceQueue))                                                   \
+    X(vkDeviceWaitIdle, -1, 1, NO)                                                                     \
+    X(vkDestroyDevice, 1, 0, NO)                                                                       \
+    X(vkDestroyInstance, 1, 0, NO)                                                                     \
+    X(vkCreateAndroidSurfaceKHR, 2, 1, SP(vkCreateAndroidSurfaceKHR))                                  \
+    X(vkDestroySurfaceKHR, 2, 0, NO)                                                                   \
+    X(vkGetPhysicalDeviceSurfaceSupportKHR, -1, 1, SP(vkGetPhysicalDeviceSurfaceSupportKHR))           \
+    X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, -1, 1, SP(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)) \
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR, -1, 1, SP(vkGetPhysicalDeviceSurfaceFormatsKHR))           \
+    X(vkGetPhysicalDeviceSurfacePresentModesKHR, -1, 1, SP(vkGetPhysicalDeviceSurfacePresentModesKHR)) \
+    X(vkCreateSwapchainKHR, 2, 1, SP(vkCreateSwapchainKHR))                                            \
+    X(vkDestroySwapchainKHR, 2, 0, NO)                                                                 \
+    X(vkGetSwapchainImagesKHR, -1, 1, SP(vkGetSwapchainImagesKHR))                                     \
+    X(vkAcquireNextImageKHR, -1, 1, NO)                                                                \
+    X(vkQueuePresentKHR, -1, 1, SP(vkQueuePresentKHR))                                                 \
+    X(vkGetRefreshCycleDurationGOOGLE, -1, 1, NO)                                                      \
+    X(vkGetPastPresentationTimingGOOGLE, -1, 1, NO)                                                    \
+    X(vkAllocateMemory, 2, 1, SP(vkAllocateMemory))                                                    \
+    X(vkFreeMemory, 2, 0, SP(vkFreeMemory))                                                            \
+    X(vkMapMemory, -1, 1, SP(vkMapMemory))                                                                    \
+    X(vkUnmapMemory, -1, 0, SP(vkUnmapMemory))                                                                  \
+    X(vkFlushMappedMemoryRanges, -1, 1, NO)                                                            \
+    X(vkInvalidateMappedMemoryRanges, -1, 1, NO)                                                       \
+    X(vkCreateBuffer, 2, 1, SP(vkCreateBuffer))                                                                  \
+    X(vkDestroyBuffer, 2, 0, SP(vkDestroyBuffer))                                                                 \
+    X(vkCreateImage, 2, 1, SP(vkCreateImage))                                                          \
+    X(vkDestroyImage, 2, 0, SP(vkDestroyImage))                                                        \
+    X(vkCreateImageView, 2, 1, SP(vkCreateImageView))                                                  \
+    X(vkDestroyImageView, 2, 0, NO)                                                                    \
+    X(vkCreateSampler, 2, 1, NO)                                                                       \
+    X(vkDestroySampler, 2, 0, NO)                                                                      \
+    X(vkCreateFramebuffer, 2, 1, SP(vkCreateFramebuffer))                                              \
+    X(vkDestroyFramebuffer, 2, 0, NO)                                                                  \
+    X(vkCreateRenderPass, 2, 1, SP(vkCreateRenderPass))                                                \
+    X(vkDestroyRenderPass, 2, 0, NO)                                                                   \
+    X(vkCreateShaderModule, 2, 1, SP(vkCreateShaderModule))                                            \
+    X(vkDestroyShaderModule, 2, 0, NO)                                                                 \
+    X(vkBindBufferMemory, -1, 1, SP(vkBindBufferMemory))                                                             \
+    X(vkBindImageMemory, -1, 1, NO)                                                                    \
+    X(vkGetBufferMemoryRequirements, -1, 0, SP(vkGetBufferMemoryRequirements))                                                  \
+    X(vkGetImageMemoryRequirements, -1, 0, NO)                                                         \
+    X(vkCreatePipelineCache, 2, 1, NO)                                                                 \
+    X(vkDestroyPipelineCache, 2, 0, NO)                                                                \
+    X(vkGetPipelineCacheData, -1, 1, NO)                                                               \
+    X(vkCreatePipelineLayout, 2, 1, NO)                                                                \
+    X(vkDestroyPipelineLayout, 2, 0, NO)                                                               \
+    X(vkCreateGraphicsPipelines, 4, 1, SP(vkCreateGraphicsPipelines))                                  \
+    X(vkCreateComputePipelines, 4, 1, NO)                                                              \
+    X(vkDestroyPipeline, 2, 0, NO)                                                                     \
+    X(vkCreateDescriptorSetLayout, 2, 1, NO)                                                           \
+    X(vkDestroyDescriptorSetLayout, 2, 0, NO)                                                          \
+    X(vkCreateDescriptorPool, 2, 1, NO)                                                                \
+    X(vkDestroyDescriptorPool, 2, 0, NO)                                                               \
+    X(vkResetDescriptorPool, -1, 1, NO)                                                                \
+    X(vkAllocateDescriptorSets, -1, 1, NO)                                                             \
+    X(vkFreeDescriptorSets, -1, 1, NO)                                                                 \
+    X(vkUpdateDescriptorSets, -1, 0, NO)                                                               \
+    X(vkCreateCommandPool, 2, 1, NO)                                                                   \
+    X(vkDestroyCommandPool, 2, 0, NO)                                                                  \
+    X(vkResetCommandPool, -1, 1, NO)                                                                   \
+    X(vkAllocateCommandBuffers, -1, 1, NO)                                                             \
+    X(vkFreeCommandBuffers, -1, 0, NO)                                                                 \
+    X(vkBeginCommandBuffer, -1, 1, SP(vkBeginCommandBuffer))                                                                 \
+    X(vkEndCommandBuffer, -1, 1, NO)                                                                   \
+    X(vkResetCommandBuffer, -1, 1, NO)                                                                 \
+    X(vkCmdBeginRenderPass, -1, 0, SP(vkCmdBeginRenderPass))                                           \
+    X(vkCmdNextSubpass, -1, 0, NO)                                                                     \
+    X(vkCmdEndRenderPass, -1, 0, SP(vkCmdEndRenderPass))                                               \
+    X(vkCmdBindPipeline, -1, 0, SP(vkCmdBindPipeline))                                                 \
+    X(vkCmdBindDescriptorSets, -1, 0, SP(vkCmdBindDescriptorSets))                                                              \
+    X(vkCmdBindIndexBuffer, -1, 0, NO)                                                                 \
+    X(vkCmdBindVertexBuffers, -1, 0, NO)                                                               \
+    X(vkCmdDraw, -1, 0, SP(vkCmdDraw))                                                                 \
+    X(vkCmdDrawIndexed, -1, 0, SP(vkCmdDrawIndexed))                                                   \
+    X(vkCmdDrawIndexedIndirect, -1, 0, SP(vkCmdDrawIndexedIndirect))                                   \
+    X(vkCmdDispatch, -1, 0, SP(vkCmdDispatch))                                                         \
+    X(vkCmdSetViewport, -1, 0, NO)                                                                     \
+    X(vkCmdSetScissor, -1, 0, NO)                                                                      \
+    X(vkCmdPushConstants, -1, 0, SP(vkCmdPushConstants))                                               \
+    X(vkCmdPipelineBarrier, -1, 0, SP(vkCmdPipelineBarrier))                                           \
+    X(vkCmdCopyBuffer, -1, 0, SP(vkCmdCopyBuffer))                                                     \
+    X(vkCmdCopyBufferToImage, -1, 0, SP(vkCmdCopyBufferToImage))                                       \
+    X(vkCmdCopyImage, -1, 0, SP(vkCmdCopyImage))                                                       \
+    X(vkCmdCopyImageToBuffer, -1, 0, SP(vkCmdCopyImageToBuffer))                                       \
+    X(vkCmdBlitImage, -1, 0, SP(vkCmdBlitImage))                                                       \
+    X(vkCmdClearColorImage, -1, 0, NO)                                                                 \
+    X(vkCmdClearDepthStencilImage, -1, 0, NO)                                                          \
+    X(vkCmdFillBuffer, -1, 0, NO)                                                                      \
+    X(vkCmdResetQueryPool, -1, 0, NO)                                                                  \
+    X(vkCmdWriteTimestamp, -1, 0, NO)                                                                  \
+    X(vkCreateFence, 2, 1, NO)                                                                         \
+    X(vkDestroyFence, 2, 0, NO)                                                                        \
+    X(vkResetFences, -1, 1, NO)                                                                        \
+    X(vkWaitForFences, -1, 1, NO)                                                                      \
+    X(vkGetFenceStatus, -1, 1, NO)                                                                     \
+    X(vkCreateSemaphore, 2, 1, NO)                                                                     \
+    X(vkDestroySemaphore, 2, 0, NO)                                                                    \
+    X(vkQueueSubmit, -1, 1, SP(vkQueueSubmit))                                                         \
+    X(vkQueueWaitIdle, -1, 1, NO)                                                                      \
+    X(vkCreateQueryPool, 2, 1, NO)                                                                     \
+    X(vkDestroyQueryPool, 2, 0, NO)                                                                    \
+    X(vkGetQueryPoolResults, -1, 1, NO)
+
+#define ENTRY(n, al, res, sp) {#n, al, res, sp},
+Entry g_e[] = {VK_LIST(ENTRY)};
+#undef ENTRY
+constexpr size_t kN = sizeof(g_e) / sizeof(g_e[0]);
+template <size_t... I> constexpr std::array<Shim, sizeof...(I)> make_shims(std::index_sequence<I...>) { return {sh<(int)I>...}; }
+const std::array<Shim, kN> g_shims = make_shims(std::make_index_sequence<kN>{});
+int find_entry(const std::string& n) {
+    for (size_t i = 0; i < kN; i++) if (n == g_e[i].name) return (int)i;
+    return -1;
+}
+
+uint64_t proc_addr(const char* who, uint64_t handle_arg, const std::string& n, bool device) {
+    int i = find_entry(n);
+    void* r = nullptr;
+    if (fake_mode()) r = (n.rfind("vkEnumerateInstance", 0) == 0 || n == "vkCreateInstance" || n == "vkGetInstanceProcAddr") ? (void*)1 : nullptr;
+    else if (device && g_gdpa) r = reinterpret_cast<void*>(g_gdpa(reinterpret_cast<VkDevice>(handle_arg), n.c_str()));
+    else if (!device && g_gipa) r = reinterpret_cast<void*>(g_gipa(reinterpret_cast<VkInstance>(handle_arg), n.c_str()));
+    uint64_t h = (i >= 0 && r) ? register_handle(n, g_shims[i]) : 0;
+    if (first_time(std::string(who) + " " + n))
+        vlog(fmt("%s(%s) = %s", who, n.c_str(), h ? "ranura de shim" : i < 0 ? "NULL (sin shim en la tabla)" : "NULL (el driver no la tiene)"));
+    return h;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- API
+Shim find_vulkan_shim(const std::string& n) {
+    int i = find_entry(n);
+    return i < 0 ? nullptr : g_shims[i];
+}
+
+// dlsym(libvulkan, "vk..."): una ranura de shim si la función está en la tabla y en libvulkan.
+uint64_t vk_dlsym(const std::string& n) {
+    int i = find_entry(n);
+    if (i < 0) return 0;
+    if (!fake_mode() && (!g_lib || !dlsym(g_lib, n.c_str()))) return 0;
+    return register_handle(n, g_shims[i]);
+}
+
+void vk_load() {
+    if (fake_mode() || g_lib) return;
+    // ASTC: RADV (GFX10.3, sin ASTC en hardware) lo emula con vk_require_astc (M2 9a), que tiene que
+    // estar antes de que se cargue el driver. Si las convierte la capa (M6), no hace falta.
+    if (tex_mode() == TEX_DRIVER) setenv("vk_require_astc", "true", 0);
+#ifdef __ANDROID__
+    g_lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+#else
+    // Un Android tiene una sola GPU: se oculta llvmpipe (lavapipe) para que el juego vea lo mismo.
+    setenv("VK_LOADER_DRIVERS_SELECT", "*radeon*", 0);
+    g_lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
+    if (!g_lib) { log(std::string("no se pudo cargar libvulkan: ") + dlerror()); return; }
+    g_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(g_lib, "vkGetInstanceProcAddr"));
+}
+void* vk_real_proc(uint64_t instance, const char* name) {
+    return g_gipa ? reinterpret_cast<void*>(g_gipa(reinterpret_cast<VkInstance>(instance), name)) : nullptr;
+}
+void set_vk_platform(const VkPlatform* p) { g_plat = p; }
+void vk_tex_swap() { g_tex_swap = true; }
+void vk_set_out(const std::string& dir) {
+    g_out = dir;
+    if (!fake_mode() && !g_log) g_log = std::fopen((dir + "/vulkan.txt").c_str(), "w");
+}
+void vk_shot(const std::string& name) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_shot_name = name;
+}
+size_t vk_frames() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_present_ms.size();
+}
+
+// Resumen al final: tiempos de frame, memoria, decisiones del juego, llamadas y validación.
+void vk_report() {
+    if (fake_mode() || g_out.empty()) return;
+    std::lock_guard<std::mutex> l(g_mu);
+    std::ofstream o(g_out + "/frames.txt");
+    size_t n = g_present_ms.size();
+    o << "frames presentados: " << n << "\n";
+    if (n) o << fmt("primer present a los %.1f ms de onCreate\n", g_first_present_since_start);
+    if (n > 1) {
+        std::vector<double> d;
+        for (size_t i = 1; i < n; i++) d.push_back(g_present_ms[i] - g_present_ms[i - 1]);
+        double sum = 0;
+        for (double x : d) sum += x;
+        std::vector<double> s = d;
+        std::sort(s.begin(), s.end());
+        auto pct = [&](double p) { return s[std::min(s.size() - 1, (size_t)(p * (s.size() - 1) + 0.5))]; };
+        o << fmt("duración %.1f s, media %.2f ms (%.1f fps), p50 %.2f, p95 %.2f, p99 %.2f, máx %.2f ms\n", g_present_ms.back() / 1000, sum / d.size(),
+                 1000.0 * d.size() / sum, pct(0.5), pct(0.95), pct(0.99), s.back());
+        o << "frames en cada segundo:";
+        for (int sec = 0; sec <= (int)(g_present_ms.back() / 1000); sec++)
+            o << " " << std::count_if(g_present_ms.begin(), g_present_ms.end(), [&](double t) { return (int)(t / 1000) == sec; });
+        o << "\n";
+        std::ofstream fd(g_out + "/frame_ms.tsv");
+        for (size_t i = 1; i < n; i++) fd << fmt("%.3f\t%.3f\n", g_present_ms[i], d[i - 1]);
+    }
+    o << "\n## memoria (en cada captura)\n" << g_mem_samples << "al final: " << proc_status() << budget() << "\n";
+    o << "\n## memoria Vulkan por tipo (vkAllocateMemory)\n";
+    for (auto& [t, m] : g_mem_agg)
+        o << fmt("tipo %u (%s): %llu asignaciones, %llu MB en total, pico vivo %llu MB, viva al final %llu MB, la mayor %llu KB\n", t,
+                 t < g_memprops.memoryTypeCount ? string_VkMemoryPropertyFlags(g_memprops.memoryTypes[t].propertyFlags).c_str() : "?",
+                 (unsigned long long)m.n, (unsigned long long)(m.bytes >> 20), (unsigned long long)(m.peak >> 20), (unsigned long long)(m.live >> 20),
+                 (unsigned long long)(m.maxone >> 10));
+    mem_report();
+    if (tex_mode() != TEX_DRIVER) o << "\n## texturas ASTC convertidas\n" << tex_report() << "\n";
+    o << "\n## imágenes por formato (vkCreateImage)\n";
+    for (auto& [f, g] : g_img_agg) {
+        o << fmt("%s: %llu, %llu MB (la mayor %llu MB), usage %s\n", string_VkFormat(f), (unsigned long long)g.n, (unsigned long long)(g.bytes >> 20), (unsigned long long)(g.maxone >> 20), string_VkImageUsageFlags(g.usage).c_str());
+        for (auto& sh : g.shapes) o << "    " << sh << "\n";
+    }
+    o << "\n## llamadas por función\n";
+    std::vector<std::pair<uint64_t, const char*>> calls;
+    for (auto& e : g_e) if (e.calls) calls.push_back({e.calls.load(), e.name});
+    std::sort(calls.rbegin(), calls.rend());
+    for (auto& [k, nm] : calls) o << fmt("%10llu  %s\n", (unsigned long long)k, nm);
+    std::lock_guard<std::mutex> lv(g_val_mu);
+    if (!g_val_count.empty()) {
+        std::ofstream v(g_out + "/validacion_resumen.txt");
+        for (auto& [k, c] : g_val_count) v << c << "\t" << k << "\n";
+    }
+}
+
+void set_stop_hook(void (*hook)(const std::string& what, const std::string& dump)) { g_stop = hook; }
+
+}  // namespace rt::android

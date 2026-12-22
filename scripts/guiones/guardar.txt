@@ -1,0 +1,25 @@
+# Entra en la primera misión, cambia un ajuste gráfico (kGfxAuto, Automatic), camina, pierde y recupera el foco y
+# cierra. Al cerrar, el juego tiene que dejar Resume_.sav y el ajuste guardados; cargar.txt lo comprueba.
+0 espera u8 kMenu == 1 150
+0 espera i32 kMenuAnim == 256 30
+1.5 tecla abajo Return                 # PLAY
+1.6 tecla arriba Return
+1.8 espera i32 kMenuAnim == 256 10
+0.2 tecla abajo Return                  # CAMPAIGN
+0.3 tecla arriba Return
+0.4 espera u8 kMenu == 0 30
+0 espera u8 kMenu == 1 120            # fin de la cinemática: "Customise character?"
+0 espera i32 kMenuAnim == 256 10
+0.5 tecla abajo Down                    # DONE
+0.6 tecla arriba Down
+0.8 tecla abajo Return
+0.9 tecla arriba Return
+1 espera u8 kMenu == 0 30
+0 espera u8 kRunning == 1 60
+3 pon kGfxAuto 0
+3 tecla abajo W
+5 tecla arriba W
+5.5 foco no                             # con PB3_PAUSE=1: pausa, silencio y guardado
+8.5 foco si
+10 foto guardada
+11 fin

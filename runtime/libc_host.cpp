@@ -1,0 +1,315 @@
+// libc_host.cpp — imports de libc que en el PC van a la glibc del anfitrión (M3, tarea 4).
+// (En el teléfono, el oráculo los reenvía a la bionic real; ver tools/oracle.)
+//
+// Reenvío genérico por firma (runtime/sigs.inc): los argumentos enteros/punteros salen de
+// x0.., los de coma flotante de v0..; en x86-64 van a rdi.. / xmm0.. en el mismo orden, así que
+// basta con una llamada con 6 enteros y 8 double (los que sobran se ignoran). Un float viaja en
+// los 32 bits bajos del xmm, igual que en el v del invitado. FILE* (tipo 'F') se traduce con
+// host_file. Solo se reenvían funciones cuyo ABI coincide entre bionic arm64 y glibc x86-64
+// (tipos escalares, cadenas, y structs con el mismo diseño: timespec, timeval, tm, dirent);
+// el resto tiene shim propio aquí abajo.
+#include <dirent.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <cwchar>
+#include <algorithm>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "guest_args.hpp"
+#include "rt_host.hpp"
+#include "trace.hpp"
+
+namespace rt {
+
+FILE* host_file(uint64_t f);   // shims.cpp
+
+namespace {
+
+struct FunFile;
+FunFile* as_fun(uint64_t f);
+bool fun_stdio(Ctx* c, const char* name, FunFile* f);
+
+uint64_t fwd(Ctx* c, const char* name, void* fn) {
+    static_assert(sizeof(double) == 8);
+    const Sig* s = find_sig(name);
+    if (!s) { std::fprintf(stderr, "rt: %s sin firma\n", name); std::abort(); }
+    uint64_t gi[8] = {};
+    double fd[8] = {};
+    int ng = 0, nf = 0;
+    {   // un FILE de funopen: emulación de bionic (las funciones del invitado reciben este Ctx)
+        int k = 0;   // índice en x0.. (los float/double van en v0..)
+        for (const char* a = s->args; *a; a++) {
+            if (*a == 'f' || *a == 'd') continue;
+            if (*a == 'F')
+                if (FunFile* f = as_fun(c->x[k])) { fun_stdio(c, name, f); return c->x[0]; }
+            k++;
+        }
+    }
+    for (const char* a = s->args; *a; a++) {
+        if (*a == 'f' || *a == 'd') {
+            uint64_t bits = lane<uint64_t>(c->vr[nf], 0);
+            std::memcpy(&fd[nf], &bits, 8);
+            nf++;
+        } else {
+            uint64_t v = c->x[ng];
+            gi[ng++] = *a == 'F' ? reinterpret_cast<uint64_t>(host_file(v)) : v;
+        }
+    }
+    if (s->variadic) for (; ng < 6; ng++) gi[ng] = c->x[ng];   // fcntl/ioctl/open: el 3.º va en x2
+    if (ng > 6) { std::fprintf(stderr, "rt: %s: más de 6 argumentos enteros\n", name); std::abort(); }
+#define ARGS gi[0], gi[1], gi[2], gi[3], gi[4], gi[5], fd[0], fd[1], fd[2], fd[3], fd[4], fd[5], fd[6], fd[7]
+    using FI = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double, double, double, double,
+                            double, double, double);
+    using FF = float (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double, double, double, double,
+                         double, double, double);
+    using FD = double (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, double, double, double, double, double,
+                          double, double, double);
+    char r = s->ret[0];
+    if (r == 'f') { set_scalar<float>(c->vr[0], reinterpret_cast<FF>(fn)(ARGS)); return 0; }
+    if (r == 'd') { set_scalar<double>(c->vr[0], reinterpret_cast<FD>(fn)(ARGS)); return 0; }
+    uint64_t v = reinterpret_cast<FI>(fn)(ARGS);
+#undef ARGS
+    switch (r) {   // en x86-64 los bits altos de un retorno estrecho no están definidos
+        case 'i': case 'u': v = (uint32_t)v; break;
+        case 'b': v = (uint8_t)v; break;
+        case 'h': v = (uint16_t)v; break;
+    }
+    c->x[0] = v;
+    return v;
+}
+
+#define FWD(n) void sh_##n(Ctx* c) { fwd(c, #n, reinterpret_cast<void*>(&::n)); }
+FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(gettimeofday) FWD(clock_gettime) FWD(ioctl)
+FWD(nanosleep) FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(rename) FWD(sched_yield) FWD(sleep)
+FWD(usleep) FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
+FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(localtime) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
+FWD(ferror) FWD(fgets) FWD(fileno) FWD(fputc) FWD(fread) FWD(fseek) FWD(fseeko) FWD(ftell) FWD(ftello) FWD(rewind)
+FWD(fopen) FWD(opendir) FWD(readdir) FWD(closedir) FWD(open_memstream)
+#undef FWD
+// Las de <cstring>/<cwchar> con sobrecargas C++ (const/no const): se elige la de C.
+void sh_strpbrk(Ctx* c) { fwd(c, "strpbrk", reinterpret_cast<void*>(static_cast<char* (*)(char*, const char*)>(&::strpbrk))); }
+void sh_wmemchr(Ctx* c) { fwd(c, "wmemchr", reinterpret_cast<void*>(static_cast<wchar_t* (*)(const wchar_t*, wchar_t, size_t)>(&::wmemchr))); }
+// GNU strerror_r (la que declaran las cabeceras de bionic con _GNU_SOURCE): devuelve char*.
+void sh_strerror_r(Ctx* c) { c->x[0] = reinterpret_cast<uint64_t>(::strerror_r((int)c->x[0], reinterpret_cast<char*>(c->x[1]), c->x[2])); }
+
+// open(path, flags, mode): O_DIRECTORY/O_NOFOLLOW/O_DIRECT/O_LARGEFILE tienen otros valores en arm64.
+void sh_open(Ctx* c) {
+    uint32_t f = (uint32_t)c->x[1], h = f & ~0x3C000u;
+    if (f & 0x4000) h |= O_DIRECTORY;
+    if (f & 0x8000) h |= O_NOFOLLOW;
+    if (f & 0x10000) h |= O_DIRECT;
+    c->x[0] = (uint32_t)::open(reinterpret_cast<const char*>(c->x[0]), (int)h, (mode_t)c->x[2]);
+}
+// stat(path, struct stat*): diseño de asm-generic (arm64), 128 bytes.
+void sh_stat(Ctx* c) {
+    struct stat sb;
+    int r = ::stat(reinterpret_cast<const char*>(c->x[0]), &sb);
+    if (r == 0) {
+        uint64_t p = c->x[1];
+        for (int i = 0; i < 128; i += 8) st<uint64_t>(p + i, 0);
+        st<uint64_t>(p + 0, sb.st_dev);
+        st<uint64_t>(p + 8, sb.st_ino);
+        st<uint32_t>(p + 16, sb.st_mode);
+        st<uint32_t>(p + 20, (uint32_t)sb.st_nlink);
+        st<uint32_t>(p + 24, sb.st_uid);
+        st<uint32_t>(p + 28, sb.st_gid);
+        st<uint64_t>(p + 32, sb.st_rdev);
+        st<int64_t>(p + 48, sb.st_size);
+        st<int32_t>(p + 56, (int32_t)sb.st_blksize);
+        st<int64_t>(p + 64, sb.st_blocks);
+        st<int64_t>(p + 72, sb.st_atim.tv_sec); st<int64_t>(p + 80, sb.st_atim.tv_nsec);
+        st<int64_t>(p + 88, sb.st_mtim.tv_sec); st<int64_t>(p + 96, sb.st_mtim.tv_nsec);
+        st<int64_t>(p + 104, sb.st_ctim.tv_sec); st<int64_t>(p + 112, sb.st_ctim.tv_nsec);
+    }
+    c->x[0] = (uint32_t)r;
+}
+// vasprintf(char** out, fmt, va_list) / vfprintf(FILE*, fmt, va_list)
+// shortcut: el búfer sale de malloc del anfitrión; en modo oráculo (heap "bump") no se usa.
+void sh_vasprintf(Ctx* c) {
+    std::string s = guest_format(reinterpret_cast<const char*>(c->x[1]), VarArgs::from_va_list(c->x[2]));
+    char* p = static_cast<char*>(std::malloc(s.size() + 1));
+    std::memcpy(p, s.c_str(), s.size() + 1);
+    st<uint64_t>(c->x[0], reinterpret_cast<uint64_t>(p));
+    c->x[0] = (uint32_t)s.size();
+}
+void sh_vfprintf(Ctx* c) {
+    std::string s = guest_format(reinterpret_cast<const char*>(c->x[1]), VarArgs::from_va_list(c->x[2]));
+    std::fputs(s.c_str(), host_file(c->x[0]));
+    c->x[0] = (uint32_t)s.size();
+}
+// fscanf(FILE*, fmt, ...): solo punteros (el único sitio del juego no usa %f, tarea 0).
+void sh_fscanf(Ctx* c) {
+    VarArgs va = VarArgs::from_regs(c, 2);
+    uint64_t p[10];
+    for (auto& v : p) v = va.next_int();
+    c->x[0] = (uint32_t)std::fscanf(host_file(c->x[0]), reinterpret_cast<const char*>(c->x[1]), p[0], p[1], p[2], p[3], p[4],
+                                    p[5], p[6], p[7], p[8], p[9]);
+}
+// swprintf(wchar_t* buf, size_t n, const wchar_t* fmt, ...): lo usa std::to_wstring. El formato
+// es ASCII; se formatea con guest_format y se ensancha.
+void sh_swprintf(Ctx* c) {
+    std::string fmt;
+    for (auto* w = reinterpret_cast<const wchar_t*>(c->x[2]); *w; w++) fmt += (char)*w;
+    std::string s = guest_format(fmt.c_str(), VarArgs::from_regs(c, 3));
+    auto* buf = reinterpret_cast<wchar_t*>(c->x[0]);
+    size_t n = c->x[1];
+    if (s.size() >= n) { if (n) buf[0] = 0; errno = EOVERFLOW; c->x[0] = (uint32_t)-1; return; }
+    for (size_t i = 0; i <= s.size(); i++) buf[i] = (unsigned char)s[i];
+    c->x[0] = (uint32_t)s.size();
+}
+void sh___cxa_finalize(Ctx* c) { c->x[0] = 0; }   // el proceso no descarga el .so
+
+// funopen(cookie, readfn, writefn, seekfn, closefn) de BSD/bionic. El FILE se emula como el de
+// bionic (glibc fopencookie lee distinto: por bloques de 8 KB, o de byte en byte sin búfer, y las
+// llamadas a readfn salen en la traza). Funciones del invitado:
+//   int readfn(void*, char*, int); fpos_t seekfn(void*, fpos_t, int); int closefn(void*)
+// Como bionic (stdio.cpp): búfer de BUFSIZ (1024); un fread que no cabe en él lee directamente
+// en el destino; ftell = seekfn(0, SEEK_CUR) menos lo que quede en el búfer; fseek vacía el búfer.
+struct FunFile {
+    uint64_t magic = 0x46554e46494c4521ull;   // "FUNFILE!"
+    uint64_t cookie, rd, wr, sk, cl;
+    uint8_t buf[1024];
+    size_t pos = 0, len = 0;
+    bool err = false, eof = false;
+};
+std::mutex g_fun_mu;
+std::vector<FunFile*> g_funs;
+FunFile* as_fun(uint64_t f) {
+    std::lock_guard<std::mutex> l(g_fun_mu);
+    for (FunFile* x : g_funs) if (reinterpret_cast<uint64_t>(x) == f) return x;
+    return nullptr;
+}
+int64_t fun_read(Ctx* c, FunFile* f, uint64_t dst, uint64_t n) {
+    return (int32_t)call(c, f->rd, f->cookie, dst, std::min<uint64_t>(n, 0x7fffffff));
+}
+// Operación de stdio sobre un FILE de funopen: true si la ha hecho (resultado en c->x[0]).
+bool fun_stdio(Ctx* c, const char* name, FunFile* f) {
+    std::string n = name;
+    if (n == "fread") {   // (ptr, size, nmemb, FILE*)
+        // Los argumentos se copian YA: las llamadas al invitado (readfn) pisan x0..x18.
+        uint64_t dst = c->x[0], size = c->x[1], want = c->x[1] * c->x[2], got = 0;
+        uint64_t take = std::min<uint64_t>(want, f->len - f->pos);
+        std::memcpy(reinterpret_cast<void*>(dst), f->buf + f->pos, take);
+        f->pos += take, got += take;
+        while (got < want && f->rd) {
+            if (want - got >= sizeof f->buf) {
+                int64_t r = fun_read(c, f, dst + got, want - got);
+                if (r <= 0) { (r < 0 ? f->err : f->eof) = true; break; }
+                got += r;
+            } else {
+                int64_t r = fun_read(c, f, reinterpret_cast<uint64_t>(f->buf), sizeof f->buf);
+                if (r <= 0) { (r < 0 ? f->err : f->eof) = true; break; }
+                f->pos = 0, f->len = r;
+                uint64_t k = std::min<uint64_t>(want - got, f->len);
+                std::memcpy(reinterpret_cast<void*>(dst + got), f->buf, k);
+                f->pos = k, got += k;
+            }
+        }
+        c->x[0] = size ? got / size : 0;
+    } else if (n == "fseek" || n == "fseeko") {
+        int64_t off = (int64_t)c->x[1];
+        int whence = (int)c->x[2];
+        int64_t ahead = (int64_t)(f->len - f->pos), r = 0;
+        f->pos = f->len = 0, f->eof = false;
+        // SEEK_CUR cuenta desde lo que el juego ha leído, no desde lo que ya está en el búfer: como bionic,
+        // se pasa a SEEK_SET. Sin esto la radio abierta a mitad de pista decodificaba datos desplazados.
+        if (whence == SEEK_CUR && f->sk) {
+            r = (int64_t)call(c, f->sk, f->cookie, 0, SEEK_CUR);
+            off += r - ahead, whence = SEEK_SET;
+        }
+        if (r >= 0) r = f->sk ? (int64_t)call(c, f->sk, f->cookie, off, whence) : -1;
+        c->x[0] = r < 0 ? (uint32_t)-1 : 0;
+    } else if (n == "ftell" || n == "ftello") {
+        int64_t r = f->sk ? (int64_t)call(c, f->sk, f->cookie, 0, SEEK_CUR) : -1;
+        c->x[0] = (uint64_t)(r < 0 ? -1 : r - (int64_t)(f->len - f->pos));
+    } else if (n == "rewind") {
+        f->pos = f->len = 0, f->eof = f->err = false;
+        if (f->sk) call(c, f->sk, f->cookie, 0, SEEK_SET);
+    } else if (n == "fgets") {   // (buf, n, FILE*): como bionic, hasta n-1 bytes o tras '\n'; NULL si no lee nada
+        uint64_t dst = c->x[0];
+        int64_t cap = (int32_t)c->x[1], k = 0;
+        while (k < cap - 1) {
+            if (f->pos == f->len) {
+                int64_t r = f->rd ? fun_read(c, f, reinterpret_cast<uint64_t>(f->buf), sizeof f->buf) : 0;
+                if (r <= 0) { (r < 0 ? f->err : f->eof) = true; break; }
+                f->pos = 0, f->len = r;
+            }
+            uint8_t ch = f->buf[f->pos++];
+            st<uint8_t>(dst + k++, ch);
+            if (ch == '\n') break;
+        }
+        if (cap > 0 && (k > 0 || cap == 1)) st<uint8_t>(dst + k, 0);
+        c->x[0] = (k > 0 || cap == 1) ? dst : 0;
+    } else if (n == "fwrite") {   // (ptr, size, nmemb, FILE*). Sin búfer: los de las partidas ya acumulan por su cuenta
+        uint64_t src = c->x[0], size = c->x[1], want = c->x[1] * c->x[2], put = 0;
+        while (put < want) {
+            int64_t r = f->wr ? (int32_t)call(c, f->wr, f->cookie, src + put, std::min<uint64_t>(want - put, 0x7fffffff)) : -1;
+            if (r <= 0) { f->err = true; break; }
+            put += r;
+        }
+        c->x[0] = size ? put / size : 0;
+    } else if (n == "fflush") {
+        c->x[0] = 0;   // fwrite no deja nada pendiente
+    } else if (n == "fileno") {
+        c->x[0] = (uint32_t)-1;   // no tiene descriptor; el juego lo comprueba antes de fsync
+    } else if (n == "ferror") {
+        c->x[0] = f->err;
+    } else if (n == "fclose") {
+        int r = f->cl ? (int32_t)call(c, f->cl, f->cookie) : 0;
+        {
+            std::lock_guard<std::mutex> l(g_fun_mu);
+            g_funs.erase(std::find(g_funs.begin(), g_funs.end(), f));
+        }
+        delete f;
+        c->x[0] = (uint32_t)r;
+    } else {
+        std::fprintf(stderr, "rt: %s sobre un FILE de funopen no está emulado\nbacktrace del invitado:\n%s", name,
+                     guest_backtrace(c).c_str());
+        std::abort();
+    }
+    return true;
+}
+void sh_funopen(Ctx* c) {
+    auto* f = new FunFile;
+    f->cookie = c->x[0], f->rd = c->x[1], f->wr = c->x[2], f->sk = c->x[3], f->cl = c->x[4];
+    std::lock_guard<std::mutex> l(g_fun_mu);
+    g_funs.push_back(f);
+    c->x[0] = reinterpret_cast<uint64_t>(f);
+}
+
+}  // namespace
+
+// Para los shims de shims.cpp que reciben un FILE: si es de funopen hace la operación y devuelve true.
+bool funopen_stdio(Ctx* c, const char* name, uint64_t file) {
+    FunFile* f = as_fun(file);
+    return f && fun_stdio(c, name, f);
+}
+
+Shim find_libc_host_shim(const std::string& n) {
+#define E(x) if (n == #x) return sh_##x
+    E(close); E(dup); E(fcntl); E(fsync); E(ftruncate); E(gettid); E(gettimeofday); E(clock_gettime); E(ioctl); E(nanosleep);
+    E(pipe); E(read); E(write); E(pread64); E(remove); E(rename); E(sched_yield); E(sleep); E(usleep); E(strcat); E(strcspn);
+    E(strncat); E(strspn); E(strerror); E(time); E(truncate); E(unlink); E(wcslen); E(wmemcmp); E(wcscmp); E(wcscpy);
+    E(localtime); E(strftime); E(setpriority); E(mmap); E(fclose); E(ferror); E(fgets); E(fileno); E(fputc); E(fread);
+    E(fseek); E(fseeko); E(ftell); E(ftello); E(rewind); E(fopen); E(opendir); E(readdir); E(closedir); E(open_memstream);
+    E(strpbrk); E(wmemchr); E(strerror_r); E(open); E(stat); E(vasprintf); E(vfprintf); E(fscanf); E(swprintf);
+    E(__cxa_finalize); E(funopen);
+#undef E
+    return nullptr;
+}
+
+}  // namespace rt

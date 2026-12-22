@@ -1,0 +1,107 @@
+# Entrada completa (M7): menús con teclas, partida libre en helicóptero, volar, pasar al asiento del pasajero, disparar, bajar,
+# cambiar de arma, apuntar, saltar, mapa, opciones y modo de ventana. scripts/entrada.sh comprueba los "hud" que imprime.
+# En las listas largas la opción se elige con "pon"; las teclas de los menús ya se prueban en las cortas. Formato: docs/GUION.md.
+0 espera u8 kMenu == 1 150
+0 espera i32 kMenuAnim == 256 30
+0.3 tecla abajo Return   # PLAY
+0.4 tecla arriba Return
+0.6 espera i32 kMenuAnim == 256 10
+0.3 tecla abajo Down
+0.4 tecla arriba Down
+0.6 tecla abajo Down
+0.7 tecla arriba Down
+0.9 tecla abajo Down
+1.0 tecla arriba Down
+1.3 espera i32 kMenuItem == 4 3
+0.3 tecla abajo Return   # CUSTOM
+0.4 tecla arriba Return
+0.6 espera i32 kMenuAnim == 256 10
+0.3 tecla abajo Down
+0.4 tecla arriba Down
+0.6 espera i32 kMenuItem == 2 3
+0.3 tecla abajo Return   # MODE
+0.4 tecla arriba Return
+0.6 espera i32 kMenuAnim == 256 10
+0.3 pon kMenuItem 13
+0.6 tecla abajo Return   # FREE ROAM
+0.7 tecla arriba Return
+0.9 espera i32 kMenuAnim == 256 10
+0.3 pon kMenuItem 4
+0.6 tecla abajo Return   # VEHICLE
+0.7 tecla arriba Return
+0.9 espera i32 kMenuAnim == 256 10
+0.3 pon kMenuItem 11
+0.6 tecla abajo Return   # HELICOPTER
+0.7 tecla arriba Return
+0.9 espera i32 kMenuAnim == 256 10
+0.3 pon kMenuItem 8
+0.6 tecla abajo Return   # PLAY
+0.7 tecla arriba Return
+0.9 espera u8 kMenu == 0 60
+10 boton abajo a                 # el panel "How to play" con la A del mando (interfaz.sh: con Enter): la primera
+10.1 boton arriba a              # pulsación termina de escribir el texto y la segunda lo cierra
+13 boton abajo a
+13.1 boton arriba a
+13.5 espera u8 kRunning == 1 60
+2 marca aeronave
+2 hud
+2 tecla abajo Space
+2.5 espera i32 kLift == -256 2             # sube
+1.5 tecla arriba Space
+1.5 tecla abajo W
+3 tecla arriba W
+3.1 tecla abajo Left Shift
+3.3 espera i32 kLift == 256 2              # baja
+0.1 tecla arriba Left Shift
+0.3 foto aeronave
+0.5 tecla abajo X                       # al asiento del pasajero
+0.6 tecla arriba X
+2 hud
+2 tecla abajo Mouse Left
+3 tecla arriba Mouse Left
+3.2 foto pasajero
+3.5 tecla abajo E                       # bajar
+3.6 tecla arriba E
+7 hud
+7.1 tecla abajo Q
+7.2 tecla arriba Q
+8.1 hud
+8.2 tecla abajo Q
+8.3 tecla arriba Q
+9.2 hud
+9.3 tecla abajo Mouse Right
+10 foto apuntando
+10.1 tecla arriba Mouse Right
+10.2 tecla abajo Space
+10.3 tecla arriba Space
+10.5 foto salto
+12.0 tecla abajo M
+12.1 tecla arriba M
+12.2 espera u8 kMenu == 1 5                 # mapa
+0 espera i32 kMenuAnim == 256 10
+0.5 tecla abajo Escape
+0.6 tecla arriba Escape
+0.7 espera u8 kMenu == 0 10
+1.0 tecla abajo Escape
+1.1 tecla arriba Escape
+1.2 espera u8 kMenu == 1 5                  # pausa
+0 espera i32 kMenuAnim == 256 10
+0.3 tecla abajo Down   # OPTIONS
+0.4 tecla arriba Down
+0.6 tecla abajo Return   # OPTIONS
+0.7 tecla arriba Return
+0.9 espera i32 kMenuAnim == 256 10
+0.3 tecla abajo Down
+0.4 tecla arriba Down
+0.6 tecla abajo Return   # GRAPHICS
+0.7 tecla arriba Return
+0.9 espera i32 kMenuAnim == 256 10
+0.5 foto graficos                       # cada foto para el juego ~0,2 s: la tecla siguiente, con margen
+1.5 tecla abajo Right                   # modo de ventana: completa, sin bordes y otra vez ventana
+1.6 tecla arriba Right
+3.5 tecla abajo Right
+3.6 tecla arriba Right
+5.5 tecla abajo Right
+5.6 tecla arriba Right
+7.5 foto ventana
+7.7 fin

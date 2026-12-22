@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Payback 3 UP
+GenericName=Juego de acción (port recompilado)
+Comment=Unofficial Port de Payback 3 para Linux. Necesita tu propia copia del juego.
+Exec=payback3 %f
+Icon=payback3
+Terminal=false
+Categories=Game;ActionGame;
+MimeType=application/vnd.android.package-archive;
+Keywords=payback;juego;game;

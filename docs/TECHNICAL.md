@@ -1,0 +1,103 @@
+# Technical notes
+
+How the port works and why it is built this way. Measurements come from the development machine unless stated otherwise: Fedora 45,
+Zen 2 CPU (8 threads), Radeon 610M (RADV), 6–7 GB of RAM shared with the GPU. The reference phone was a Galaxy A15 5G.
+
+## 1. The recompiler (`tools/recomp`)
+
+- Input: the AArch64 ELF from the user's APK and the list of function bounds. Output: C++20 that clang compiles to x86-64.
+- Each function becomes `void g_<address>(rt::Ctx* c)`. `Ctx` holds x0–x30, sp, pc, NZCV, v0–v31, FPCR/FPSR, `tpidr_el0` and the exclusive monitor.
+- Guest memory is host memory: a guest pointer is a host pointer. PC-relative addresses become `rt::g_base + offset`.
+- Control flow: local branches are `goto`; tail calls use `[[clang::musttail]]`; `bl` is a C++ call; unknown `br`/`blr` go through `rt::dispatch`, which
+  aborts with the address if the target was not recompiled; jump tables become `switch`. Nested entry points are cases of one `switch (c->entry)`.
+- PLT stubs for symbols defined in the library itself go to the local function, as the linker would do.
+- Coverage on 3.0.5: 1,221,510 instructions, all translated. Five GCS/MTE instructions inside libunwind are treated as "feature not present".
+- NEON is written as plain C++ lane templates (`runtime/recomp_rt.hpp`), not SIMDe: one template per instruction family, exact FMA and exact ARM NaN rules.
+- Floating point: `-ffp-contract=off`; fused operations are emitted explicitly with `std::fma` (`-mfma`). FPCR is assumed to be the default (round to
+  nearest, no flush-to-zero), and FPSR exception flags are not modelled.
+- Capstone 5 does not always fill operand details (`mov w0, v1.s[0]` has no lane size), so the translator parses the operand text.
+- Hot functions (`[[hot.fn]]` in `targets/*.toml`, measured by `scripts/contar.sh`) are compiled with `-O2`, the rest with `-O1`. Measuring them reduced
+  the first load by about a third. Count with the cache empty *and* full: the first run executes code that later runs skip.
+
+Known limits: no C++ exceptions through guest frames (`__cxa_throw` aborts with a guest backtrace), no `longjmp`, and `stxr` is emulated with
+compare-and-swap (theoretical ABA).
+
+## 2. Memory model
+
+`recomp --mem=` selects how normal loads and stores are emitted.
+
+| Mode | Emitted as | Result |
+|---|---|---|
+| `plain` | `memcpy` | Works only by accident. With `Ctx* __restrict`, clang hoists the load out of a spin-wait and the test hangs |
+| `volatile` | packed `volatile` access | Correct in the tests, no C++ guarantee |
+| `relaxed` (default) | relaxed atomics; one unaligned volatile store when misaligned | Correct in all variants; about 8 % slower than `plain` on LZMA and Opus |
+| `hybrid` | relaxed only inside wait loops | Correct in the tests, but depends on a heuristic |
+
+`tests/litmus/` holds the concurrency tests (spin-wait, producer/consumer, LDXR/STXR and LSE counters, message passing, condvars, recursive mutexes, rwlocks).
+`__restrict` on the whole game was correct in `relaxed` mode but gave no measurable gain, so it is off.
+
+## 3. Loading, threads and synchronisation
+
+- The library uses `DT_ANDROID_RELR` + RELA + JMPREL. There are no APS2 packed relocations; the loader rejects them.
+- Imports resolve to handles inside a `PROT_NONE` area. A missing import prints its name and stops.
+- Each guest thread is a host thread with its own `Ctx`, an 8 MB stack and a TLS block laid out like bionic (stack canary in slot 5).
+- bionic arm64 and glibc x86-64 use the same sizes for `pthread_mutex_t`, `pthread_cond_t` and `pthread_rwlock_t` (40, 48, 56 bytes), so the glibc objects
+  live directly in guest memory. bionic's static initialisers are recognised on first use. A `static_assert` in `runtime/sync.cpp` checks the sizes.
+- Exception: bionic's gdtoa declares 8-byte locks. `tools/libc/build_bionic_aosp.sh` renames those calls to full-size mutexes.
+
+## 4. libbionic: Android's libm and part of libc
+
+glibc and bionic do not return the same bits. Of the 29 libm functions the game imports, 16 differ by 1–2 ULP, among them `atan2f`, `tanf`, `acosf` and `sincos`, which
+the procedural city code uses. `rand_r` uses another generator, and `qsort` leaves equal elements in another order (207 of 280 test cases with ties).
+
+So `scripts/bionic.sh` builds the needed AOSP sources for AArch64 and passes the result through the same recompiler (`--ns=bionic`). Against the phone it
+gave 0 differences over 2^21 inputs per libm function, and 0 for `rand`, `rand_r`, `qsort` and `strto*`. Nothing comes from the NDK binaries. See `THIRD_PARTY.md`.
+
+## 5. The Android layer (`runtime/android`)
+
+- `driver.cpp` replays the activity life cycle and owns the main thread; `jni.cpp` implements the JNI environment and answers `PaybackActivity` calls from a table.
+  Answers are the ones of an offline device without an account: no ads, no purchases, no online services.
+- Initial Java values matter. A wrong default (0 instead of -1 for a pending invite) left the game reloading its level forever behind a black screen.
+- `looper.cpp` implements `ALooper` on epoll, `opensl.cpp` OpenSL ES on an SDL audio stream (48 kHz, about 43 ms of latency), `android.cpp` assets and configuration.
+- The game reads only touches and Back, but still has gamepad logic underneath. The port writes there through **hooks**: named points in `targets/*.toml` where the
+  recompiler inserts a call to a port function before one instruction. The instruction word is checked when the code is emitted.
+
+## 6. Vulkan and textures
+
+- `vulkan.cpp` forwards to the real driver. Changes: the surface extension (SDL picks it), a limit on `vkAllocateMemory` (`PB3_VRAM_MB`) and the texture layer below.
+- The game writes ASTC textures. RADV can emulate ASTC (`vk_require_astc`), but it stores them uncompressed. `vk_tex.inc` converts them to **BC7** instead: about 1.4 GB of
+  GPU memory for the whole system during the first mission, against 2.5 GB with emulation. Average quality is 45.6 dB PSNR over the 81 textures.
+- Data written by the CPU is converted there (basis_universal's bc7f) and cached on disk. Data written by the GPU (mipmaps on the first run) is converted by two compute
+  passes, ASTC → RGBA8 → BC7, and is not cached because its quality is lower.
+- Cache files are written to a temporary name, synced and renamed, and carry a hash. Killing the process repeatedly never left a damaged entry.
+- Host-visible memory that is not cached is remapped to a cached type: the game reads it back every frame, and doing so uncached took 27 % of the CPU time.
+- The game stamps its own mipmap cache with the path, size and date of the APK, so the launcher gives the copied `base.apk` a fixed date. With another date the
+  first slow load is repeated.
+- A GPU job over about 2 s makes the kernel reset the GPU. `gpu_bench` never submits more than 4 Mtexels at once.
+- The Vulkan validation layers report two errors that come from the game's own calls: `VUID-vkCmdDraw-None-09600` and a write-after-write hazard between two copies.
+
+## 7. Metadata: no Ghidra on the user's machine
+
+`targets/<version>.toml` identifies functions, data, fields and hooks by **signatures** (hashes of masked code) and stores the resolved addresses. `targets/<version>.meta`
+holds what the recompiler needs from the Ghidra analysis: function bounds, jump table targets and relocations. Both contain addresses, sizes, names and hashes, and no game code:
+`tools/py/meta.py auditar` checks that no sequence of more than 12 bytes is shared with the library.
+
+Ghidra is needed only to support a new game version (`docs/MIGRACION.md`, in Spanish).
+
+## 8. How it is validated
+
+- **Per instruction:** about 187,000 generated cases compared with Unicorn (and, in early milestones, with two phone cores): 0 failures.
+- **Per component:** 56 LZMA assets and 9 Opus streams match the original ARM code bit for bit; static constructors leave identical memory (81.5 MB compared).
+- **Against a phone:** `tools/oracle` runs the original library on Android with the same shims and compares call traces per thread. It was last run with 3.0.2, not with 3.0.5.
+- **In the game:** input scripts (`docs/GUION.md`) play the first mission, save, load and use the menus.
+- **Packaging:** `scripts/auditar_paquete.sh` looks for any fragment of the game's files inside the RPM.
+
+The full suite (`scripts/reproduce.sh`) needs the user's game files, Ghidra, the NDK and a graphical session, and takes about an hour.
+
+## 9. Things we learned about the hardware
+
+- The A15 raises SIGBUS on memory accesses with a misaligned SP and on misaligned exclusive or ordered accesses. Unicorn does not.
+- Unicorn's default AArch64 model lacks LSE atomics; the tests select the "max" CPU.
+- When the GPU runs out of system memory, amdgpu rejects submissions from every program, so the desktop session can die too. That is why the port reports 4 GB of RAM to
+  the game (which selects its low-memory mode), limits its allocations and, in the test scripts, runs `memwatch.py`.
+- niri drops an unfocused window to about 1 fps. Measurements use `PB3_PRESENT=mailbox`.

@@ -1,0 +1,11 @@
+# Después de guardar.txt y con PB3_KEEP=1: el juego vuelve a la partida guardada, en pausa, y conserva el ajuste.
+0 espera u8 kMenu == 1 150
+0 espera i32 kMenuAnim == 256 30
+0 espera i32 kGfxAuto == 0 5
+0.5 tecla abajo Return                  # RESUME
+0.6 tecla arriba Return
+0.7 espera u8 kMenu == 0 15
+0 espera u8 kRunning == 1 15
+0 espera i32 kObjectsAlive > 40 10             # objetos vivos: los árboles cercanos (sin redo_terrain se quedan en 3 o pocos más)
+1 foto cargada
+2 fin

@@ -1,0 +1,143 @@
+# Prueba manual (M8 0b; sección 6 desde pre-M9)
+
+Lo que las pruebas con guion no pueden comprobar, porque el guion mete los eventos por dentro y se salta el sistema real
+(ratón capturado por el sistema de ventanas, teclado físico, mando físico). Hazla con el juego abierto como lo abriría
+cualquiera: `payback3` (o desde el menú de aplicaciones), sin variables de prueba.
+
+Cómo apuntar el resultado: copia la tabla del final en `$ANALYSIS/evidencia/<hito>/prueba_manual.md`, pon la fecha,
+la versión (`payback3 --version`) y en cada fila **bien**, **mal** (y qué pasó) o **no probado** (y por qué). Si algo sale
+mal, adjunta `payback3 --diagnostico` (lleva el final del último registro).
+
+## 1. Captura real del ratón
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 1.1 | Empieza una misión a pie. Mueve el ratón hacia los lados sin parar durante 10 s. | La cámara gira todo lo que quieras sin que el puntero llegue al borde ni salga de la ventana; el puntero no se ve. |
+| 1.2 | En la misma misión pulsa Esc. | Se abre la pausa, el puntero aparece y está libre (puedes sacarlo de la ventana). |
+| 1.3 | Vuelve al juego con el botón de seguir (con el ratón). | El puntero desaparece y la cámara vuelve a seguir al ratón. |
+| 1.4 | En la misión pulsa Alt+Tab (o Super) para ir a otra ventana y vuelve con un clic en el juego. | Al irte, el ratón queda libre para la otra ventana; al volver, el juego vuelve a capturarlo sin saltos grandes de cámara. |
+| 1.5 | Sube a un coche y conduce. Luego a una aeronave si la misión la tiene. | En el coche el ratón no hace girar el volante (dirige la cámara o nada); en la aeronave apunta. |
+
+## 2. Teclas cambiadas desde el menú
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 2.1 | Menú > Opciones > Controles. Cambia "disparar" a la tecla F y "saltar" a la tecla J. Sal del menú. | El menú muestra F y J. |
+| 2.2 | Juega una misión a pie: pulsa F y J. | F dispara y J salta; el clic izquierdo y la barra espaciadora ya no lo hacen. |
+| 2.3 | Cierra el juego del todo y vuelve a abrirlo. | Las teclas siguen siendo F y J (se guardaron en `~/.config/payback3/port.toml`). |
+| 2.4 | En Opciones > Controles, la fila de restaurar los valores por defecto. | Funcionan otra vez las de antes. |
+
+## 3. Mando real
+
+Si no tienes mando, marca toda la sección como **no probado (sin mando)**.
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 3.1 | Conecta el mando (USB o Bluetooth) con el juego ya abierto. | El juego lo reconoce sin reiniciar: los menús responden a la cruceta/stick y a la A. |
+| 3.2 | En una misión: sticks, gatillos, A/B/X/Y. | Moverse, cámara, disparar, saltar, cambiar de arma, según el esquema del menú de controles. |
+| 3.3 | Al empezar un evento sale el panel "How to play". Pulsa A dos veces. | La primera pulsación termina de escribir el texto y la segunda cierra el panel y empieza el evento. Con Enter igual. |
+| 3.4 | Desconecta el mando en mitad de una misión. | El juego no se cierra; el teclado sigue funcionando. |
+
+## 4. Panel de intercambio de munición con el ratón
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 4.1 | En una misión con armas, abre el panel de intercambio de munición (desde la tienda de armas o el botón del HUD que lo abre). | El panel se ve entero y el puntero está libre. |
+| 4.2 | Arrastra con el ratón los controles del panel y pulsa los botones de cambiar. | Cada clic hace una sola cosa (no dobles); la munición cambia lo que dice el panel. |
+| 4.3 | Cierra el panel. | Vuelves al juego y el ratón vuelve a estar capturado (como en 1.3). |
+
+## 5. Deslizadores de la interfaz
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 5.1 | Menú > Opciones: mueve con el ratón los deslizadores del juego (volumen, sensibilidad del ratón...) arrastrando y con clics sueltos. | El valor sigue al ratón; al soltar se queda; el sonido cambia en el momento. |
+| 5.2 | Lo mismo con el teclado (flechas) y, si hay, con el mando. | El deslizador elegido se mueve paso a paso. |
+| 5.3 | Opciones > Controles: tamaño del HUD, de la ayuda (F1) y del minimapa, y "HUD mínimo". Ponlos al mínimo y al máximo, con el ratón arrastrando y con clics. | El HUD, la ayuda y el minimapa cambian de tamaño en una misión; al cerrar y abrir el juego se mantienen. |
+| 5.4 | Pulsa F1 en una misión. | Sale la ayuda de teclas con el tamaño elegido; F1 otra vez la quita. |
+
+## 6. Paneles encima de la pausa y del juego (pre-M9)
+
+Hazla en una partida (campaña o libre) con la pausa abierta (Esc). Los iconos de arriba a la izquierda de la pausa son, por
+orden: monedas, chat, AIR DROP y munición. Se abren con el ratón (no tienen tecla). La rueda avanza `[raton] rueda` puntos
+(40 por defecto, unos 80 píxeles a 720p).
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 6.1 | Abre AIR DROP. Sin mover el ratón de donde estaba, gira la rueda hacia abajo y hacia arriba. | La lista de vehículos baja y sube; RESUME sigue marcado a la derecha y el menú de la pausa no se mueve. |
+| 6.2 | Pon el puntero sobre la lista y gira la rueda; luego ponlo fuera de la lista (sobre el mapa) y gírala. | Las dos veces se desplaza la lista; no se elige ningún vehículo. |
+| 6.3 | Con la lista abierta, pulsa Abajo varias veces y luego Arriba. | Una fila queda marcada (más clara); la lista se desplaza para que la marcada se vea entera. La pausa no cambia de opción. |
+| 6.4 | Pulsa Esc. | Se cierra solo la lista; la pausa sigue abierta. Otro Esc cierra la pausa. |
+| 6.5 | Abre AIR DROP, marca un vehículo con las flechas y pulsa Enter. | La pausa se cierra y sale el holograma con el panel AIR DROP / CANCEL. Al lado de cada botón se ve su tecla (E y Esc). Alt (soltar el ratón) sale solo en la ayuda de F1. |
+| 6.6 | Con el ratón capturado (sin pulsar Alt), pulsa Esc. | Se cancela: desaparecen el holograma y el panel, y **no** se abre la pausa. |
+| 6.7 | Repite 6.5 y cancela con el clic derecho. | Igual que 6.6; el arma no apunta. |
+| 6.8 | Repite 6.5, mueve el ratón hasta que el holograma esté en un sitio libre (AIR DROP activo) y pulsa E. Repite y pide con el clic izquierdo. | Se pide el vehículo (humo y aviso de llegada); con el clic izquierdo no se dispara. Si había un coche cerca, E no te sube a él. |
+| 6.9 | Repite 6.5 y mantén Alt: haz clic en CANCEL con el puntero. | Funciona como antes (ratón libre). |
+| 6.10 | Abre el icono de munición (BUY AMMO): rueda, flechas, Enter sobre un arma y Esc. | Igual que AIR DROP: la rueda desplaza, Enter compra la fila marcada (su munición sube) y Esc cierra solo la lista. |
+| 6.11 | Abre el chat y pulsa Esc. | Se cierra el chat y la pausa sigue abierta. |
+| 6.12 | Con mando: en la pausa abre AIR DROP con el ratón; cruceta, A, y en el panel de colocación B; luego A en un sitio libre. | Cruceta marca, A elige, B cancela sin abrir la pausa, A pide. En el panel se ven A y B en vez de E y Esc. |
+| 6.13 | En una misión con un aliado, abre el intercambio de munición y pulsa Esc (o B). | Se cierra el panel; no se abre la pausa. |
+| 6.14 | (3.0.5) Con el límite de AIR DROP alcanzado ("Air drop limit reached": muchos vehículos pedidos o muchos objetos en la zona), abre AIR DROP; usa rueda, flechas, Enter y Esc. | Sale un panel nuevo con "Remove oldest" y "Remove all". Se maneja como las otras listas; Enter quita lo marcado y Esc lo cierra sin cerrar la pausa. |
+
+## 7. Solo el mapa (pausa)
+
+En una partida, con la pausa abierta (Esc). El botón MAPA de la pausa lleva al lado su tecla (Tab; con mando, Y).
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 7.1 | Haz clic en el botón MAPA. Luego pulsa Tab. | Desaparecen el menú (RESUME…), los iconos, la hora y el contador; queda el mapa con una línea de controles abajo. Tab vuelve a la pausa. |
+| 7.2 | Abre la lista AIR DROP y pulsa Tab; después Esc. | La lista se oculta y el mapa se puede mover; con Esc vuelve la pausa con la lista abierta y la misma opción marcada. |
+| 7.3 | En el modo, mantén D, W, las flechas; arrastra con el clic izquierdo. | El mapa se mueve mientras se pulsa, a la misma velocidad en pantalla aunque cambie el zoom; al arrastrar, el mapa sigue al ratón. |
+| 7.4 | Pon el puntero sobre un icono del mapa y gira la rueda con Ctrl; prueba Ctrl y + -, y + - del teclado numérico. | Acerca y aleja; con la rueda, el icono se queda bajo el puntero. Gira mucho: se para en el zoom máximo y en el mínimo del juego, y al girar al revés responde en seguida. |
+| 7.5 | Haz clic corto en un icono; luego en un botón de su ficha (ruta). Mantén el clic en un sitio vacío. | Se abre su ficha y la ruta se marca; mantener deja un DROPPED PIN con su ficha. |
+| 7.6 | Con mando: Y entra; stick izquierdo, gatillos, stick derecho; A corta en un icono y A mantenida; B. | Mueve, acerca (RT, stick arriba) y aleja (LT); A elige lo del centro y mantenida marca un destino; B vuelve. La línea de abajo cambia a los botones del mando. |
+| 7.7 | Cambia en Opciones > Controles la tecla de "Solo mapa (pausa)" y el tamaño del HUD y de la ayuda. | El botón muestra la tecla nueva y cambia de tamaño con el HUD; la línea de controles, con la ayuda. F1 enseña la tecla nueva. |
+
+## Tabla para apuntar
+
+```
+Fecha:            Versión (payback3 --version):            GPU:
+Mando (modelo o "ninguno"):
+
+| #   | resultado | notas |
+|-----|-----------|-------|
+| 1.1 |           |       |
+| 1.2 |           |       |
+| 1.3 |           |       |
+| 1.4 |           |       |
+| 1.5 |           |       |
+| 2.1 |           |       |
+| 2.2 |           |       |
+| 2.3 |           |       |
+| 2.4 |           |       |
+| 3.1 |           |       |
+| 3.2 |           |       |
+| 3.3 |           |       |
+| 3.4 |           |       |
+| 4.1 |           |       |
+| 4.2 |           |       |
+| 4.3 |           |       |
+| 5.1 |           |       |
+| 5.2 |           |       |
+| 5.3 |           |       |
+| 5.4 |           |       |
+| 6.1 |           |       |
+| 6.2 |           |       |
+| 6.3 |           |       |
+| 6.4 |           |       |
+| 6.5 |           |       |
+| 6.6 |           |       |
+| 6.7 |           |       |
+| 6.8 |           |       |
+| 6.9 |           |       |
+| 6.10|           |       |
+| 6.11|           |       |
+| 6.12|           |       |
+| 6.13|           |       |
+| 7.1 |           |       |
+| 7.2 |           |       |
+| 7.3 |           |       |
+| 7.4 |           |       |
+| 7.5 |           |       |
+| 7.6 |           |       |
+| 7.7 |           |       |
+```

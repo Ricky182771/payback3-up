@@ -1,0 +1,138 @@
+# Payback 3 UP (Unofficial Port)
+
+Payback 3, the Android game, running natively on x86-64 Linux by recompiling the copy you already own.
+
+> Unofficial fan project. No game files included.
+
+## What it is, and what it is not
+
+- It is a **static, ahead-of-time recompilation**. The game's AArch64 machine code is translated to C++ once, on your computer, and compiled to a normal x86-64 library.
+- It is **not an emulator** and it does not use a JIT. No game code is translated while you play.
+- It **does not include the game**. You need the APK files from your own installed copy.
+
+## Status
+
+| | |
+|---|---|
+| Game version | **3.0.5** only (the Play Store version in December 2026). Any other version is rejected |
+| System | Tested only on Fedora 45 with an AMD GPU. There is no Windows version |
+| Works | Menus, starting the campaign and playing its first mission, saving and loading, sound, keyboard and mouse, adjustable interface size |
+| Not available | Online services, ads and purchases: the game believes it is offline |
+| Not tested | The whole campaign, multiplayer, physical gamepads (only simulated input), NVIDIA and Intel GPUs, other distributions |
+
+**Performance:** on a Radeon 610M with 6 GB of RAM it reaches 60 FPS in quiet areas and drops during chases and fights.
+
+## How it works
+
+1. **Launcher** (`payback3`): checks your APKs, extracts the game library and assets, and runs the steps below.
+2. **Metadata** (`targets/`): addresses, sizes and hashes that tell the recompiler where each function starts and ends. They contain no game code.
+3. **Recompiler** (`recomp`): decodes the ARM instructions with Capstone and writes equivalent C++.
+4. **clang and lld**: compile that C++ and link it with the runtime into `libpb3.so`.
+5. **Runtime**: stands in for Android (JNI, threads, files, audio) and passes Vulkan calls to your driver.
+6. **libbionic**: Android's math functions and part of its C library, built from AOSP source, because glibc's results are slightly different.
+7. **Texture converter** (`pb3_cache`): turns the game's ASTC textures into BC7, which PC graphics cards can read, and caches them.
+
+```
+your APKs -> launcher -> libpayback3.so -> recomp -> C++ -> clang -> libpb3.so -> pb3_m4 (the game window)
+                      -> assets -> pb3_cache -> BC7 cache ----------------------^
+```
+
+More detail in [docs/TECHNICAL.md](docs/TECHNICAL.md).
+
+## Requirements
+
+An x86-64 CPU with AVX2 and FMA, a GPU with Vulkan and BC7 textures, and these Fedora packages:
+
+```sh
+sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
+  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools
+```
+
+Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs:
+
+| Step | Time | Disk |
+|---|---|---|
+| Downloading third-party sources | under 1 minute, depends on your connection | 700 MB |
+| Building the port | 1 min 20 s | 80 MB |
+| Preparing the game (first run only) | about 8 min 30 s | 750 MB, plus your APK files (190 MB) |
+
+**RAM:** 8 GB recommended. Each compiler process uses up to about 530 MB. The game uses up to 1.2 GB, plus up to 1.5 GB of graphics memory, which integrated GPUs
+take from the same RAM. Keep about 3 GB of disk space free for the whole process.
+
+## Getting the game files
+
+Use your own copy, installed from the Play Store. The game is split into several APK files and you need all of them.
+
+On the phone, enable *Developer options* (tap *Build number* seven times) and *USB debugging*, connect the cable and accept the prompt. Then, on the PC:
+
+```sh
+adb devices                                   # your phone must appear as "device"
+mkdir -p ~/payback3-apk && cd ~/payback3-apk
+for p in $(adb shell pm path net.apex_designs.pb3 | sed 's/^package://'); do adb pull "$p"; done
+ls                                            # base.apk, split_config.arm64_v8a.apk and a few more
+```
+
+Do not share these files.
+
+## Building
+
+```sh
+git clone https://github.com/Ricky182771/payback3-up ~/payback3-up        # the address of this repository
+cd ~/payback3-up
+scripts/terceros.sh                           # downloads third-party sources into third_party/
+scripts/build.sh                              # builds the port and creates ./payback3
+```
+
+None of this needs the game files.
+
+## Usage
+
+```sh
+./payback3 ~/payback3-apk                     # first time: prepares the game, then opens it
+./payback3                                    # after that
+```
+
+**The first start is slow.** After the recompilation, the first load takes about 75 s while the game and the driver fill their caches. Later loads take about 26 s. If you
+interrupt the preparation, it continues where it stopped. The launcher's messages are in Spanish.
+
+| Action | Keyboard and mouse | Gamepad |
+|---|---|---|
+| Move, drive | W A S D | left stick, RT and LT |
+| Camera | mouse or arrow keys | right stick |
+| Shoot / aim | left click / right click | RB / LT |
+| Jump, or climb in aircraft / descend | Space / left Shift | A / B |
+| Enter or leave a vehicle / interact | E / F | Y / X |
+| Next weapon | Q or mouse wheel | LB |
+| Map / pause | M / Esc | Back / Start |
+| Show all controls / release the mouse | F1 / hold left Alt | |
+
+Keys can be changed in the game (*Options > Controls*) or in `~/.config/payback3/port.toml`, which also sets the resolution, window mode, interface size, language and
+mouse sensitivity. Every option is explained in the file, in Spanish.
+
+Saved games are in `~/.local/share/payback3/partidas/`. `./payback3 --limpiar` deletes everything that can be generated again and asks before touching saves or
+settings. `./payback3 --ayuda` lists the other options.
+
+## Common problems
+
+- **"Ese APK es la versión..."**: your APK is not 3.0.5. Update the game in the Play Store and copy the files again. Newer versions need changes in the port.
+- **"Falta el código del juego para arm64"**: you copied only `base.apk`. Copy every APK.
+- **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
+- **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3`.
+- **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3 --reconstruir`.
+- **The game closes with an error**: open an issue with the output of `./payback3 --diagnostico`. Remove personal paths first.
+
+## Contributing
+
+Small pull requests are welcome. **Never upload game files, or code generated from the game.** Run `scripts/check-clean.sh` before each commit and read
+[AGENTS.md](AGENTS.md). Help with a **Windows** version is especially wanted: that file lists the code that depends on Linux.
+
+This project was developed with AI coding agents.
+
+## License
+Released under the MIT License. Third-party components keep their own licenses; see THIRD_PARTY.md
+
+## Disclaimer
+
+> **Unofficial project.** Not affiliated with or endorsed by Apex Designs.
+> This repository contains no game code or assets. You must provide your own
+> legally obtained copy of Payback 3. All trademarks belong to their owners.
