@@ -62,6 +62,17 @@ gave 0 differences over 2^21 inputs per libm function, and 0 for `rand`, `rand_r
 - The game reads only touches and Back, but still has gamepad logic underneath. The port writes there through **hooks**: named points in `targets/*.toml` where the
   recompiler inserts a call to a port function before one instruction. The instruction word is checked when the code is emitted.
 
+### Vehicle radio
+
+The hooks in `input.cpp` keep the guest's radio eligibility and use its original music input slot for user PCM. The hook replaces that slot
+before the guest adds vehicle, weapon and other effects. The guest still gives pursuit music priority. Returning to the game source restores
+the original radio selector and mixer input.
+
+`tools/run/radio/` owns the library and playback. One worker scans folders and caches duration and tags by path, size and modification time.
+Another worker opens the selected track, seeks and converts small blocks to stereo 48 kHz. The mixer reads a bounded queue using atomic indices.
+Custom stations map elapsed play time to a track and position via their cumulative durations. Switching to a station opens its decoder at that
+position. Source controls and the menu live in `input.cpp` and `hud.inc`. The native OpenSL and SDL device paths carry the resulting mix as usual.
+
 ## 6. Vulkan and textures
 
 - `vulkan.cpp` forwards to the real driver. Changes: the surface extension (SDL picks it), a limit on `vkAllocateMemory` (`PB3_VRAM_MB`) and the texture layer below.

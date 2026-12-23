@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # terceros.sh [--todo] — baja en $TERCEROS (third_party/) el código de terceros, en las versiones probadas: la conversión ASTC -> BC7 y
-# bionic de AOSP. De cada repo, solo las carpetas que se usan. Lo que ya está no se toca. Licencias: THIRD_PARTY.md. Es lo único que usa la red.
+# bionic de AOSP y los decodificadores dr_libs. De cada repo, solo las carpetas que se usan. Lo que ya está no se toca. Licencias: THIRD_PARTY.md. Es lo único que usa la red.
 #   sin opciones: lo que compila scripts/build.sh.
 #   --todo: además, lo del banco de codificadores (bench_bc7), astcenc para la prueba de ASTC en Vulkan (reproduce.sh, paso 10) y
 #           block_compression, para rehacer los .spv de tools/bc7/gpu (están en el repo; hace falta naga: cargo install naga-cli --version 31.0.1).

@@ -55,6 +55,7 @@ lic aosp/compiler-rt-21.1.8.src/LICENSE.TXT compiler-rt.txt
 lic bc7/basis_universal/LICENSE basis_universal.txt
 lic bc7/basis_universal/NOTICE basis_universal-NOTICE.txt
 lic astc-encoder/LICENSE.txt astc-encoder.txt
+lic dr_libs/LICENSE dr_libs.txt
 pon 644 tools/bc7/gpu/block_compression-LICENSE "$L/block_compression.txt"
 pon 644 tools/bc7/mesa/LICENSE "$L/mesa.txt"
 # libc de bionic: su NOTICE entero son 260 KB de toda la libc; aquí van las cabeceras de licencia de los ficheros que se usan.

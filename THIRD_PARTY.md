@@ -19,6 +19,7 @@ The two `.spv` files are the only binaries in git. `tools/bc7/gpu/generar.py` re
 
 | Component | Version | Used for | Licence |
 |---|---|---|---|
+| [dr_libs](https://github.com/mackron/dr_libs) | `dfbebc36e7a17a0f9511798c1bd77d96f0e74413` | `dr_mp3`, `dr_flac` and `dr_wav` for the vehicle radio | MIT-0 (upstream also offers public domain) |
 | [bionic](https://android.googlesource.com/platform/bionic) | `a63b21091ada` (ndk-r29) | libbionic (below) | BSD-2-Clause, BSD-3-Clause, ISC, MIT, SunPro, Gay/Lucent, Apache-2.0, public domain |
 | [arm-optimized-routines](https://android.googlesource.com/platform/external/arm-optimized-routines) | `d7c644304e83` | libbionic | MIT OR Apache-2.0 WITH LLVM-exception (used under MIT) |
 | [llvm-libc](https://android.googlesource.com/platform/external/llvm-libc) | `efa01529d88e` | libbionic (`qsort`) | Apache-2.0 WITH LLVM-exception |
@@ -78,7 +79,10 @@ No file is under the GPL or has an advertising clause. Five msun files carry no 
 | Capstone | the recompiler | BSD-3-Clause (parts under other permissive licences) |
 | zstd | required by the Basis Universal library | BSD-3-Clause OR GPL-2.0-only |
 | libpng | debug screenshots | libpng |
-| Opus | a decoder test | BSD-3-Clause |
+| Opus | a decoder test and Opus playback through opusfile | BSD-3-Clause |
+| [libvorbis](https://xiph.org/vorbis/) 1.3.7 | Ogg Vorbis playback through vorbisfile | BSD-3-Clause |
+| [opusfile](https://opus-codec.org/) 0.12 | Ogg Opus playback | BSD-3-Clause |
+| [TagLib](https://taglib.org/) 2.3.2 | artist, title and MP3 frame headers | LGPL-2.1-only OR MPL-1.1 |
 | libstdc++, glibc | everything | GPL-3.0 with the GCC runtime exception; LGPL-2.1-or-later |
 | clang, lld | building, and recompiling the game on the user's machine | Apache-2.0 WITH LLVM-exception |
 | Python 3, zenity | launcher | PSF; LGPL-2.1-or-later |

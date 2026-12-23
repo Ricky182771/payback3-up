@@ -45,7 +45,8 @@ An x86-64 CPU with AVX2 and FMA, a GPU with Vulkan and BC7 textures, and these F
 
 ```sh
 sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
-  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools
+  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools \
+  libvorbis-devel opusfile-devel taglib-devel
 ```
 
 Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs:
@@ -116,6 +117,35 @@ memory. The log reports when Vulkan cannot allocate the scaled swapchain images 
 
 Saved games are in `~/.local/share/payback3/partidas/`. `./payback3 --limpiar` deletes everything that can be generated again and asks before touching saves or
 settings. `./payback3 --ayuda` lists the other options.
+
+### Vehicle radio
+
+Choose the source under *Options > Audio > Radio source*. **Game radio** is the default. **Local music** plays your library as a list and saves your
+position. **Custom stations** uses one folder per station, with at least five playable tracks in each. The *Station status* menu shows track counts
+and why a station is unavailable. Custom stations keep time while you listen to another station. The station clock and playback pause with the game
+or when the window loses focus.
+
+Radio uses **R** or **D-pad down** by default. For custom stations, the last position in the cycle turns the radio off. For local music, a tap plays the
+next song, holding for 0.35 to 1.1 seconds plays the previous song, and holding for at least 1.1 seconds toggles playback when released. **F1** shows these
+controls in a vehicle. The in-game music mode still controls whether music is enabled. The user source plays in vehicles in both Radio and Continuous modes.
+
+Edit the folders and optional station names in `port.toml`, then restart. The local folder defaults to the system Music folder and includes subfolders.
+Use `orden = "aleatorio"` to shuffle the local playlist. Station folders are searched recursively. An empty station name takes the folder name.
+
+```toml
+[radio]
+fuente = "local"                       # "juego", "local", or "estaciones"
+volumen = 80
+carpeta = ""                           # system Music folder
+incluir_subcarpetas = true
+orden = "alfabetico"
+carpetas_estaciones = ["~/Music/Rock", "~/Music/Jazz"]
+nombres_estaciones = ["Rock FM", ""]
+```
+
+Supported files are MP3, Ogg Vorbis, FLAC, Opus and WAV. M4A and AAC are unsupported. The radio displays artist and title from tags when both are
+present. Otherwise it uses the filename with the extension and any leading track number removed. The port caches durations for future scans and
+reads the music folders in read-only mode. The decoder dependencies and versions are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ## Common problems
 
