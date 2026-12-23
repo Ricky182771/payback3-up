@@ -248,6 +248,11 @@ nota = "u8: hay un menú encima"
 refs = ["0x38:32fbba69357bdd95#0", "0x38:f665a88f77a83b9d#0", "0x38:76e0f07d08507b73#0"]
 addr = 0x3055288
 
+[datos.kRadioWanted]
+nota = "tipo de música pedido por el juego (incluye radio del vehículo)"
+refs = ["0x558:040a148a71aeb69d#46", "0x1714:6b691b5d76607506#0"]
+addr = 0x2d72a4c
+
 [datos.kPaused]
 nota = "i32 > 0: sin control"
 refs = ["0x34:f4838377db0ad2eb#2", "0x3c:a32439a1d17456b8#2", "0x88:70a807340166cf00#0"]
@@ -713,6 +718,11 @@ nota = "bloque del terreno: u32, marcas"
 refs = ["0x27c:5a575f2047195b03@4:a6de5021a2c0813f", "0x27c:5a575f2047195b03@12:235af3eab7093ea4", "assert:TERRAIN_GenerateBlock@4:ebf30d2a57cde7d8"]
 valor = 0x1f0c
 
+[campos.radioPcmBuffer]
+nota = "puntero al búfer de música respecto a la base usada por el mezclador"
+refs = ["0x1780:dcc52e7e91c25927@4:05df307bf9df13c5"]
+valor = 0x98
+
 [campos.kPhraseFirst]
 nota = "primera frase"
 refs = ["0xb8:dfe1c2df0e6a9db6@4:128b74d404962325"]
@@ -1124,6 +1134,24 @@ nota = "tras leer los controles: w0 botones, w20 jugador (-1: un menú)"
 destino = "-"
 ref = "0x25c:d217ac86b3ed82bc@4:038978c3a3f5b1d6"
 addr = 0x2601c8
+
+[enganches.radio_mode]
+nota = "w8: modo de música antes de decidir si corresponde la radio del vehículo"
+destino = "-"
+ref = "0x558:040a148a71aeb69d@4:aa1d8f78c1032dbc"
+addr = 0x1c4a84
+
+[enganches.radio_station]
+nota = "w8: índice de emisora después de leerlo del vehículo"
+destino = "-"
+ref = "0x558:040a148a71aeb69d@4:6de8b834d9d5f403"
+addr = 0x1c4bd0
+
+[enganches.radio_pcm]
+nota = "w8: tipo de música; w19: frames; x25: base del búfer de música, antes de mezclarlo con efectos"
+destino = "-"
+ref = "0x1780:dcc52e7e91c25927@4:1ec52aec280dea2a"
+addr = 0x1c9430
 
 [enganches.ctl_tap]
 nota = "¿han tocado este rectángulo? (x, y, ancho, alto)"

@@ -34,6 +34,7 @@
 #include "android/android.hpp"
 #include "guest_args.hpp"
 #include "host.hpp"
+#include "radio/guest.hpp"
 #include "target.hpp"
 #include "rt_host.hpp"
 
@@ -51,6 +52,7 @@ extern bool (*hook_view_foot)(rt::Ctx*), (*hook_view_seat)(rt::Ctx*), (*hook_vie
 extern bool (*hook_photo_begin)(rt::Ctx*), (*hook_photo_look)(rt::Ctx*), (*hook_photo_move)(rt::Ctx*),
     (*hook_photo_height)(rt::Ctx*), (*hook_photo_ui)(rt::Ctx*), (*hook_photo_help)(rt::Ctx*), (*hook_photo_capture_tap)(rt::Ctx*);
 extern bool (*hook_photo_share_wait)(rt::Ctx*);
+extern bool (*hook_radio_mode)(rt::Ctx*), (*hook_radio_station)(rt::Ctx*), (*hook_radio_pcm)(rt::Ctx*);
 
 namespace host {
 namespace {
@@ -262,6 +264,33 @@ bool tap_to_continue(const Ev& e) {
 }
 bool photo_mode() { return rt::g_base && rt::ld<uint8_t, rt::M_RELAXED>(rt::g_base + g::kPhotoActive); }
 bool no_control() { return !rd<uint8_t>(g::kRunning) || rd<uint8_t>(g::kMenu) || rd<int32_t>(g::kPaused) > 0 || rd<int32_t>(g::kCine) > 0 || photo_mode(); }
+
+std::atomic<radio::Fill> g_radio_fill{nullptr};
+std::atomic<bool> g_radio_focused{true};
+
+bool is_radio_music(uint32_t kind) { return (kind >= 4 && kind <= 8) || kind == 16; }
+
+bool radio_mode(rt::Ctx* c) {
+    // En Continuo también se consulta si el vehículo tiene radio. Apagado sigue siendo 0.
+    if (g_radio_fill.load() && c->x[8] == 2) c->x[8] = 1;
+    return false;
+}
+
+bool radio_station(rt::Ctx* c) {
+    // El juego sigue calculando si corresponde escuchar radio. El módulo lleva su propia selección.
+    if (g_radio_fill.load()) c->x[8] = 0;
+    return false;
+}
+
+bool radio_pcm(rt::Ctx* c) {
+    auto fill = g_radio_fill.load();
+    if (!fill || !is_radio_music(static_cast<uint32_t>(c->x[8]))) return false;
+    auto* pcm = reinterpret_cast<int16_t*>(rt::ld<uint64_t>(c->x[25] + g::radioPcmBuffer));
+    const std::span samples(pcm, static_cast<uint32_t>(c->x[19]) * 2u);
+    if (radio::vehicle_radio_active()) fill(samples);
+    else std::ranges::fill(samples, 0);
+    return false;
+}
 // Paneles encima de la pausa (sus iconos de arriba a la izquierda): la lista (AIR DROP, BUY AMMO), el chat, la tienda de monedas y
 // otro aviso. Mientras hay uno, las flechas, Enter, Escape, el mando y la rueda son suyos y no del menú de debajo. El chat se
 // queda marcado al cerrar la pausa: solo cuenta con un menú abierto.
@@ -1284,6 +1313,16 @@ void pinch_tick() {
 
 }  // namespace
 
+namespace radio {
+
+void replace_guest_radio(Fill fill) { g_radio_fill.store(fill); }
+
+bool vehicle_radio_active() {
+    return rt::g_base && g_radio_focused.load() && !no_control() && is_radio_music(rd<uint32_t>(g::kRadioWanted));
+}
+
+}  // namespace radio
+
 void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     set_save_pending([] { return rd<int32_t>(g::kSaving) > 0; });
     g_cfg = cfg;
@@ -1301,6 +1340,9 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     hook_photo_share_wait = [](rt::Ctx*) { return photo_writing_share(); };
     hook_ctl_end = ctl_end, hook_ctl_tap = ctl_tap, hook_ctl_hold = ctl_hold, hook_ctl_seat = ctl_seat, hook_ctl_hud = ctl_hud;
     hook_ctl_siren_a = hook_ctl_siren_b = ctl_siren;
+    hook_radio_mode = radio_mode;
+    hook_radio_station = radio_station;
+    hook_radio_pcm = radio_pcm;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;
     hook_menu_item = menu_item, hook_phrase = phrase, hook_ctl_popup = ctl_popup, hook_load = load, hook_menu_graphics = menu_graphics;
     hook_hud_a = hud_a, hook_hud_b = hud_b, hook_minimap = minimap, hook_minimap_hit = minimap_hit, hook_vehicle = vehicle;
@@ -1408,6 +1450,7 @@ bool input_event(const SDL_Event& e) {
 
 void input_focus(bool on, bool scripted) {
     if (g_playing && !scripted) return;
+    g_radio_focused = on;
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     g_input_focused = on;
     if (on) return;
