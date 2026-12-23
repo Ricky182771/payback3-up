@@ -1270,22 +1270,22 @@ bool input_event(const SDL_Event& e) {
     static const char* const kButtons[] = {"", "Mouse Left", "Mouse Middle", "Mouse Right", "Mouse X1", "Mouse X2"};
     auto mouse = [&](int down, float x, float y) {
         // Los eventos de ratón van en unidades de la ventana; con escalado fraccional no son píxeles.
-        int w = 1, h = 1;
-        SDL_GetWindowSize(g_win, &w, &h);
+        int w, h;
+        if (!SDL_GetWindowSize(g_win, &w, &h) || w <= 0 || h <= 0) return false;
         v.down = down, v.x = x / (float)w, v.y = y / (float)h;
+        return true;
     };
     switch (e.type) {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.which == SDL_TOUCH_MOUSEID || e.button.button > 5) return true;
             if (g_captured || g_capture.dev == 0) v.type = Ev::KEY, v.down = e.button.down, v.name = kButtons[e.button.button];
-            else if (e.button.button == SDL_BUTTON_LEFT) mouse(e.button.down, e.button.x, e.button.y);
-            else return true;
+            else if (e.button.button != SDL_BUTTON_LEFT || !mouse(e.button.down, e.button.x, e.button.y)) return true;
             break;
         case SDL_EVENT_MOUSE_MOTION:
             if (e.motion.which == SDL_TOUCH_MOUSEID) return true;
             if (g_captured) v.type = Ev::MOUSE, v.x = e.motion.xrel, v.y = e.motion.yrel;
-            else mouse(-1, e.motion.x, e.motion.y);
+            else if (!mouse(-1, e.motion.x, e.motion.y)) return true;
             break;
         case SDL_EVENT_MOUSE_WHEEL:
             if (e.wheel.y == 0) return true;
