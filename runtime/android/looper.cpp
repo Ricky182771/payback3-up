@@ -98,7 +98,8 @@ int poll_once(Ctx* c, Looper* l, int timeout, int* out_fd, int* out_events, uint
         std::lock_guard<std::mutex> g(l->mu);
         if (!l->pending.empty()) { Pending p = l->pending.front(); l->pending.pop_front(); return give(p); }
     }
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout < 0 ? 0 : timeout);
+    const bool forever = timeout < 0;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(forever ? 0 : timeout);
     for (;;) {
         // Snapshot de los fds registrados y comprobación de disponibilidad.
         std::map<int, Entry> snap;
@@ -129,9 +130,11 @@ int poll_once(Ctx* c, Looper* l, int timeout, int* out_fd, int* out_events, uint
             if (!l->pending.empty()) { Pending p = l->pending.front(); l->pending.pop_front(); return give(p); }
         }
         if (callbacks) return -2;
-        if (timeout == 0 || std::chrono::steady_clock::now() >= deadline) return -3;
+        if (!forever && (timeout == 0 || std::chrono::steady_clock::now() >= deadline)) return -3;
         std::unique_lock<std::mutex> lk(l->mu);
-        auto wait = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
+        auto now = std::chrono::steady_clock::now();
+        auto next = now + std::chrono::milliseconds(2);
+        auto wait = forever ? next : std::min(deadline, next);
         l->cv.wait_until(lk, wait, [&] { return l->wake || !l->pending.empty(); });
         if (l->wake) { l->wake = false; return -1; }
     }

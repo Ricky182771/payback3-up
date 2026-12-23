@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     std::string out = argv[4];
     int timeout = argc > 5 ? std::atoi(argv[5]) : 60;
     setenv("TZ", "UTC", 1);
-    setenv("PB3_STOP", "", 0);   // sin parada salvo que se pida
+    setenv("PB3_STOP", "-", 0);   // sin parada salvo que se pida ("-": Windows no admite variables vacías)
     // memoria_mb y limite_mb: sus valores por defecto y el porqué, en config.cpp.
     host::Config cfg;
     try {

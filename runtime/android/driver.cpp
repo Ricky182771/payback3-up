@@ -145,7 +145,7 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
     set_stop_hook(stop_at_vk);
     vk_set_out(out_dir);
     const char* stop = std::getenv("PB3_STOP");
-    bool run_free = stop && !*stop;   // M4: sin parada, el juego corre hasta timeout_s o el cierre
+    bool run_free = !stop || !*stop || std::strcmp(stop, "-") == 0;   // M4: sin parada, el juego corre hasta timeout_s o el cierre
     std::thread(watchdog).detach();
     looper_prepare_main();
     Ctx* c = thread_ctx();

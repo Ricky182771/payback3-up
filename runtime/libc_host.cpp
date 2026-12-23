@@ -11,6 +11,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sched.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -25,8 +28,12 @@
 #include <ctime>
 #include <cwchar>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "guest_args.hpp"
@@ -93,9 +100,12 @@ uint64_t fwd(Ctx* c, const char* name, void* fn) {
 }
 
 #define FWD(n) void sh_##n(Ctx* c) { fwd(c, #n, reinterpret_cast<void*>(&::n)); }
-FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(gettimeofday) FWD(clock_gettime) FWD(ioctl)
-FWD(nanosleep) FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(rename) FWD(sched_yield) FWD(sleep)
-FWD(usleep) FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
+FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(ioctl)
+#ifndef _WIN32
+FWD(gettimeofday) FWD(clock_gettime) FWD(nanosleep)
+#endif
+FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(rename) FWD(sched_yield) FWD(sleep)
+FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
 FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(localtime) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
 FWD(ferror) FWD(fgets) FWD(fileno) FWD(fputc) FWD(fread) FWD(fseek) FWD(fseeko) FWD(ftell) FWD(ftello) FWD(rewind)
 FWD(fopen) FWD(opendir) FWD(closedir) FWD(open_memstream)
@@ -103,6 +113,103 @@ FWD(fopen) FWD(opendir) FWD(closedir) FWD(open_memstream)
 FWD(readdir)
 #endif
 #undef FWD
+// ---------------------------------------------------------------- reloj / esperas en Windows
+// El struct timespec de mingw tiene tv_nsec de 32 bits (long) y el de bionic arm64 de 64; ademas
+// timeval de mingw son dos long de 32 bits. Se traduce siempre al formato del invitado.
+#ifdef _WIN32
+namespace {
+void win_timer_init() {
+    static std::once_flag f;
+    std::call_once(f, [] {
+        HMODULE m = LoadLibraryA("winmm.dll");
+        if (m) {
+            auto p = reinterpret_cast<UINT(WINAPI*)(UINT)>(reinterpret_cast<void*>(GetProcAddress(m, "timeBeginPeriod")));
+            if (p) p(1);
+        }
+    });
+}
+void win_sleep_ns(int64_t ns) {
+    if (ns <= 0) return;
+    win_timer_init();
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(ns);
+    for (;;) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        auto rem = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+        // Dormir en bloques de ~1 ms y ceder el turno en el ultimo tramo (precision sub-ms).
+        if (rem > 1500000) std::this_thread::sleep_for(std::chrono::milliseconds((rem - 1000000 + 999999) / 1000000));
+        else SwitchToThread();
+    }
+}
+}  // namespace
+
+void sh_clock_gettime(Ctx* c) {
+    int clk = (int32_t)c->x[0];
+    uint64_t p = c->x[1];
+    int64_t sec = 0, nsec = 0;
+    bool ok = true;
+    if (clk == 0 || clk == 1 || clk == 4 || clk == 5 || clk == 6 || clk == 7) {
+        int hclk = (clk == 0 || clk == 5) ? CLOCK_REALTIME : CLOCK_MONOTONIC;
+        struct timespec h{};
+        if (::clock_gettime(hclk, &h) != 0) ok = false;
+        else { sec = (int64_t)h.tv_sec; nsec = (int64_t)(uint32_t)h.tv_nsec; }
+    } else if (clk == 2 || clk == 3) {
+        FILETIME ct{}, et{}, kt{}, ut{};
+        BOOL r = clk == 2 ? GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)
+                          : GetThreadTimes(GetCurrentThread(), &ct, &et, &kt, &ut);
+        if (!r) ok = false;
+        else {
+            uint64_t t = (((uint64_t)kt.dwHighDateTime << 32) | kt.dwLowDateTime) +
+                         (((uint64_t)ut.dwHighDateTime << 32) | ut.dwLowDateTime);
+            sec = (int64_t)(t / 10000000ull);
+            nsec = (int64_t)((t % 10000000ull) * 100ull);
+        }
+    } else {
+        errno = EINVAL;
+        ok = false;
+    }
+    if (!ok) { c->x[0] = (uint64_t)(int64_t)-1; return; }
+    if (p) { st<int64_t>(p, sec); st<int64_t>(p + 8, nsec); }
+    c->x[0] = 0;
+}
+
+void sh_gettimeofday(Ctx* c) {
+    uint64_t p = c->x[0], tz = c->x[1];
+    auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    int64_t sec = us / 1000000, usec = us % 1000000;
+    if (usec < 0) { usec += 1000000; sec -= 1; }
+    if (p) { st<int64_t>(p, sec); st<int64_t>(p + 8, usec); }
+    if (tz) { st<int32_t>(tz, 0); st<int32_t>(tz + 4, 0); }
+    c->x[0] = 0;
+}
+
+void sh_nanosleep(Ctx* c) {
+    uint64_t req = c->x[0], rem = c->x[1];
+    int64_t sec = ld<int64_t>(req), nsec = ld<int64_t>(req + 8);
+    if (sec < 0 || nsec < 0 || nsec >= 1000000000) {
+        errno = EINVAL;
+        c->x[0] = (uint64_t)(int64_t)-1;
+        return;
+    }
+    win_sleep_ns(sec * 1000000000LL + nsec);
+    if (rem) { st<int64_t>(rem, 0); st<int64_t>(rem + 8, 0); }
+    c->x[0] = 0;
+}
+
+void sh_usleep(Ctx* c) {
+    uint32_t us = (uint32_t)c->x[0];
+    if (std::getenv("PB3_DIAG_USLEEP")) {
+        static std::atomic<uint64_t> n{0};
+        uint64_t k = n.fetch_add(1, std::memory_order_relaxed);
+        if (k < 20 || us >= 1000000) {
+            std::fprintf(stderr, "[usleep] #%llu us=%u thr=%s\n%s", (unsigned long long)k, us, trace_thread().c_str(),
+                         guest_backtrace(c).c_str());
+        }
+    }
+    win_sleep_ns((int64_t)us * 1000);
+    c->x[0] = 0;
+}
+#endif
 // Las de <cstring>/<cwchar> con sobrecargas C++ (const/no const): se elige la de C.
 void sh_strpbrk(Ctx* c) { fwd(c, "strpbrk", reinterpret_cast<void*>(static_cast<char* (*)(char*, const char*)>(&::strpbrk))); }
 #ifdef _WIN32

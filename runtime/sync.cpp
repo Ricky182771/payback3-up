@@ -411,7 +411,10 @@ void sh_pthread_cond_wait(Ctx* c) {
 void sh_pthread_cond_timedwait(Ctx* c) {
     auto cond = cond_obj(X(c, 0), true);
     auto m = mutex_obj(X(c, 1));
-    const timespec* ts = reinterpret_cast<const timespec*>(X(c, 2));
+    // El invitado es arm64 (timespec con dos enteros de 64 bits); en Windows el long de mingw
+    // es de 32, as�� que se lee a mano en vez de reinterpretar como el timespec del anfitri��n.
+    uint64_t tsp = X(c, 2);
+    const int64_t gsec = ld<int64_t>(tsp), gnsec = ld<int64_t>(tsp + 8);
     uint64_t tid = cur_tid();
     unsigned s;
     { std::lock_guard<std::mutex> l(cond->mu); s = cond->seq; }
@@ -437,7 +440,7 @@ void sh_pthread_cond_timedwait(Ctx* c) {
         }
         // Con CLOCK_MONOTONIC el invitado usa clock_gettime(CLOCK_MONOTONIC) de winpthreads, que
         // no tiene por qué coincidir con steady_clock: se calcula el plazo con el mismo reloj.
-        long long sec = (long long)ts->tv_sec, nsec = (long long)ts->tv_nsec;
+        long long sec = (long long)gsec, nsec = (long long)gnsec;
         if (cond->clock != 0) {
             timespec wp{};
             ::clock_gettime(CLOCK_MONOTONIC, &wp);

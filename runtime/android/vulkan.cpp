@@ -67,7 +67,7 @@ std::string g_out;
 
 bool fake_mode() { static bool f = std::getenv("PB3_VK_HOST") != nullptr; return f; }
 const std::string& stop_name() {
-    static std::string s = [] { const char* e = std::getenv("PB3_STOP"); return std::string(e ? e : "vkCreateInstance"); }();
+    static std::string s = [] { const char* e = std::getenv("PB3_STOP"); return std::string(e ? (*e ? e : "-") : "vkCreateInstance"); }();
     return s;
 }
 bool env_on(const char* k) { const char* v = std::getenv(k); return v && *v && std::strcmp(v, "0") != 0; }

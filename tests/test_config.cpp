@@ -1,5 +1,6 @@
 // test_config — el lector de port.toml: valores por defecto, cambios sueltos y errores que deben rechazarse.
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 
 #include "host.hpp"
@@ -50,6 +51,14 @@ int main() {
     rejects("[teclas]\nentrar = [\"NoExiste\"]\n");
     rejects("[teclas]\nbailar = [\"B\"]\n");
     rejects("[mando]\nsaltar = [\"boton9\"]\n");
+    // Guardar sobre un port.toml que ya existe: en Windows el rename de C no pisa el destino y el modo de
+    // ventana elegido en el menú se quedaba en port.toml.nuevo.
+    const std::string tmp = "test_config_tmp.toml";
+    { std::ofstream f(tmp); f << "[ventana]\nmodo = \"ventana\"\n"; }
+    std::string err = host::save_options(tmp, {{"ventana", "modo", "\"sin_bordes\""}});
+    host::Config saved = host::load_config(tmp);
+    expect(err.empty() && saved.screen == host::BORDERLESS, "guardar sobre un fichero existente");
+    std::remove(tmp.c_str());
     std::printf("config: %s\n", g_bad ? "con fallos" : "correcta");
     return g_bad != 0;
 }

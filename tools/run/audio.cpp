@@ -1,18 +1,30 @@
 // audio.cpp — la cola OpenSL del juego sonando con SDL3 (M5, tarea 2).
 //
 // El juego encola bloques PCM s16 estéreo a 48 kHz de 0x800 bytes (512 frames, 10,67 ms) y tiene 3 en
-// vuelo. SDL pide datos desde su hilo de audio: se le da el siguiente bloque y en ese momento se llama a la
-// función de la cola, que despierta al mezclador del juego. Latencia: los 3 bloques del juego (32 ms)
-// más un periodo del dispositivo (se piden 512 frames).
+// vuelo. Un hilo alimentador ("reserva") va sacando bloques de la cola del juego (y con cada bloque
+// despierta a su mezclador) y los guarda en una reserva de kReserveMs milisegundos; el hilo de audio de
+// SDL solo lee de esa reserva. Así los tirones del juego (carga de shaders, texturas, frames lentos) no
+// dejan al dispositivo sin datos hasta pasada la reserva, y el hilo de audio de SDL va con prioridad alta.
 //
 // PB3_AUDIO_REC=1 graba los dos lados: OUT/audio_juego.s16 (lo que el juego encola) y OUT/audio_sdl.s16
 // (lo que sale de la mezcla de SDL hacia el dispositivo, tras la conversión de formato). Los huecos que
 // rellena este código van en OUT/audio_huecos.tsv (posición en frames, duración).
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "android/android.hpp"
@@ -20,6 +32,10 @@
 
 namespace host {
 namespace {
+
+// Reserva de audio del juego (ms) antes del dispositivo. Con los 3 bloques del juego (~32 ms) da
+// ~150 ms de colchón frente a tirones, manteniendo la latencia razonable para jugar.
+constexpr int kReserveMs = 120;
 
 SDL_AudioStream* g_stream = nullptr;
 FILE *g_rec_game = nullptr, *g_rec_sdl = nullptr, *g_gaps = nullptr;
@@ -29,13 +45,48 @@ std::atomic<bool> g_playing{false}, g_suspended{false};
 std::string g_info = "sin abrir";
 std::mutex g_mu;   // start (hilo del juego) y suspend (principal)
 
-void put(const void* pcm, uint32_t bytes) {
-    SDL_PutAudioStreamData(g_stream, pcm, (int)bytes);
-    g_given += bytes;
+// Reserva PCM entre la cola del juego y el hilo de audio de SDL.
+std::mutex g_buf_mu;
+std::condition_variable g_buf_cv;
+std::vector<uint8_t> g_reserve;
+size_t g_target = 0;
+bool g_feeder_started = false;
+std::thread g_feeder;
+
+void put_reserve(const void* pcm, uint32_t bytes) {
+    std::lock_guard<std::mutex> l(g_buf_mu);
+    const uint8_t* p = static_cast<const uint8_t*>(pcm);
+    g_reserve.insert(g_reserve.end(), p, p + bytes);
+}
+
+// Hilo que vacía la cola del juego hacia la reserva. No es el hilo de audio: puede dormir cuando la
+// cola está vacía sin afectar al dispositivo.
+void feeder_main() {
+#ifdef _WIN32
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#endif
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> l(g_buf_mu);
+            g_buf_cv.wait(l, [] { return g_playing && !g_suspended && g_reserve.size() < g_target; });
+        }
+        if (!rt::android::audio_pop(put_reserve)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void start_feeder() {
+    std::lock_guard<std::mutex> l(g_buf_mu);
+    if (!g_feeder_started) {
+        g_feeder = std::thread(feeder_main);
+        g_feeder.detach();
+        g_feeder_started = true;
+    }
 }
 
 // Cortes que la cola del juego no ve: el hilo de SDL llega tarde (el dispositivo ya se quedó sin datos) o la
-// función del juego tarda más que un periodo. Con hora, para cruzarlos con lo que se oyó.
+// función del juego tarda más que un periodo. Solo se cuentan: no se escribe en stderr desde el hilo de
+// audio. Hacerlo (fprintf por cada corte) bloqueaba el hilo en el cerrojo de stderr mientras el juego
+// registraba en el mismo, y cada bloqueo retrasaba la llamada a la cola del juego y con ella el mezclador.
 std::atomic<uint64_t> g_late{0}, g_late_max{0}, g_slow{0}, g_slow_max{0};
 std::atomic<Uint64> g_last_feed{0};
 struct FeedClock {
@@ -44,32 +95,69 @@ struct FeedClock {
         Uint64 last = g_last_feed.exchange(t0), gap = last ? t0 - last : 0;
         Uint64 period = (Uint64)(need / g_frame_bytes) * 1000000000 / 48000;
         if (gap > g_late_max) g_late_max = gap;
-        if (gap > 2 * period + 2000000) g_late++, report("el hilo de audio llegó tarde", gap);
+        if (gap > 2 * period + 2000000) g_late++;
     }
     ~FeedClock() {
         Uint64 d = SDL_GetTicksNS() - t0;
         if (d > g_slow_max) g_slow_max = d;
-        if (d > 8000000) g_slow++, report("el mezclador del juego tardó", d);
+        if (d > 8000000) g_slow++;
     }
-    void report(const char* what, Uint64 ns) { std::fprintf(stderr, "[audio] %.2f s: %s (%.1f ms)\n", (double)t0 / 1e9, what, (double)ns / 1e6); }
 };
+
+#ifdef _WIN32
+// Prioridad alta para el hilo que alimenta el dispositivo (MMCSS "Pro Audio" y, si no, HIGHEST).
+void boost_audio_thread() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        HMODULE avrt = LoadLibraryA("avrt.dll");
+        if (!avrt) return;
+        using Fn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+        Fn fn = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW")));
+        if (fn) {
+            DWORD idx = 0;
+            fn(L"Pro Audio", &idx);
+        }
+    });
+}
+#else
+void boost_audio_thread() {}
+#endif
 
 void SDLCALL feed(void*, SDL_AudioStream*, int need, int) {
     if (need <= 0) return;
+    boost_audio_thread();
     FeedClock clock(need);
     uint32_t before = (uint32_t)g_given.load();
-    while ((int)((uint32_t)g_given.load() - before) < need) {
-        if (rt::android::audio_pop(put)) continue;
-        // Cola vacía: silencio. Es un underrun solo si ya había sonado algo (al arrancar no hay nada que dar).
-        int gap = need - (int)((uint32_t)g_given.load() - before);
+
+    static std::vector<uint8_t> take;
+    take.clear();
+    {
+        std::lock_guard<std::mutex> l(g_buf_mu);
+        size_t n = std::min((size_t)need, g_reserve.size());
+        if (n) {
+            take.assign(g_reserve.begin(), g_reserve.begin() + n);
+            g_reserve.erase(g_reserve.begin(), g_reserve.begin() + n);
+        }
+    }
+    if (!take.empty()) {
+        SDL_PutAudioStreamData(g_stream, take.data(), (int)take.size());
+        g_given += (uint32_t)take.size();
+    }
+    g_buf_cv.notify_one();   // hay sitio en la reserva: que el alimentador siga sacando de la cola
+
+    int gap = need - (int)((uint32_t)g_given.load() - before);
+    if (gap > 0) {
+        // Reserva vacía: silencio. Es un underrun solo si ya había sonado algo (al arrancar no hay nada que dar).
         if (g_given && g_playing) {
             g_underruns++;
             g_silence += (uint64_t)gap;
         }
         if (g_gaps) std::fprintf(g_gaps, "%llu\t%d\n", (unsigned long long)(g_given / g_frame_bytes), gap / g_frame_bytes);
-        std::vector<uint8_t> zero((size_t)gap, 0);
-        put(zero.data(), (uint32_t)gap);
-        break;
+        static std::vector<uint8_t> zero;
+        zero.assign((size_t)gap, 0);
+        SDL_PutAudioStreamData(g_stream, zero.data(), gap);
+        g_given += (uint32_t)gap;
     }
 }
 
@@ -86,6 +174,7 @@ void apply() {   // con g_mu
     g_last_feed = 0;
     if (g_playing && !g_suspended) SDL_ResumeAudioStreamDevice(g_stream);
     else SDL_PauseAudioStreamDevice(g_stream);
+    g_buf_cv.notify_one();
 }
 
 void start(int channels, int hz, bool playing) {
@@ -94,20 +183,28 @@ void start(int channels, int hz, bool playing) {
     if (!g_stream && playing) {
         SDL_AudioSpec spec{SDL_AUDIO_S16LE, channels, hz};
         g_frame_bytes = 2 * channels;
+        {
+            std::lock_guard<std::mutex> bl(g_buf_mu);
+            g_reserve.clear();
+            g_target = (size_t)hz * g_frame_bytes * kReserveMs / 1000;
+        }
         g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed, nullptr);
         if (!g_stream) {
             g_info = std::string("SDL_OpenAudioDeviceStream: ") + SDL_GetError();
             std::fprintf(stderr, "[audio] %s\n", g_info.c_str());
             return;
         }
+        start_feeder();
         SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(g_stream);
         SDL_AudioSpec got{};
         int frames = 0;
         SDL_GetAudioDeviceFormat(dev, &got, &frames);
-        char b[256];
-        std::snprintf(b, sizeof b, "SDL %s: el juego da s16 %d canales %d Hz; dispositivo %s %d canales %d Hz, %d frames por periodo (%.1f ms); latencia ~%.1f ms",
+        char b[320];
+        std::snprintf(b, sizeof b,
+                      "SDL %s: el juego da s16 %d canales %d Hz; dispositivo %s %d canales %d Hz, %d frames por periodo (%.1f ms); "
+                      "reserva %d ms; latencia ~%.1f ms",
                       SDL_GetCurrentAudioDriver(), channels, hz, SDL_GetAudioFormatName(got.format), got.channels, got.freq, frames,
-                      1000.0 * frames / got.freq, 3 * 512000.0 / hz + 1000.0 * frames / got.freq);
+                      1000.0 * frames / got.freq, kReserveMs, 3 * 512000.0 / hz + kReserveMs + 1000.0 * frames / got.freq);
         g_info = b;
         std::fprintf(stderr, "[audio] %s\n", b);
         if (g_rec_sdl) SDL_SetAudioPostmixCallback(dev, postmix, nullptr);
@@ -120,7 +217,7 @@ void enqueued(const void* pcm, uint32_t bytes) { std::fwrite(pcm, 1, bytes, g_re
 }  // namespace
 
 void audio_init(const std::string& out) {
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");   // periodo de ~21 ms (antes 512, ~10 ms)
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_NAME, "Payback 3 UP");
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {   // sin audio se juega igual: el reloj de opensl.cpp
         std::fprintf(stderr, "[audio] sin audio: %s\n", SDL_GetError());
