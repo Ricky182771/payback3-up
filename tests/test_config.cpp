@@ -1,5 +1,9 @@
 // test_config — el lector de port.toml: valores por defecto, cambios sueltos y errores que deben rechazarse.
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 #include "host.hpp"
@@ -10,6 +14,74 @@ static void rejects(const char* text) {
     try { host::parse_config(text); } catch (const std::runtime_error&) { return; }
     g_bad++, std::printf("FALLA: se aceptó\n%s\n", text);
 }
+
+static void test_multiline() {
+    const std::string text = R"toml([radio]
+carpetas_estaciones = [ # carpetas locales
+    "a[#],b", # ] no cierra la lista
+
+    # [mando]
+    "ruta\\con\"comillas",
+] # emisoras
+nombres_estaciones = [
+    # sin nombres personalizados
+]
+[teclas]
+saltar = [
+    "J", # nota de J
+    "Space",
+] # salto
+[mando]
+entrar = ["y",
+    "x"] # entrar
+)toml";
+    const auto c = host::parse_config(text);
+    expect(c.radio.station_folders == std::vector<std::string>{"a[#],b", "ruta\\con\"comillas"} &&
+           c.radio.station_names.empty(), "listas de radio con comentarios y caracteres entre comillas");
+    expect(c.keys.at("saltar") == std::vector<std::string>{"J", "Space"} &&
+           c.pad.at("entrar") == std::vector<std::string>{"y", "x"}, "listas de teclas y mando en varias líneas");
+
+    const host::Option same{"teclas", "saltar", host::toml_list({"J", "Space"})};
+    const host::Option radio{"radio", "volumen", "65"};
+    expect(host::set_option(text, same) == text, "conserva la lista si el menú reenvía el mismo valor");
+    const std::string inserted = host::set_option(text, radio);
+    std::string expected = text;
+    expected.insert(expected.find("[teclas]"), "volumen = 65\n");
+    expect(inserted == expected, "añade una opción después del cierre de la lista");
+
+    const auto crlf = host::set_option("[teclas]\r\nsaltar = [\r\n    \"J\",\r\n] # salto",
+                                       {"teclas", "saltar", "[]"});
+    expect(crlf == "[teclas]\r\nsaltar = [\r\n] # salto" && host::parse_config(crlf).keys.at("saltar").empty(),
+           "vacía una lista sin cambiar los saltos de línea");
+
+    char dir[] = "/tmp/pb3-test-config-XXXXXX";
+    if (!mkdtemp(dir)) {
+        expect(false, "crea un directorio temporal para probar el guardado");
+        return;
+    }
+    const std::string path = std::string(dir) + "/port.toml";
+    std::ofstream(path) << text;
+    const host::Option changed{"mando", "entrar", host::toml_list({"a"})};
+    expect(host::save_options(path, {same, radio, changed}).empty(), "guarda opciones en el archivo");
+    std::ifstream in(path);
+    const std::string saved{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const std::string old_list = "[\"y\",\n    \"x\"]";
+    expected.replace(expected.find(old_list), old_list.size(), "[\n    \"a\"\n]");
+    expect(saved == expected, "el guardado sólo cambia las opciones editadas");
+    const auto reloaded = host::parse_config(saved);
+    expect(reloaded.radio.volume == 65 && reloaded.pad.at("entrar") == std::vector<std::string>{"a"},
+           "vuelve a leer la configuración guardada");
+    const auto commented = host::set_option(saved, {"teclas", "saltar", "[\"K\", \"L\"]"});
+    expect(commented.find("saltar = [\n    # nota de J\n    \"K\", \"L\"\n] # salto") != std::string::npos &&
+           host::parse_config(commented).keys.at("saltar") == std::vector<std::string>{"K", "L"},
+           "conserva comentarios al reemplazar una lista");
+    std::filesystem::remove_all(dir);
+
+    rejects("[teclas]\nsaltar = [\n    \"J\", # falta cerrar ]\n");
+    rejects("[teclas]\nsaltar = [\n    \"J\"\n    \"Space\"\n]\n");
+    rejects("[teclas]\nsaltar = [\n    \"J\",\n] sobra\n");
+}
+
 int main() {
     host::Config d = host::parse_config("");
     expect(d.width == 1280 && d.height == 720 && d.audio && d.screen == host::WINDOWED && d.textures == "bc7" && d.keys.at("adelante") == std::vector<std::string>{"W"}, "valores por defecto");
@@ -59,6 +131,7 @@ int main() {
     rejects("[teclas]\nentrar = [\"NoExiste\"]\n");
     rejects("[teclas]\nbailar = [\"B\"]\n");
     rejects("[mando]\nsaltar = [\"boton9\"]\n");
+    test_multiline();
     std::printf("config: %s\n", g_bad ? "con fallos" : "correcta");
     return g_bad != 0;
 }

@@ -3,13 +3,17 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 #include "android/android.hpp"
 #include "host.hpp"
@@ -193,60 +197,108 @@ foto_salir = ["b"]
 foto_cursor = []
 )";
 
+struct Value {
+    size_t begin, end;
+    std::vector<std::string> items;
+    std::vector<std::string_view> comments;
+};
+
+struct Entry {
+    std::string section, key;
+    size_t end;
+    std::optional<Value> value;
+};
+
 struct Parser {
-    std::map<std::string, std::vector<std::string>> kv;
-    int line = 0;
+    const std::string& text;
+    size_t pos = 0;
+    int line = 1;
+    std::string section;
+
+    explicit Parser(const std::string& s) : text(s) {}
     [[noreturn]] void fail(const std::string& m) const { throw std::runtime_error("línea " + std::to_string(line) + ": " + m); }
-    static void ws(const std::string& s, size_t& i) { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r')) i++; }
-    std::string value(const std::string& s, size_t& i) const {
-        ws(s, i);
-        std::string v;
-        if (i < s.size() && s[i] == '"') {
-            for (i++; i < s.size() && s[i] != '"'; i++) {
-                if (s[i] == '\\' && i + 1 < s.size()) i++;
-                v += s[i];
+    char peek() const { return pos < text.size() ? text[pos] : '\0'; }
+    void ws() { while (peek() == ' ' || peek() == '\t' || peek() == '\r') pos++; }
+    void next_line() {
+        size_t end = text.find('\n', pos);
+        pos = end == std::string::npos ? text.size() : end + 1;
+        line++;
+    }
+    void array_ws(Value& value) {
+        ws();
+        while (peek() == '#' || peek() == '\n') {
+            size_t start = pos;
+            next_line();
+            if (text[start] == '#') {
+                size_t end = pos;
+                while (text[end - 1] == '\n' || text[end - 1] == '\r') end--;
+                value.comments.emplace_back(text.data() + start, end - start);
             }
-            if (i++ >= s.size()) fail("falta la comilla final");
+            ws();
+        }
+    }
+    std::string item() {
+        std::string v;
+        if (peek() == '"') {
+            for (pos++; pos < text.size() && peek() != '"' && peek() != '\n'; pos++) {
+                if (peek() == '\\' && pos + 1 < text.size() && text[pos + 1] != '\n') pos++;
+                v += peek();
+            }
+            if (peek() != '"') fail("falta la comilla final");
+            pos++;
         } else {
-            while (i < s.size() && (std::isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '_' || s[i] == '.')) v += s[i++];
+            while (std::isalnum((unsigned char)peek()) || peek() == '-' || peek() == '_' || peek() == '.') v += text[pos++];
             if (v.empty()) fail("falta el valor");
         }
         return v;
     }
-    explicit Parser(const std::string& text) {
-        std::istringstream in(text);
-        std::string s, sec;
-        while (std::getline(in, s)) {
-            line++;
-            size_t i = 0;
-            ws(s, i);
-            if (i >= s.size() || s[i] == '#') continue;
-            if (s[i] == '[') {
-                size_t e = s.find(']', i);
-                if (e == std::string::npos) fail("falta ]");
-                sec = s.substr(i + 1, e - i - 1) + ".";
-                continue;
+    Value read_value() {
+        ws();
+        Value value{pos, pos, {}, {}};
+        if (peek() == '[') {
+            pos++;
+            array_ws(value);
+            while (pos < text.size() && peek() != ']') {
+                value.items.push_back(item());
+                array_ws(value);
+                if (peek() == ']' || pos == text.size()) break;
+                if (peek() != ',') fail("se esperaba , o ]");
+                pos++;
+                array_ws(value);
             }
-            size_t eq = s.find('=', i);
-            if (eq == std::string::npos) fail("se esperaba clave = valor");
-            std::string k = s.substr(i, eq - i);
-            while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-            i = eq + 1;
-            ws(s, i);
-            std::vector<std::string> v;
-            if (i < s.size() && s[i] == '[') {
-                i++;
-                for (ws(s, i); i < s.size() && s[i] != ']'; ws(s, i)) {
-                    v.push_back(value(s, i));
-                    ws(s, i);
-                    if (i < s.size() && s[i] == ',') i++;
-                }
-                if (i++ >= s.size()) fail("falta ]");
-            } else v.push_back(value(s, i));
-            ws(s, i);
-            if (i < s.size() && s[i] != '#') fail("sobra texto tras el valor");
-            kv[sec + k] = v;
+            if (peek() != ']') fail("falta ]");
+            pos++;
+        } else value.items.push_back(item());
+        value.end = pos;
+        ws();
+        if (pos < text.size() && peek() != '#' && peek() != '\n') fail("sobra texto tras el valor");
+        return value;
+    }
+    bool next(Entry& entry) {
+        ws();
+        while (peek() == '#' || peek() == '\n') {
+            next_line();
+            ws();
         }
+        if (pos == text.size()) return false;
+
+        const size_t eol = text.find('\n', pos);
+        if (peek() == '[') {
+            size_t end = text.find(']', pos);
+            if (end == std::string::npos || end > eol) fail("falta ]");
+            section = text.substr(pos + 1, end - pos - 1);
+            entry = {section, {}, 0, std::nullopt};
+        } else {
+            size_t eq = text.find('=', pos);
+            if (eq == std::string::npos || eq > eol) fail("se esperaba clave = valor");
+            std::string key = text.substr(pos, eq - pos);
+            key.resize(key.find_last_not_of(" \t") + 1);
+            pos = eq + 1;
+            entry = {section, std::move(key), 0, read_value()};
+        }
+        next_line();
+        entry.end = pos;
+        return true;
     }
 };
 
@@ -292,7 +344,15 @@ void check_bindings(const std::string& k, const std::vector<std::string>& v, boo
     }
 }
 void apply_config(Config& c, const std::string& text, bool defaults) {
-    for (auto& [k, v] : Parser(text).kv) {
+    std::map<std::string, std::vector<std::string>> options;
+    Parser parser(text);
+    for (Entry entry; parser.next(entry);) {
+        if (entry.value) {
+            std::string key = entry.section.empty() ? entry.key : entry.section + "." + entry.key;
+            options[std::move(key)] = std::move(entry.value->items);
+        }
+    }
+    for (auto& [k, v] : options) {
         const std::string s = v.empty() ? std::string() : v[0];
         const size_t dot = k.find('.');
         const std::string sec = k.substr(0, dot), name = dot == std::string::npos ? "" : k.substr(dot + 1);
@@ -396,38 +456,48 @@ std::string toml_list(const std::vector<std::string>& v) {
 }
 
 std::string set_option(const std::string& text, const Option& o) {
-    std::vector<std::string> lines;
-    std::istringstream in(text);
-    for (std::string s; std::getline(in, s);) lines.push_back(s);
-    std::string sec;
-    size_t last = std::string::npos;   // última línea con contenido de la sección
-    for (size_t n = 0; n < lines.size(); n++) {
-        std::string& s = lines[n];
-        size_t i = 0;
-        Parser::ws(s, i);
-        if (i >= s.size() || s[i] == '#') continue;
-        if (s[i] == '[') sec = s.substr(i + 1, s.find(']', i) - i - 1);
-        if (sec != o.section) continue;
-        last = n;
-        size_t e = s.find_first_of(" \t=", i);
-        if (s[i] == '[' || s.substr(i, e - i) != o.key) continue;
-        // El comentario empieza en el primer # que no está entre comillas: "#" también es el nombre de una tecla.
-        size_t h = s.find('=') + 1;
-        for (bool quoted = false; h < s.size() && (quoted || s[h] != '#'); h++) {
-            if (quoted && s[h] == '\\') h++;
-            else if (s[h] == '"') quoted = !quoted;
-        }
-        std::string note = h < s.size() ? s.substr(h) : "", line = o.key + " = " + o.value;
-        if (!note.empty()) line.resize(std::max(line.size() + 1, std::min<size_t>(h, 28)), ' ');
-        s = line + note;
-        last = std::string::npos - 1;
-        break;
+    Parser parser(text);
+    std::optional<Value> current;
+    size_t section_end = std::string::npos;
+    for (Entry entry; parser.next(entry);) {
+        if (entry.section != o.section) continue;
+        section_end = entry.end;
+        if (entry.value && entry.key == o.key) current = std::move(entry.value);
     }
-    const std::string added = o.key + " = " + o.value;
-    if (last == std::string::npos) lines.insert(lines.end(), {"", "[" + o.section + "]", added});
-    else if (last < lines.size()) lines.insert(lines.begin() + (long)last + 1, added);
-    std::string out;
-    for (auto& s : lines) out += s + "\n";
+    const size_t lf = text.find('\n');
+    const std::string newline = lf != std::string::npos && lf > 0 && text[lf - 1] == '\r' ? "\r\n" : "\n";
+    std::string out = text;
+    if (current) {
+        const Value updated = Parser(o.value).read_value();
+        const std::string_view previous(text.data() + current->begin, current->end - current->begin);
+        if (previous == o.value) return out;
+        std::string replacement = o.value;
+        if (previous.front() == '[' && o.value[updated.begin] == '[') {
+            // El menú vuelve a enviar incluso las asignaciones que no cambiaron.
+            if (current->items == updated.items) return out;
+            if (previous.find('\n') != std::string_view::npos) {
+                replacement = "[" + newline;
+                for (std::string_view comment : current->comments) {
+                    replacement += "    ";
+                    replacement += comment;
+                    replacement += newline;
+                }
+                if (!updated.items.empty())
+                    replacement += "    " + o.value.substr(updated.begin + 1, updated.end - updated.begin - 2) + newline;
+                replacement += ']';
+            }
+        }
+        out.replace(current->begin, previous.size(), replacement);
+        return out;
+    }
+
+    std::string added = o.key + " = " + o.value + newline;
+    if (section_end == std::string::npos) {
+        section_end = text.size();
+        added = newline + "[" + o.section + "]" + newline + added;
+    }
+    if (section_end > 0 && text[section_end - 1] != '\n') added.insert(0, newline);
+    out.insert(section_end, added);
     return out;
 }
 
@@ -438,7 +508,11 @@ std::string save_options(const std::string& path, const std::vector<Option>& o) 
     std::stringstream ss;
     ss << in.rdbuf();
     std::string text = ss.str();
-    for (auto& x : o) text = set_option(text, x);
+    try {
+        for (auto& x : o) text = set_option(text, x);
+    } catch (const std::runtime_error& err) {
+        return err.what();
+    }
     const std::string tmp = path + ".nuevo";   // si algo falla a medias, el fichero del usuario sigue entero
     std::ofstream out(tmp);
     out << text;
