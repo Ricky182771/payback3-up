@@ -16,6 +16,7 @@ extern const char* const kScreenNames[3];
 constexpr int kMinScale = 20, kMaxScale = 250;      // [interfaz], en %
 struct Config {
     int width = 1280, height = 720, dpi = 0;   // dpi 0: el del perfil de la resolución
+    float render_scale = 1.0f;
     int screen = WINDOWED;
     bool pause_on_focus_loss = true;
     bool audio = true;

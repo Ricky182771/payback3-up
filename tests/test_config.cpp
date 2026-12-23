@@ -17,6 +17,15 @@ int main() {
                                         "[teclas]\nentrar = [\"G\", \"Return\"]\npausa = []\n[mando]\nsaltar = [\"righty-\"]\n");
     expect(c.width == 1920 && c.height == 1080 && c.screen == host::BORDERLESS && c.locale == "es_MX", "ventana e idioma");
     expect(c.keys.at("entrar").size() == 2 && c.keys.at("pausa").empty() && c.keys.at("adelante").size() == 1 && c.pad.at("saltar")[0] == "righty-", "teclas y mando");
+    expect(d.render_scale == 1.0f, "escala de render por defecto");
+    c = host::parse_config("[ventana]\nescala_render = 1.4\n" +
+                           host::set_option("[interfaz]\n", {"interfaz", "hud_escala", "40"}));
+    expect(c.render_scale == 1.4f && c.hud_scale == 40, "escalas de render e interfaz independientes");
+    expect(host::parse_config("[ventana]\nescala_render = 0.5\n").render_scale == 0.5f &&
+           host::parse_config("[ventana]\nescala_render = 2.0\n").render_scale == 2.0f, "extremos de escala de render");
+    rejects("[ventana]\nescala_render = 0.49\n");
+    rejects("[ventana]\nescala_render = 2.01\n");
+    rejects("[ventana]\nescala_render = nan\n");
     c = host::parse_config("[raton]\nsensibilidad = 2.5\ninvertir_y = true\n[teclas]\ndisparar = [\"Mouse Right\", \"Wheel Up\"]\n");
     expect(c.mouse_speed == 2.5f && c.mouse_invert && c.keys.at("disparar").size() == 2, "ratón");
     expect(d.hud_scale == 70 && d.help_scale == 70 && d.minimap_scale == 70 && !d.minimal_hud, "interfaz por defecto");

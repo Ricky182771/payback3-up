@@ -22,8 +22,9 @@ namespace {
 const char kDefault[] = R"(# Payback 3 recompilado: configuración del port. Lo que falte vale lo que se ve aquí.
 
 [ventana]
-ancho = 1280                # resolución del juego y de la ventana, en píxeles
+ancho = 1280                # tamaño de la ventana en píxeles
 alto = 720
+escala_render = 1.0         # de 0.5 a 2.0. Con 1.0 el juego conserva su resolución dinámica habitual
 modo = "ventana"            # "ventana", "completa" (a ancho x alto, ampliada al monitor) o "sin_bordes" (a la resolución
                             # del monitor). También en Opciones > Gráficos
 dpi = 0                     # 0: el que corresponde a la resolución (720p -> 320, 1080p -> 480); cambia el tamaño de toda
@@ -240,6 +241,7 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         const std::string sec = k.substr(0, dot), name = dot == std::string::npos ? "" : k.substr(dot + 1);
         if (k == "ventana.ancho") c.width = to_int(k, s, 640, 7680);
         else if (k == "ventana.alto") c.height = to_int(k, s, 360, 4320);
+        else if (k == "ventana.escala_render") c.render_scale = to_float(k, s, 0.5f, 2.0f);
         else if (k == "ventana.modo") {
             const auto m = std::find(std::begin(kScreenNames), std::end(kScreenNames), s);
             if (m == std::end(kScreenNames)) throw std::runtime_error(k + ": \"ventana\", \"completa\" o \"sin_bordes\"");
