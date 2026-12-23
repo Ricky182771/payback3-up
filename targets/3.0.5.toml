@@ -128,6 +128,11 @@ nota = "cierra lo que esté abierto encima de la pausa: lista (AIR DROP, BUY AMM
 sig = "0x6c:4b6dd6690b63c5be"
 addr = 0x312f0c
 
+[functions.fnLaunchSample]
+nota = "la prueba de cohetes lee la velocidad inicial al entrar desde rLaunchSample"
+sig = "0x1d0:fede69358d3439a2"
+addr = 0x28dc8c
+
 [datos.kPlayer]
 nota = "i32: jugador actual"
 refs = ["0x3c:5dcb33473252fe1b#1", "0x40:c68495ced3564c38#0", "0x4c:e704766d5345a752#2"]
@@ -563,6 +568,31 @@ nota = "tamaño de un jugador"
 refs = ["0x1a38:352388f9083c0895@4:d5f4aa0d44862250", "0x5c:d2750ea9a7480fc5@4:2b2f342bc7be8b4e"]
 valor = 0x100
 
+[campos.pCameraPitch]
+nota = "jugador: inclinación de la cámara en dieciseisavos de grado (crece hacia abajo)"
+refs = ["0x2300:5a11234868ff0c81@4:e1e24e704c2e2163", "0x2300:5a11234868ff0c81@4:b17a144fa4d2f14d"]
+valor = 0xf0
+
+[campos.kLevelPitch]
+nota = "inclinación de la cámara en horizontal"
+refs = ["0x2300:5a11234868ff0c81@4:72214f7b5225f3e1"]
+valor = 4320
+
+[campos.oRocketAmmo]
+nota = "persona: i16, munición del lanzacohetes"
+refs = ["0x16c:f6cd72eeeebc25da@6:6755a1638fcba7b4", "0x6fa8:8085da564454648c@4:236519b7bac8ff7a"]
+valor = 0x60a
+
+[campos.oWeaponDelay]
+nota = "objeto: i16, el arma sigue en espera mientras sea negativo"
+refs = ["0x6fa8:8085da564454648c@4:5dc91de67ae468f1", "0x6fa8:8085da564454648c@4:cd61e1209ee36d96"]
+valor = 0x678
+
+[campos.oRocketVelocity]
+nota = "cohete: tres f32, velocidad XYZ"
+refs = ["0x23c:5137fb960269d16e@4:46bb654fd55defe4"]
+valor = 0x210
+
 [campos.kTypeStick]
 nota = "posición en kTypes del vehículo que se lleva con el stick, como a pie"
 refs = ["0x38:01e115394f91779c@4:b6c3012f64104b74"]
@@ -657,6 +687,21 @@ valor = 0xe
 nota = "otra, también desde un vehículo"
 refs = ["0x2300:5a11234868ff0c81@4:807a16b55970073f", "0x2300:5a11234868ff0c81@4:d16ac1fbfae0bc64"]
 valor = 0x64
+
+[campos.kControlButtonsReg]
+nota = "registro de la máscara de botones en ctl_look"
+refs = ["0x2300:5a11234868ff0c81@4:c3c12478926e3431.rd"]
+valor = 28
+
+[campos.kTouchIdleReg]
+nota = "registro en ctl_look: cero en la rama de suelta táctil"
+refs = ["0x2300:5a11234868ff0c81@4:a0764f35c4337319.rd", "0x2300:5a11234868ff0c81@4:6ffc0eed47529ca2.rd"]
+valor = 21
+
+[campos.kTouchReleaseSlot]
+nota = "offset en la pila de ctl_look, i32: se soltó el dedo de disparo"
+refs = ["0x2300:5a11234868ff0c81@4:d218da4618fa5780", "0x2300:5a11234868ff0c81@4:46d0dfb02dca1b44"]
+valor = 0x30
 
 [campos.kIconMax]
 nota = "iconos táctiles que caben"
@@ -869,6 +914,12 @@ nota = "panel de colocación del AIR DROP: CANCEL"
 tras = true
 ref = "0x5ec:b9e2e132263c9d94@4:2c9d94e7c2345f0a"
 addr = 0x1b0978
+
+[puntos.rLaunchSample]
+nota = "retorno de la llamada que sigue a la inicialización de la velocidad del cohete"
+tras = true
+ref = "0x6fa8:8085da564454648c@4:439be032ebe908f4"
+addr = 0x2cc900
 
 [enganches.ctl_begin]
 nota = "entrada de la función que saca los controles de los toques"

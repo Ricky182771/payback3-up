@@ -11633,7 +11633,7 @@ so_bytes 6141528
 0x3d6238 1
 0x4375c4 1
 0x4fdb14 1
-[valores] 214
+[valores] 224
 lzma_alone 0x182734 sig
 fnCanShoot 0x269cfc sig
 fnScoped 0x2cb268 sig
@@ -11653,6 +11653,7 @@ fnFlat 0x249060 sig
 fnVehicle 0x20ba30 sig
 fnMinimapHit 0x2054a8 sig
 fnClosePanels 0x312f0c sig
+fnLaunchSample 0x28dc8c sig
 kPlayer 0x2faeb70 dato
 kPlayers 0x2fb2d40 dato
 kObjects 0x2faed38 dato
@@ -11740,6 +11741,11 @@ tKind 0x41 campo
 tClass 0x4a0 campo
 pObject 0xc0 campo
 pStride 0x100 campo
+pCameraPitch 0xf0 campo
+kLevelPitch 0x10e0 campo
+oRocketAmmo 0x60a campo
+oWeaponDelay 0x678 campo
+oRocketVelocity 0x210 campo
 kTypeStick 0x34f0 campo
 mMode 0x10 campo
 kModesNoExit 0xae0 campo
@@ -11759,6 +11765,9 @@ kClassFlyB 0x6 campo
 kReleaseA 0x1 campo
 kReleaseB 0xe campo
 kReleaseC 0x64 campo
+kControlButtonsReg 0x1c campo
+kTouchIdleReg 0x15 campo
+kTouchReleaseSlot 0x30 campo
 kIconMax 0x14 campo
 kFingers 0x14 campo
 kVkBlock 0x800000 campo
@@ -11796,6 +11805,7 @@ rMapIconsEnd 0x1fc65c punto
 rIconTapDone 0x1f91f0 punto
 rAirDrop 0x1b0928 punto
 rAirCancel 0x1b0978 punto
+rLaunchSample 0x2cc900 punto
 ctl_begin 0x254388 enganche
 ctl_look 0x255a64 enganche
 ctl_camera 0x255cc4 enganche

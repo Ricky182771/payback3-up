@@ -1,0 +1,32 @@
+# tests/test_cohetes.py prepara la munición y mide los tres lanzamientos.
+0 espera u8 kMenu == 1 90
+0 espera i32 kMenuAnim == 256 30
+0.5 tecla abajo Return
+0.6 tecla arriba Return
+0.8 espera i32 kMenuAnim == 256 10
+0.2 tecla abajo Return
+0.3 tecla arriba Return
+0.4 espera u8 kMenu == 0 30
+0 espera u8 kMenu == 1 120
+0 espera i32 kMenuAnim == 256 10
+0.5 tecla abajo Down
+0.6 tecla arriba Down
+0.8 tecla abajo Return
+0.9 tecla arriba Return
+1 espera u8 kMenu == 0 30
+0 espera u8 kRunning == 1 60
+0 espera i32 kCine < 1 10
+3.0 hud
+3.5 tecla abajo Q
+3.7 tecla arriba Q
+4.0 hud
+4.2 raton 0 -30
+4.7 tecla abajo Mouse Left
+4.7 tecla arriba Mouse Left
+7.7 raton 0 -320
+8.2 tecla abajo Mouse Left
+8.7 tecla arriba Mouse Left
+11.2 raton 0 560
+11.7 tecla abajo Mouse Left
+12.2 tecla arriba Mouse Left
+13.2 fin

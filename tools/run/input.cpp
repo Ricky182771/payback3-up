@@ -103,7 +103,9 @@ void touch(int id, int down, float nx, float ny) {
         g_hover.x = x, g_hover.y = y, g_hover.active = true;
     }
 }
+void cancel_foot_shot();
 void back() {
+    cancel_foot_shot();
     static const uint64_t ev = java_object("android/view/KeyEvent");
     const Activity& a = activity();
     for (int action = 0; action < 2; action++) {
@@ -273,6 +275,15 @@ std::map<std::string, Uint64> g_press;     // acciones recién pulsadas, hasta q
 uint64_t g_claxon_vehicle = 0;             // vehículo del último ctl_begin, para descartar pulsaciones al cambiar de vehículo
 float g_mouse_x = 0, g_mouse_y = 0;        // movimiento del ratón sin gastar
 int g_weapon_steps = 0;                    // cambios de arma sin gastar; negativos, hacia atrás
+struct {
+    uint64_t object = 0;
+    int32_t weapon = -1;
+    unsigned pending = 0;
+    bool blocked = false;   // la pulsación cancelada se descarta hasta que vuelva a subir
+    int aim_ticks = 0;
+    bool cancelled = false; // también puede cancelarse entre ctl_look y ctl_end
+    std::map<std::string, char> held_axes;
+} g_release;
 int g_trade_scroll = 0;                    // pasos de rueda en el panel de munición
 std::atomic<bool> g_trade{false};          // ese panel está abierto: el ratón es el puntero
 std::atomic<int> g_list_wheel{0};          // pasos de rueda sobre la lista abierta, sin gastar; positivo, hacia abajo
@@ -292,24 +303,52 @@ const std::vector<std::string>& binds(bool key, const std::string& action) {
     auto it = m.find(action);
     return it == m.end() ? none : it->second;
 }
+bool half_axis(char end) { return end == '+' || end == '-'; }
+float pad_value(float v, char end) {
+    if (end == '-') v = -v;
+    return v > 0.15f ? std::min(1.0f, half_axis(end) ? (v - 0.15f) / 0.8f : v) : 0.0f;
+}
 float value(const char* action) {   // con g_in_mu
     float v = 0;
     for (auto& k : binds(true, action)) if (auto it = g_src.find("K:" + k); it != g_src.end()) v = std::max(v, it->second);
     for (auto& b : binds(false, action)) {
         char last = b.empty() ? 0 : b.back();
-        bool half = last == '+' || last == '-';
+        bool half = half_axis(last);
         auto it = g_src.find(half ? b.substr(0, b.size() - 1) : "P:" + b);
         if (!half && it == g_src.end()) it = g_src.find(b);   // gatillo
-        if (it == g_src.end()) continue;
-        float a = last == '-' ? -it->second : it->second;
-        if (a > 0.15f) v = std::max(v, std::min(1.0f, half ? (a - 0.15f) / 0.8f : a));
+        if (it != g_src.end()) v = std::max(v, pad_value(it->second, last));
     }
     return v;
 }
+bool fire_down(bool foot) {
+    return value("disparar") > 0.3f || (foot && value("acelerar") > 0.3f);
+}
+void cancel_release(bool down) {
+    g_release.pending = 0;
+    g_release.blocked = down;
+    g_release.aim_ticks = 0;
+    g_release.cancelled = true;
+}
+void cancel_foot_shot() {
+    std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    if (g_release.object) cancel_release(fire_down(true));
+}
 void input_source(const std::string& source, float v) {   // con g_in_mu
+    if (auto it = g_release.held_axes.find(source); it != g_release.held_axes.end()) {
+        if (pad_value(v, it->second) > 0.3f) return;
+        g_release.held_axes.erase(it);
+    }
     const bool claxon_up = g_claxon_vehicle && !no_control() && value("claxon") == 0;
+    const bool track_release = g_release.object || g_release.blocked;
+    const bool was_down = track_release && fire_down(true);
     g_src[source] = v;
     if (claxon_up && value("claxon") != 0) g_press["claxon"] = SDL_GetTicks() + 250;
+    if (track_release && !fire_down(true)) {
+        if (g_release.object && was_down && !g_release.blocked && !no_control()) ++g_release.pending;
+        g_release.blocked = false;
+    } else if (g_release.object && !was_down && no_control()) {
+        cancel_release(true);
+    }
 }
 bool pressed(const char* action) {   // con g_in_mu; la pulsación se gasta
     auto it = g_press.find(action);
@@ -400,6 +439,7 @@ struct Controls {
     float x = 0, y = 0, pedal = 0, up = 0;   // y: -1 adelante;  pedal: 1 acelera
     bool fire = false, aim = false;          // aim: además orienta al jugador hacia la cámara
     float yaw = 0, pitch = 0;                // giro de la cámara, en 1/16 de grado
+    bool foot_release = false, released = false;
 } g_c;
 constexpr int kNoFinger = g::kFingers - 1;   // el último hueco de los dedos del juego: los toques reales no llegan ahí
 
@@ -410,11 +450,12 @@ float ask_f(rt::Ctx* c, uint64_t fn) {
     *c = saved;
     return r;
 }
-bool release_to_fire(uint64_t o) {   // FUN_0034b91c: estas armas apuntan al pulsar y disparan al soltar
-    uint64_t type = rt::ld<uint64_t>(o + g::oType);
-    int w = rt::ld<int32_t>(o + g::oWeapon);
-    if (rt::ld<uint8_t>(type + g::tKind) == g::kPerson) return w == g::kReleaseA || w == g::kReleaseB || w == g::kReleaseC;
-    return type == rd<uint64_t>(g::kTypes) + g::kTypeStick || w == g::kReleaseC;
+bool foot_release_weapon(int32_t w) {
+    return w == g::kReleaseA || w == g::kReleaseB || w == g::kReleaseC;
+}
+bool vehicle_release_weapon(uint64_t o) {
+    return rt::ld<uint64_t>(o + g::oType) == rd<uint64_t>(g::kTypes) + g::kTypeStick
+        || rt::ld<int32_t>(o + g::oWeapon) == g::kReleaseC;
 }
 
 // Al cargar una partida, el terreno cercano se genera sin carreteras y por eso sin los árboles de sus bordes; cada
@@ -453,19 +494,27 @@ bool ctl_begin(rt::Ctx* c) {
     Controls n;
     g_mode = n.mode = game_mode();
     const uint64_t o = n.mode != NONE ? player_object() : 0;
+    const bool foot = n.mode == FOOT;
+    const int32_t weapon = foot ? rt::ld<int32_t>(o + g::oWeapon) : -1;
+    n.foot_release = foot && foot_release_weapon(weapon) && !rt::ld<uint64_t>(o + g::oVehicle);
+    const uint64_t release_object = n.foot_release ? o : 0;
+    if (g_release.object != release_object || (release_object && g_release.weapon != weapon)) {
+        cancel_release(fire_down(true));
+        g_release.object = release_object;
+        g_release.weapon = weapon;
+    }
     const uint64_t vehicle = n.mode != FOOT ? o : 0;
     if (vehicle != g_claxon_vehicle) g_press.erase("claxon");
     g_claxon_vehicle = vehicle;
     if (n.mode != NONE) {
         redo_terrain();
-        const bool foot = n.mode == FOOT;
         n.x = value("derecha") - value("izquierda");
         n.y = value("atras") - value("adelante");
         const float gas = value("acelerar") - value("frenar");
         n.pedal = gas != 0 ? gas : -n.y;
         if (n.mode == STICK && n.y == 0) n.y = -gas;
         n.up = value("saltar") - value("bajar");
-        n.fire = value("disparar") > 0.3f || (foot && value("acelerar") > 0.3f);   // gatillo: gas en vehículo, fuego a pie
+        n.fire = fire_down(foot) && !g_release.blocked;
         const float s = 1.0f * g_cfg.mouse_speed, k = 2400 * dt;   // 1/16 de grado por punto del ratón; 150 grados/s
         // El juego resta este giro: en sus unidades, positivo es a la izquierda y hacia arriba.
         n.yaw = -(g_mouse_x * s + (value("camara_derecha") - value("camara_izquierda")) * k);
@@ -473,7 +522,12 @@ bool ctl_begin(rt::Ctx* c) {
         const uint64_t type = rt::ld<uint64_t>(o + g::oType);
         bool aim = value("apuntar") > 0.3f || (foot && value("frenar") > 0.3f);   // el otro gatillo: freno o apuntar
         // A pie no se dispara con las manos ocupadas (FUN_0038a2b8); en vehículo se apunta si se puede sacar el arma.
-        if (foot && rt::ld<uint8_t>(o + g::oBusy)) n.fire = aim = false;
+        const bool busy = foot && rt::ld<uint8_t>(o + g::oBusy);
+        if (n.foot_release && (busy || g_weapon_steps)) {
+            cancel_release(fire_down(true));
+            n.fire = false;
+        }
+        if (busy) n.fire = aim = false;
         n.aim = (n.fire || aim) && (foot || n.mode == STICK || (ask(c, g::fnCanShoot, type) & 0xff));
         wr<int32_t>(g::kScheme, 2);   // los otros esquemas reparten distinto los toques; aquí solo estorban
     }
@@ -484,12 +538,39 @@ bool ctl_begin(rt::Ctx* c) {
     return false;
 }
 // Justo antes de aplicar la cámara: lo que en el móvil indican los dedos.
-bool ctl_look(rt::Ctx*) {
+bool ctl_look(rt::Ctx* c) {
     static Uint64 moved = 0;
     if (g_c.mode == NONE) return false;
+    if (g_c.foot_release) {
+        std::lock_guard<std::recursive_mutex> l(g_in_mu);
+        const uint64_t o = player_object();
+        const bool active = o && !no_control() && o == g_release.object
+            && rt::ld<int32_t>(o + g::oWeapon) == g_release.weapon
+            && !rt::ld<uint64_t>(o + g::oVehicle) && !rt::ld<uint8_t>(o + g::oBusy);
+        if (!active || g_weapon_steps) cancel_release(fire_down(true));
+        const bool shot_aim = active && ((!g_release.blocked && fire_down(true)) || g_release.pending);
+        g_c.aim = active && (shot_aim || value("apuntar") > 0.3f || value("frenar") > 0.3f);
+        // Un toque inmediato también necesita tiempo de juego para levantar el arma.
+        // Con un solo frame de mira, el juego puede descartar la orden aunque el arma esté cargada.
+        constexpr int aim_delay = 22;   // kTicks va en 1/120 s
+        const int ticks = std::max(0, rd<int32_t>(g::kTicks));
+        if (shot_aim && ticks && g_release.aim_ticks >= aim_delay && g_release.pending
+            && rt::ld<int16_t>(o + g::oWeaponDelay) >= 0) {
+            --g_release.pending;
+            g_release.cancelled = false;
+            g_c.released = true;
+            c->x[g::kControlButtonsReg] |= 0x2000;
+            c->x[g::kTouchIdleReg] = 0;
+            rt::st<uint32_t>(c->sp + g::kTouchReleaseSlot, 1);
+        }
+        g_release.aim_ticks = shot_aim && !g_c.released ? std::min(aim_delay, g_release.aim_ticks + ticks) : 0;
+    }
     if (g_c.yaw != 0 || g_c.pitch != 0) moved = SDL_GetTicks();
-    if (g_c.aim) wr<uint8_t>(g::kFiring, 1), wr<int32_t>(g::kFireFinger, kNoFinger);
-    if (g_c.aim || (moved && SDL_GetTicks() - moved < 1500)) wr<uint8_t>(g::kLooking, 1), wr<uint8_t>(g::kRecenter, 0);
+    if (g_c.aim && !g_c.released) wr<int32_t>(g::kFireFinger, kNoFinger);
+    // El esquema del port necesita kFiring durante la mira. ctl_end lo borra antes de emitir el disparo.
+    if (g_c.aim || g_c.released) wr<uint8_t>(g::kFiring, 1);
+    if (g_c.aim || g_c.released || (moved && SDL_GetTicks() - moved < 1500))
+        wr<uint8_t>(g::kLooking, 1), wr<uint8_t>(g::kRecenter, 0);
     return false;
 }
 // s8 y s9: giro de la cámara en este frame. Con mira telescópica el juego lo reduce (FUN_0048523c).
@@ -656,6 +737,7 @@ bool ctl_end(rt::Ctx* c) {
     static float steer = 0;
     wr<int32_t>(g::kMoveFinger, -1);
     wr<int32_t>(g::kFireFinger, -1);
+    if (g_c.released) wr<uint8_t>(g::kFiring, 0);
     if (tap_set) wr<int32_t>(g::kTapPending, 0), tap_set = false;
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     if ((int32_t)c->x[20] == -1) {   // lo pide un menú
@@ -675,8 +757,14 @@ bool ctl_end(rt::Ctx* c) {
         wr<int32_t>(g::kSteer, (int32_t)steer);
     } else if (g_c.mode == FLY) wr<int32_t>(g::kLift, (int32_t)(g_c.up * -256));
     uint32_t b = (uint32_t)c->x[0];
-    if (o && (release_to_fire(o) ? was_firing && !g_c.fire : g_c.fire)) b |= g_c.mode == DRIVE && g_c.aim ? 0x400000 : 0x2000;
-    was_firing = g_c.fire;
+    if (g_c.released && (g_release.cancelled || g_weapon_steps || no_control())) b &= ~0x2000u;
+    if (o && !g_c.foot_release) {
+        const bool on_release = g_c.mode == FOOT ? foot_release_weapon(rt::ld<int32_t>(o + g::oWeapon))
+                                                  : vehicle_release_weapon(o);
+        if (on_release ? was_firing && !g_c.fire : g_c.fire)
+            b |= g_c.mode == DRIVE && g_c.aim ? 0x400000 : 0x2000;
+    }
+    was_firing = !g_c.foot_release && g_c.fire;
     b |= weapon_button(o);
     if (g_trade && pressed("interactuar")) wr<uint64_t>(g::kTrade, 0);   // la misma tecla abre y cierra el panel
     if (pressed("mapa")) wr<uint8_t>(g::kOpenMap, 1);
@@ -821,6 +909,7 @@ bool ctl_seat(rt::Ctx* c) {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     if (pressed(p.action)) p.pressed_at = frame;   // la pulsación vale para todos los iconos de un mismo frame
     if (p.pressed_at != frame) return false;
+    if (which == 0 && g_release.object) cancel_release(fire_down(true));
     c->x[0] = (uint32_t)score;
     return true;
 }
@@ -1226,7 +1315,18 @@ bool input_event(const SDL_Event& e) {
 
 void input_release() {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    // Un gatillo retenido puede seguir enviando valores al recuperar el foco.
+    if (g_release.object) for (const char* action : {"disparar", "acelerar"}) {
+        for (const std::string& bind : binds(false, action)) {
+            if (bind.empty()) continue;
+            const char end = bind.back();
+            const std::string axis = half_axis(end) ? bind.substr(0, bind.size() - 1) : bind;
+            if (auto it = g_src.find(axis); it != g_src.end() && pad_value(it->second, end) > 0.3f)
+                g_release.held_axes[axis] = end;
+        }
+    }
     g_src.clear(), g_press.clear(), g_weapon_steps = 0;
+    cancel_release(false);
     g_mouse_x = g_mouse_y = 0;
 }
 
@@ -1240,6 +1340,7 @@ static void update_capture() {
     touch(0, 0, 0.5f, 0.5f);   // un botón pulsado al cambiar se queda sin su KEY_UP
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     for (auto& [k, v] : g_src) if (k.rfind("K:Mouse", 0) == 0) v = 0;
+    if (g_release.object) cancel_release(fire_down(true));
 }
 
 void set_screen(SDL_Window* win, const Config& cfg) {
