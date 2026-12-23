@@ -39,9 +39,11 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
-#include <thread>
 #include <sstream>
+#include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -59,10 +61,12 @@ void (*g_stop)(const std::string&, const std::string&) = nullptr;
 const VkPlatform* g_plat = nullptr;
 bool g_scale_surface_maintenance = false;
 bool g_scale_present_fences = false;
+bool g_query_device_uuid = false;
 void* g_lib = nullptr;
 PFN_vkGetInstanceProcAddr g_gipa = nullptr;
 PFN_vkGetDeviceProcAddr g_gdpa = nullptr;
 VkInstance g_inst = VK_NULL_HANDLE;
+VkSurfaceKHR g_selection_surface = VK_NULL_HANDLE;
 VkPhysicalDevice g_phys = VK_NULL_HANDLE;
 VkDevice g_dev = VK_NULL_HANDLE;
 std::string g_out;
@@ -75,11 +79,15 @@ const std::string& stop_name() {
 bool env_on(const char* k) { const char* v = std::getenv(k); return v && *v && std::strcmp(v, "0") != 0; }
 bool rewrite() { return g_plat && g_plat->rewrite_surface; }
 bool may_scale_swapchain() { return g_plat && g_plat->may_scale_swapchain && g_plat->window_size && g_plat->render_target; }
+bool select_physical_device() { return g_plat && !g_plat->device_selector.empty(); }
 
 // ---------------------------------------------------------------- texturas ASTC (M6; el resto, en vk_tex.inc)
 // PB3_TEXTURAS: "bc7" o "rgba8" (las convierte la capa; el driver no sabe nada de ASTC) o "astc_emulado" (RADV con
 // vk_require_astc, M2-M5). Sin la variable, ASTC va al driver tal cual: el teléfono lo tiene en hardware.
 enum TexMode { TEX_DRIVER, TEX_BC7, TEX_RGBA8 };
+constexpr const char* kTextureExtensions[]{
+    VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
+};
 TexMode tex_mode() {
     static TexMode m = [] {
         const char* e = std::getenv("PB3_TEXTURAS");
@@ -310,6 +318,8 @@ std::vector<VkExtensionProperties> real_instance_exts() {
 bool has_ext(const std::vector<VkExtensionProperties>& v, const char* n) {
     return std::any_of(v.begin(), v.end(), [&](auto& e) { return std::strcmp(e.extensionName, n) == 0; });
 }
+
+#include "vk_gpu.inc"
 uint64_t sp_vkEnumerateInstanceExtensionProperties(uint64_t* a, void* f) {
     std::vector<VkExtensionProperties> v;
     if (fake_mode()) {
@@ -425,7 +435,13 @@ uint64_t sp_vkCreateInstance(uint64_t* a, void* f) {
         ext.erase(std::remove(ext.begin(), ext.end(), "VK_KHR_android_surface"), ext.end());
         for (auto& e : g_plat->instance_extensions) add(e);
     }
-    if (has_ext(avail, "VK_KHR_get_physical_device_properties2")) add("VK_KHR_get_physical_device_properties2");
+    if (has_ext(avail, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) {
+        add(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+        if (select_physical_device() && has_ext(avail, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME)) {
+            add(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+            g_query_device_uuid = true;
+        }
+    }
     if (may_scale_swapchain() && has_ext(avail, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) &&
         has_ext(avail, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME)) {
         add(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
@@ -462,6 +478,8 @@ uint64_t sp_vkCreateInstance(uint64_t* a, void* f) {
     vlog(s);
     if (r == VK_SUCCESS) {
         g_inst = *reinterpret_cast<VkInstance*>(a[2]);
+        g_gpu_selection.reset();
+        g_selection_surface = VK_NULL_HANDLE;
         g_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_gipa(g_inst, "vkGetDeviceProcAddr"));
         if (val) {
             auto cm = D<PFN_vkCreateDebugUtilsMessengerEXT>("vkCreateDebugUtilsMessengerEXT");
@@ -479,7 +497,21 @@ uint64_t proc_addr(const char* who, uint64_t handle_arg, const std::string& n, b
 uint64_t sp_vkGetInstanceProcAddr(uint64_t* a, void*) { return proc_addr("vkGetInstanceProcAddr", a[0], cstr(a[1]), false); }
 uint64_t sp_vkGetDeviceProcAddr(uint64_t* a, void*) { return proc_addr("vkGetDeviceProcAddr", a[0], cstr(a[1]), true); }
 
+[[noreturn]] void fail_gpu_start(const char* operation, VkResult result) {
+    // La actividad espera al dispositivo indefinidamente si el arranque de Vulkan falla.
+    log(fmt("Vulkan: %s = %s", operation, string_VkResult(result)));
+    std::fflush(nullptr);
+    std::_Exit(EXIT_FAILURE);
+}
+
 uint64_t sp_vkEnumeratePhysicalDevices(uint64_t* a, void* f) {
+    if (select_physical_device()) {
+        if (!g_gpu_selection)
+            g_gpu_selection = choose_gpu(reinterpret_cast<VkInstance>(a[0]), FWD(f, PFN_vkEnumeratePhysicalDevices));
+        const auto& gpu = *g_gpu_selection;
+        if (gpu.result != VK_SUCCESS) fail_gpu_start("vkEnumeratePhysicalDevices", gpu.result);
+        return RES(give(a[1], a[2], gpu.devices));
+    }
     VkResult r = FWD(f, PFN_vkEnumeratePhysicalDevices)(reinterpret_cast<VkInstance>(a[0]), reinterpret_cast<uint32_t*>(a[1]),
                                                        reinterpret_cast<VkPhysicalDevice*>(a[2]));
     if (a[2] && r >= 0) {
@@ -577,6 +609,10 @@ uint64_t sp_vkCreateAndroidSurfaceKHR(uint64_t* a, void* f) {
         vlog(std::string("  -> superficie de la plataforma: ") + (s ? "creada" : "ERROR"));
         if (!s) return RES(VK_ERROR_INITIALIZATION_FAILED);
         st<uint64_t>(a[3], s);
+        if (select_physical_device()) {
+            g_selection_surface = (VkSurfaceKHR)s;
+            g_gpu_selection.reset();
+        }
         return VK_SUCCESS;
     }
     return RES(FWD(f, PFN_vkCreateAndroidSurfaceKHR)(reinterpret_cast<VkInstance>(a[0]), ci, nullptr, reinterpret_cast<VkSurfaceKHR*>(a[3])));
@@ -706,12 +742,13 @@ uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
         if (ci.pEnabledFeatures) feat = *ci.pEnabledFeatures;
         feat.textureCompressionASTC_LDR = VK_FALSE, feat.textureCompressionBC = VK_TRUE;
         ci.pEnabledFeatures = &feat;   // el juego no encadena VkPhysicalDeviceFeatures2 (pNext NULL)
-        exts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);   // ruta GPU de vk_tex.inc
-        exts.push_back(VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME);   // sus shaders, con la instancia 1.0 del juego
+        for (const char* name : kTextureExtensions)
+            if (std::find(exts.begin(), exts.end(), std::string_view(name)) == exts.end()) exts.push_back(name);
     }
     ci.ppEnabledExtensionNames = exts.data(), ci.enabledExtensionCount = (uint32_t)exts.size();
     VkResult r = FWD(f, PFN_vkCreateDevice)(reinterpret_cast<VkPhysicalDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkDevice*>(a[3]));
     vlog(std::string("vkCreateDevice = ") + string_VkResult(r));
+    if (select_physical_device() && r != VK_SUCCESS) fail_gpu_start("vkCreateDevice", r);
     if (r == VK_SUCCESS) {
         g_phys = reinterpret_cast<VkPhysicalDevice>(a[0]);
         g_dev = *reinterpret_cast<VkDevice*>(a[3]);
@@ -1453,8 +1490,6 @@ void vk_load() {
 #ifdef __ANDROID__
     g_lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
 #else
-    // Un Android tiene una sola GPU: se oculta llvmpipe (lavapipe) para que el juego vea lo mismo.
-    setenv("VK_LOADER_DRIVERS_SELECT", "*radeon*", 0);
     g_lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
 #endif
     if (!g_lib) { log(std::string("no se pudo cargar libvulkan: ") + dlerror()); return; }

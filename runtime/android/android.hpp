@@ -87,6 +87,7 @@ struct VkPlatform {
     void (*render_size)(uint32_t w, uint32_t h) = nullptr;
     float (*render_target)(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) = nullptr;
     bool may_scale_swapchain = false;
+    std::string device_selector;
     void (*save_png)(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) = nullptr;
     bool rewrite_surface = false;   // currentExtent/transform/compositeAlpha/presentMode a lo del PC
     // Texturas ASTC en un driver que no las tiene (M6, vk_tex.inc). Pasa una región de w x h píxeles, en bloques ASTC de

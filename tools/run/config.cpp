@@ -55,6 +55,7 @@ memoria_mb = 3906           # MemTotal que ve el juego. < 4096: su modo de poca 
                             # 3,9 GB con "astc_emulado" (no cabe en 6 GB). A 1280x720 no se nota.
 
 [gpu]
+dispositivo = "auto"       # auto: prefiere GPU dedicada; también nombre exacto, UUID o "software" (Linux)
 texturas = "bc7"            # la GPU de PC no lee las texturas ASTC del juego: "bc7" las convierte (caché en ~/.cache/payback3),
                             # "astc_emulado" lo deja al driver (1 GB más de GPU), "rgba8" sin comprimir (depuración)
 limite_mb = 2600            # el juego recibe "sin memoria" al pasar de aquí; protege al escritorio. Con "bc7" usa unos 900
@@ -367,6 +368,8 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
             std::string key = entry.section.empty() ? entry.key : entry.section + "." + entry.key;
             if (key == "ventana.resolucion_render" && text[entry.value->begin] != '"')
                 throw std::runtime_error(key + ": se esperaba un preset entre comillas");
+            if (key == "gpu.dispositivo" && text[entry.value->begin] != '"')
+                throw std::runtime_error(key + ": se esperaba un nombre o UUID entre comillas");
             options[std::move(key)] = std::move(entry.value->items);
         }
     }
@@ -392,6 +395,10 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         else if (k == "juego.calidad") c.quality = s;
         else if (k == "juego.memoria_mb") c.mem_mb = to_int(k, s, 3235, 65536);
         else if (k == "gpu.texturas") c.textures = s;
+        else if (k == "gpu.dispositivo") {
+            if (s.empty()) throw std::runtime_error(k + ": se esperaba auto, software, un nombre o un UUID");
+            c.gpu_device = s;
+        }
         else if (k == "gpu.limite_mb") c.gpu_mb = to_int(k, s, 512, 65536);
         else if (k == "gpu.memoria_cpu") c.cached = s;
         else if (k == "raton.sensibilidad") c.mouse_speed = to_float(k, s, 0.05f, 20);

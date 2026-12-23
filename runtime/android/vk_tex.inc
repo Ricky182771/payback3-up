@@ -200,6 +200,11 @@ TexGpu& tex_gpu() {   // con g_tex_gpu_mu
     static TexGpu g = [] {
         TexGpu x;
         if (!g_plat || !g_plat->tex_decode) return x;
+        x.push = D<PFN_vkCmdPushDescriptorSetKHR>("vkCmdPushDescriptorSetKHR");
+        if (!x.push) {
+            log("Vulkan: falta la función vkCmdPushDescriptorSetKHR");
+            return x;
+        }
         VkDescriptorSetLayoutBinding b[3];
         for (uint32_t i = 0; i < 3; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
         VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, 3, b};
@@ -209,8 +214,7 @@ TexGpu& tex_gpu() {   // con g_tex_gpu_mu
         if (R<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(g_dev, &pi, nullptr, &x.layout) != VK_SUCCESS) return x;
         x.decode = tex_pipeline(x.layout, g_plat->tex_decode, g_plat->tex_decode_bytes);
         x.encode = tex_pipeline(x.layout, g_plat->tex_encode, g_plat->tex_encode_bytes);
-        x.push = D<PFN_vkCmdPushDescriptorSetKHR>("vkCmdPushDescriptorSetKHR");
-        x.ok = x.decode && x.encode && x.push;
+        x.ok = x.decode && x.encode;
         return x;
     }();
     return g;

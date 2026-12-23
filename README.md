@@ -118,6 +118,10 @@ more GPU memory and scales the finished image to fit the window. The log gives t
 
 With `resolucion_render = "personalizada"` or without that key, `escala_render` keeps accepting values from `0.5` to `2.0`, with `1.0` for automatic.
 
+On Linux, `[gpu] dispositivo = "auto"` chooses a compatible hardware GPU and prefers a discrete GPU when available. Set it to the exact device name
+or UUID from `vulkaninfo --summary` to choose a specific GPU. Set it to `"software"` to allow a CPU Vulkan driver for testing. The game log lists the
+detected devices, the one selected and any missing capability.
+
 Saved games are in `~/.local/share/payback3/partidas/`. `./payback3 --limpiar` deletes everything that can be generated again and asks before touching saves or
 settings. `./payback3 --ayuda` lists the other options.
 

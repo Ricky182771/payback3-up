@@ -228,6 +228,9 @@ int main(int argc, char** argv) {
     plat.render_size = render_size;
     plat.render_target = render_target;
     plat.may_scale_swapchain = cfg.may_scale_swapchain();
+#if defined(__linux__) && !defined(__ANDROID__)
+    plat.device_selector = cfg.gpu_device;
+#endif
     plat.save_png = save_png;
     plat.rewrite_surface = true;
     plat.convert_texture = convert_texture;

@@ -122,6 +122,11 @@ int main() {
         }
     }
     expect(plan(1280, 720, "resolucion_render = \"540p\"\n").scene_scale == 0.75f, "540p conserva la escala 0.75 a 720p");
+    expect(d.gpu_device == "auto" &&
+           host::parse_config("[gpu]\ndispositivo = \"GPU dedicada\"\n").gpu_device == "GPU dedicada" &&
+           host::parse_config("[gpu]\ndispositivo = \"software\"\n").gpu_device == "software", "selección de GPU");
+    rejects("[gpu]\ndispositivo = \"\"\n");
+    rejects("[gpu]\ndispositivo = [\"auto\"]\n");
     c = host::parse_config("[raton]\nsensibilidad = 2.5\ninvertir_y = true\n[teclas]\ndisparar = [\"Mouse Right\", \"Wheel Up\"]\n");
     expect(c.mouse_speed == 2.5f && c.mouse_invert && c.keys.at("disparar").size() == 2, "ratón");
     expect(d.hud_scale == 70 && d.help_scale == 70 && d.minimap_scale == 70 && !d.minimal_hud, "interfaz por defecto");

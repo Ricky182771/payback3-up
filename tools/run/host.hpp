@@ -39,6 +39,7 @@ struct Config {
     int mem_mb = 3906, gpu_mb = 2600;
     std::string cached = "all";                // PB3_VK_CACHED (vk_mem.inc)
     std::string textures = "bc7";              // PB3_TEXTURAS (vk_tex.inc)
+    std::string gpu_device = "auto";
     std::map<std::string, std::vector<std::string>> keys, pad;   // acción -> teclas (SDL) / botones o ejes
     std::string path;                          // de dónde se leyó; vacío: los cambios no se guardan
     bool fixed_render() const { return render_height || render_scale != 1.0f; }
