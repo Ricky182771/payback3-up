@@ -57,6 +57,15 @@ memoria_cpu = "all"         # memoria que la CPU ve con caché: "0" como la elig
 [audio]
 activado = true
 
+[radio]
+fuente = "juego"
+volumen = 100
+carpeta = ""               # vacía: carpeta Música del sistema
+incluir_subcarpetas = true
+orden = "alfabetico"       # o "aleatorio"
+carpetas_estaciones = []
+nombres_estaciones = []    # en el mismo orden, vacío: nombre de la carpeta
+
 [raton]
 sensibilidad = 1.0          # giro de la cámara: 1.0 son 360 grados cada 5760 puntos del ratón
 invertir_y = false
@@ -314,6 +323,21 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         else if (k == "interfaz.minimapa_escala") c.minimap_scale = to_percent(k, s);
         else if (k == "interfaz.hud_minimo") c.minimal_hud = to_bool(k, s);
         else if (k == "audio.activado") c.audio = to_bool(k, s);
+        else if (k == "radio.fuente") {
+            const auto& names = radio::source_names;
+            const auto at = std::ranges::find(names, s);
+            if (at == std::end(names)) throw std::runtime_error(k + ": \"juego\", \"local\" o \"estaciones\"");
+            c.radio.source = static_cast<radio::Source>(at - std::begin(names));
+        }
+        else if (k == "radio.volumen") c.radio.volume = to_int(k, s, 0, 100);
+        else if (k == "radio.carpeta") c.radio.folder = s;
+        else if (k == "radio.incluir_subcarpetas") c.radio.recursive = to_bool(k, s);
+        else if (k == "radio.orden") {
+            if (s != "alfabetico" && s != "aleatorio") throw std::runtime_error(k + ": \"alfabetico\" o \"aleatorio\"");
+            c.radio.shuffle = s == "aleatorio";
+        }
+        else if (k == "radio.carpetas_estaciones") c.radio.station_folders = v;
+        else if (k == "radio.nombres_estaciones") c.radio.station_names = v;
         else if ((sec == "teclas" || sec == "mando") && (defaults || c.keys.count(name))) {
             check_bindings(k, v, sec == "teclas");
             (sec == "teclas" ? c.keys : c.pad)[name] = v;

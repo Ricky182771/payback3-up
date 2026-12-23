@@ -83,7 +83,10 @@ std::string action_key(const char* action) {   // con g_in_mu
 // ---- frases. Las del port empiezan en kOwn; las del juego que hablan de tocar se cambian (solo inglés y español).
 enum : uint32_t { kOwn = 0x9000, kLabel = kOwn, kKeyText = kOwn + 0x100, kPadText = kOwn + 0x200,
                   kTxKeyboard = kOwn + 0x300, kTxPad, kTxMouseSpeed, kTxReset, kTxScreen, kTxWindowed, kTxFullscreen, kTxBorderless,
-                  kTxHudSize, kTxHelpSize, kTxMapSize, kTxMinimal, kTxResetHud };
+                  kTxHudSize, kTxHelpSize, kTxMapSize, kTxMinimal, kTxResetHud,
+                  kTxMusicSource, kTxGameRadio, kTxLocalMusic, kTxStations, kTxMusicVolume, kTxStationStatus, kTxStationBlank,
+                  kTxStationEntry = kOwn + 0x400 };
+std::vector<std::string> g_station_text;
 // Escritas para el port (M8): no copian el texto del juego; scripts/auditar_paquete.sh lo comprueba.
 const struct { uint32_t id; const char *en, *es; } kTouchPhrases[] = {   // {acción} = su tecla
     {g::txSwapSeat, "Press {asiento} to take the wheel", "Pulsa {asiento} para ponerte al volante"},
@@ -131,6 +134,14 @@ const char* port_phrase(uint32_t id) {
         if (g_capture.dev == dev && g_capture.action == i) s = dev ? tr("Press a button...", "Pulsa un botón...") : tr("Press a key...", "Pulsa una tecla...");
         else for (auto& k : binds(!dev, kActions[i].name)) s += (s.empty() ? "" : ", ") + key_label(k);
         if (s.empty()) s = "-";
+    } else if (id >= kTxStationEntry && id - kTxStationEntry < g_station_text.size()) {
+        s = g_station_text[id - kTxStationEntry];
+    } else if (id == kTxStationBlank) {
+        s = " ";
+    } else if (id >= kTxMusicSource && id <= kTxStationStatus) {
+        static const char* const en[] = {"Radio source", "Game radio", "Local music", "Custom stations", "Music volume (%)", "Station status"};
+        static const char* const es[] = {"Fuente de radio", "Radio del juego", "Música local", "Estaciones personalizadas", "Volumen de música (%)", "Estado de estaciones"};
+        s = tr(en[id - kTxMusicSource], es[id - kTxMusicSource]);
     } else if (id >= kOwn) {
         s = id == kTxKeyboard ? tr("Keyboard & mouse", "Teclado y ratón") : id == kTxPad ? tr("Gamepad", "Mando")
              : id == kTxMouseSpeed ? tr("Mouse sensitivity", "Sensibilidad del ratón")
@@ -343,7 +354,6 @@ void draw_help(rt::Ctx* c) {
         {P, "Change seat", "Cambiar de asiento", {"asiento"}},
         {F, "Interact", "Interactuar", {"interactuar"}},
         {D, "Horn", "Claxon", {"claxon"}},
-        {S | A | D | P, "Radio", "Radio", {"radio"}},
         {ALL, "Map", "Mapa", {"mapa"}},
         {ALL, "Map only (in pause)", "Solo mapa (en la pausa)", {"solo_mapa"}},
         {ALL, "Pause", "Pausa", {"pausa"}},
@@ -365,6 +375,16 @@ void draw_help(rt::Ctx* c) {
             until = shown;
         }
         if (m == NONE || now >= until) return;
+        if ((S | A | D | P) >> m & 1) {
+            const auto key = action_key("radio");
+            if (key != "-") {
+                if (g_cfg.radio.source == radio::Source::local) {
+                    lines.emplace_back(tr("Next song", "Canción siguiente"), key);
+                    lines.emplace_back(tr("Previous song", "Canción anterior"), key + " (0.35-1.1 s)");
+                    lines.emplace_back(tr("Local music on / off", "Encender o apagar música local"), key + " (1.1 s+)");
+                } else lines.emplace_back(tr("Next station", "Otra emisora"), key);
+            }
+        }
         for (auto& r : rows) {
             if (!(r.modes >> m & 1)) continue;
             std::string k;
@@ -377,7 +397,47 @@ void draw_help(rt::Ctx* c) {
     draw_help_lines(c, lines, std::min(1.0f, (float)(until - now) / 500));
 }
 
-// ---- Opciones > Controles y Opciones > Gráficos
+void draw_radio(rt::Ctx* c) {
+    static std::string first, second;
+    static Uint64 until = 0;
+    if (g_preview) return;
+    if (g_cfg.radio.source == radio::Source::game || !radio::vehicle_radio_active()) {
+        first.clear();
+        second.clear();
+        return;
+    }
+    const auto state = radio::display();
+    const auto now = SDL_GetTicks();
+    std::string a = state.station, b = state.track;
+    if (state.indexing) a = tr("Scanning music...", "Buscando canciones...");
+    else if (state.empty) a = tr("No playable tracks or stations", "Sin canciones o estaciones válidas");
+    else if (state.off) a = tr("Radio off", "Radio apagada");
+    if (a != first || b != second) first = std::move(a), second = std::move(b), until = now + 5000;
+    if (now >= until || (first.empty() && second.empty())) return;
+
+    auto text = [](const std::string& name) {
+        std::string s = name;
+        if (s.size() > 100) {
+            size_t end = 97;
+            while ((static_cast<unsigned char>(s[end]) & 0xc0) == 0x80) --end;
+            s.replace(end, std::string::npos, "...");
+        }
+        for (auto& c : s) if (static_cast<unsigned char>(c) < 32) c = ' ';
+        return s;
+    };
+    const auto title = text(first), track = text(second);
+    const Scaled scaled(c, factor(&Config::help_scale));
+    const float center = device().width / 2.0f, width = std::max(text_width(c, title.c_str()), text_width(c, track.c_str()));
+    const float fit = std::min(1.0f, center * 1.25f / (width + 20 * ui_scale()));
+    const Scaled fitted(c, g_factor * fit);
+    const float u = ui_scale(), w = width * fit + 20 * u;
+    const int rows = int(!title.empty()) + int(!track.empty());
+    draw_box(c, center - w / 2, 10 * u, center + w / 2, (18 + rows * 14) * u, 0xb0000000, 0xb0000000);
+    if (!title.empty()) draw_text(c, center, 14 * u, title.c_str(), 0xffffffff, 1);
+    if (!track.empty()) draw_text(c, center, (title.empty() ? 14 : 28) * u, track.c_str(), 0xffffffff, 1);
+}
+
+// ---- Opciones > Controles, Gráficos y Audio
 struct MenuRow { int32_t type, phrase; uint64_t a, b; };
 constexpr uint64_t kSizeSlider = 5 | kMaxScale / 5 << 8 | kMinScale / 5 << 16 | 70 / 5 << 24;   // en pasos de 5
 MenuRow g_controls[] = {{0, g::txControls, 0, 0}, {2, kTxKeyboard, 0, 0}, {2, kTxPad, 0, 0},
@@ -390,6 +450,10 @@ constexpr int Config::* kSizes[3] = {&Config::hud_scale, &Config::help_scale, &C
 bool g_from_pause = false;                          // se ha llegado a Controles desde la pausa, no desde el menú principal
 constexpr uint64_t kGraphics[2] = {g::kGraphicsMain, g::kGraphicsPause};
 std::vector<MenuRow> g_graphics[2];                  // las del juego, con el modo de ventana en primer lugar
+constexpr uint64_t kAudioMenus[] = {g::kAudioMain, g::kAudioPause};
+std::vector<MenuRow> g_audio_menu[2], g_station_menu[2];
+int32_t g_source_names[] = {kTxGameRadio, kTxLocalMusic, kTxStations, -1}, g_source = 0, g_music_volume = 100;
+int32_t g_station_dummy = 0, g_station_values[] = {kTxStationBlank, -1};
 int32_t g_screen_names[] = {(int32_t)kTxWindowed, (int32_t)kTxFullscreen, (int32_t)kTxBorderless, -1}, g_screen = 0;
 void install_menu() {
     auto p = [](auto* x) { return (uint64_t)x; };
@@ -399,8 +463,26 @@ void install_menu() {
         while (row[n].type != 1) n++;
         g_graphics[v].assign(row, row + n + 1);
         g_graphics[v].insert(g_graphics[v].begin() + 1, MenuRow{0x23, (int32_t)kTxScreen, p(g_screen_names), p(&g_screen)});
+
+        row = reinterpret_cast<const MenuRow*>(rt::g_base + kAudioMenus[v]);
+        n = 0;
+        while (row[n].type != 1) n++;
+        g_audio_menu[v].assign(row, row + n + 1);
+        const auto mode = std::ranges::find_if(g_audio_menu[v], [](const MenuRow& r) { return r.b == rt::g_base + g::kMusicMode; });
+        if (mode == g_audio_menu[v].end()) continue;
+        auto& stations = g_station_menu[v];
+        stations.push_back({0, kTxStationStatus, 0, 0});
+        for (size_t i = 0; i < std::max<size_t>(1, g_cfg.radio.station_folders.size()); ++i)
+            stations.push_back({0x23, static_cast<int32_t>(kTxStationEntry + i), p(g_station_values), p(&g_station_dummy)});
+        stations.push_back({1, 0, 0, 0});
+        constexpr uint64_t volume_slider = 1 | 100 << 8 | 100 << 24;
+        g_audio_menu[v].insert(mode + 1, {{0x23, kTxMusicSource, p(g_source_names), p(&g_source)},
+            {0x27, kTxMusicVolume, volume_slider, p(&g_music_volume)},
+            {2, kTxStationStatus, p(stations.data()), 0}});
+        stations.back().a = p(g_audio_menu[v].data());
     }
     g_screen = g_cfg.screen;
+    g_source = int(g_cfg.radio.source), g_music_volume = g_cfg.radio.volume;
     for (int d = 0; d < 2; d++) {
         g_pages[d][0] = {0, (int32_t)(d ? kTxPad : kTxKeyboard), 0, 0};
         for (int i = 0; i < kN; i++) {
@@ -425,8 +507,11 @@ void link_menus(uint64_t table) {
         const int32_t type = rt::ld<int32_t>(table);
         if (type == 1) break;
         if (type != 2) continue;
-        for (int v = 0; v < 2; v++)
-            if (rt::ld<uint64_t>(table + 8) == rt::g_base + kGraphics[v]) rt::st<uint64_t>(table + 8, (uint64_t)g_graphics[v].data());
+        for (int v = 0; v < 2; v++) {
+            const auto child = rt::ld<uint64_t>(table + 8);
+            if (child == rt::g_base + kGraphics[v]) rt::st<uint64_t>(table + 8, (uint64_t)g_graphics[v].data());
+            if (child == rt::g_base + kAudioMenus[v]) rt::st<uint64_t>(table + 8, (uint64_t)g_audio_menu[v].data());
+        }
         pause |= rt::ld<uint64_t>(table + 8) == (uint64_t)g_graphics[1].data();
         if (rt::ld<int32_t>(table + 4) != (int32_t)g::txControls) continue;
         rt::st<uint64_t>(table + 8, (uint64_t)g_controls);
@@ -607,7 +692,17 @@ bool menu_tick(bool accept) {   // con g_in_mu
     if (g_screen != g_cfg.screen) g_cfg.screen = g_screen, g_screen_dirty = g_dirty = true;
     const uint64_t t = rd<uint64_t>(g::kMenuTable);
     if (t) link_menus(t);
+    if (g_source != int(g_cfg.radio.source) || g_music_volume != g_cfg.radio.volume) {
+        g_cfg.radio.source = static_cast<radio::Source>(g_source);
+        g_cfg.radio.volume = g_music_volume;
+        radio::select(g_cfg.radio.source, g_cfg.radio.volume);
+        g_dirty = true;
+    }
+    if ((t == (uint64_t)g_station_menu[0].data() || t == (uint64_t)g_station_menu[1].data()) && t)
+        g_station_text = radio::station_status(spanish());
     if (!accept) return false;
+    if ((t == (uint64_t)g_station_menu[0].data() || t == (uint64_t)g_station_menu[1].data()) && sel > 0 &&
+        size_t(sel) <= std::max<size_t>(1, g_cfg.radio.station_folders.size())) return true;
     for (int d = 0; d < 2; d++)
         if (t == (uint64_t)g_pages[d] && sel >= 1 && sel <= kN) { g_capture = {d, sel - 1}; return true; }
     if (t == (uint64_t)g_controls && sel == kRowResetHud) {
@@ -633,6 +728,8 @@ void save_options_menu() {
         char b[16];
         std::snprintf(b, sizeof b, "%.1f", g_cfg.mouse_speed);
         o.push_back({"raton", "sensibilidad", b});
+        o.push_back({"radio", "fuente", std::string("\"") + radio::source_names[int(g_cfg.radio.source)] + "\""});
+        o.push_back({"radio", "volumen", std::to_string(g_cfg.radio.volume)});
         o.push_back({"ventana", "modo", std::string("\"") + kScreenNames[g_cfg.screen] + "\""});
         static const char* const sizes[3] = {"hud_escala", "ayuda_escala", "minimapa_escala"};
         for (int i = 0; i < 3; i++) o.push_back({"interfaz", sizes[i], std::to_string(g_cfg.*kSizes[i])});

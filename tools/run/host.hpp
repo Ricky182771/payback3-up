@@ -4,6 +4,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "radio/settings.hpp"
+
 #include <map>
 #include <string>
 #include <vector>
@@ -22,6 +24,7 @@ struct Config {
     int screen = WINDOWED;
     bool pause_on_focus_loss = true;
     bool audio = true;
+    radio::Settings radio;
     float mouse_speed = 1;
     bool mouse_invert = false;
     int wheel_step = 40;                       // [raton] rueda: desplazamiento de una lista por paso de rueda, en dp

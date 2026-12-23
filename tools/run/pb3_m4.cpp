@@ -42,6 +42,7 @@
 #include "elf_image.hpp"
 #include "bc7cache.hpp"
 #include "host.hpp"
+#include "radio/player.hpp"
 #include "rt_count.hpp"
 #include "rt_host.hpp"
 #include "trace.hpp"
@@ -232,6 +233,10 @@ int main(int argc, char** argv) {
     rt::android::set_vk_platform(&plat);
     rt::android::set_host_pump(pump);
     host::input_init(cfg, g_win, out);
+    namespace radio = host::radio;
+    const auto radio_state = cfg.path.empty() ? std::filesystem::path{} : radio::from_utf8(cfg.path).parent_path();
+    const auto radio_cache = radio::from_utf8(env("XDG_CACHE_HOME", home + "/.cache")) / "payback3" / "radio";
+    radio::start(cfg.radio, radio_cache, cfg.path.empty() ? radio_state : radio_state / "radio-posicion");
     host::photo_init();
     // El juego los vuelve a pedir cuando cambia el tamaño; la tabla de jni.cpp se queda con los del arranque.
     rt::android::set_java_method("ANDROID_getScreenDensity ()F", [](auto&) { return rt::android::JavaResult{rt::android::device().density(), ""}; });
@@ -280,6 +285,7 @@ int main(int argc, char** argv) {
     rt::trace_note("carga: JNI_OnLoad = " + std::to_string((uint32_t)r));
     rt::android::set_before_exit([](const std::string& o) {
         host::photo_wait();
+        host::radio::stop();
         rt::write_counts((o + "/counts.tsv").c_str());
         std::ofstream(o + "/audio.txt") << host::audio_report();
         std::fprintf(stderr, "[bc7] caché: %s\n", g_tex_cache->report().c_str());

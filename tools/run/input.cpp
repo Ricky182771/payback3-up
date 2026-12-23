@@ -35,6 +35,7 @@
 #include "guest_args.hpp"
 #include "host.hpp"
 #include "radio/guest.hpp"
+#include "radio/player.hpp"
 #include "target.hpp"
 #include "rt_host.hpp"
 
@@ -589,6 +590,18 @@ bool ctl_begin(rt::Ctx* c) {
     sync_photo_mode();
     Controls n;
     g_mode = n.mode = game_mode();
+    static Uint64 radio_down = 0;
+    const auto source = g_cfg.radio.source;
+    if (source == radio::Source::game || g_preview || n.mode == NONE || !radio::vehicle_radio_active()) radio_down = 0;
+    else if (source == radio::Source::stations) {
+        radio_down = 0;
+        if (pressed("radio")) radio::control(radio::Command::next);
+    } else if (value("radio") != 0) {
+        if (!radio_down) radio_down = SDL_GetTicks();
+    } else if (radio_down) {
+        const Uint64 held = SDL_GetTicks() - std::exchange(radio_down, 0);
+        radio::control(held >= 1100 ? radio::Command::toggle : held >= 350 ? radio::Command::previous : radio::Command::next);
+    }
     if (n.mode == NONE) g_view_steps = 0;
     const uint64_t o = n.mode != NONE ? player_object() : 0;
     const bool foot = n.mode == FOOT;
@@ -915,6 +928,10 @@ bool ctl_tap(rt::Ctx* c) {
         seen(c, a), g_caps.push_back({x, y + h / 2 - 8 * ui_scale(), a, g_pad_last ? (ok ? "A" : "B") : ok ? "E" : "Esc"});   // en su borde izquierdo: el texto va centrado
     } else if (a && !g_hidden_row) seen(c, a), key_under(c, a);
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    if (a && caller(c) == g::rRadio && g_cfg.radio.source != radio::Source::game) {
+        c->x[0] = 0;
+        return true;
+    }
     const bool key = a && !g_preview && pressed(a);
     if (!key && !g_hidden_row && !g_preview) return false;   // un botón que no se ve tampoco se puede tocar
     c->x[0] = key;
@@ -944,6 +961,7 @@ bool ctl_siren(rt::Ctx* c) {
 bool ctl_hud(rt::Ctx* c) {
     wr<float>(g::kTouchGlow, 0);
     draw_help(c);
+    draw_radio(c);
     return false;
 }
 // Los avisos que explican los controles táctiles y esperan un toque (FUN_003f1908): los sustituye draw_help.
@@ -1513,6 +1531,10 @@ int input_tick() {
     }
     if (bool v = kb_visible(); v != SDL_TextInputActive(g_win)) v ? SDL_StartTextInput(g_win) : SDL_StopTextInput(g_win);
     int r = g_playing ? play() : HOST_NONE;
+    if (rt::g_base && g_radio_fill.load()) {
+        const bool running = g_radio_focused.load() && !no_control();
+        radio::tick(running, is_radio_music(rd<uint32_t>(g::kRadioWanted)));
+    }
     update_capture();
     drag_tick();
     pinch_tick();

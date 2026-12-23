@@ -176,8 +176,7 @@ void Player::checkpoint() {
         std::lock_guard lock(mu_);
         save_local();
         if (saved_.empty()) return;
-        // Guardar segundos enteros limita las escrituras de estado.
-        out << saved_frame_ / sample_rate * sample_rate << ' ' << std::quoted(saved_) << '\n';
+        out << saved_frame_ << ' ' << std::quoted(saved_) << '\n';
     }
     std::string text = std::move(out).str();
     if (text != persisted_) {
@@ -297,13 +296,29 @@ Display Player::display() {
 std::vector<std::string> Player::station_status(bool spanish) {
     std::lock_guard lock(mu_);
     std::vector<std::string> lines;
+    if (settings_.station_folders.empty()) {
+        lines.emplace_back(spanish ? "Añade carpetas en port.toml" : "Add folders in port.toml");
+        return lines;
+    }
     if (!library_) {
-        if (scan_requested_) lines.emplace_back(spanish ? "Buscando canciones..." : "Scanning for tracks...");
+        for (size_t i = 0; i < settings_.station_folders.size(); ++i) {
+            const auto& folders = settings_.station_folders;
+            std::string name = i < settings_.station_names.size() ? settings_.station_names[i] : "";
+            if (name.empty()) {
+                const auto path = from_utf8(folders[i]).lexically_normal();
+                name = utf8(path.filename().empty() ? path.parent_path().filename() : path.filename());
+            }
+            const char* status = source_ == Source::game ? (spanish ? "Elige una fuente de usuario" : "Select a user source")
+                                                        : (spanish ? "Buscando canciones..." : "Scanning for tracks...");
+            lines.push_back(name + " - " + status);
+        }
         return lines;
     }
     for (const auto& s : library_->stations) {
-        if (s.tracks.size() >= minimum_tracks) continue;
-        auto line = s.name + " (" + std::to_string(s.tracks.size()) + (spanish ? " de " : " of ") + std::to_string(minimum_tracks) + ")";
+        const auto count = s.tracks.size();
+        auto line = s.name + " (" + std::to_string(count);
+        if (count < minimum_tracks) line += (spanish ? " de " : " of ") + std::to_string(minimum_tracks);
+        line += ")";
         if (!s.accessible) line += spanish ? " - Carpeta inaccesible" : " - Folder unavailable";
         lines.push_back(std::move(line));
     }

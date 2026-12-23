@@ -11650,7 +11650,7 @@ so_bytes 6141528
 0x3d6238 1
 0x4375c4 1
 0x4fdb14 1
-[valores] 261
+[valores] 264
 lzma_alone 0x182734 sig
 fnCanShoot 0x269cfc sig
 fnScoped 0x2cb268 sig
@@ -11739,6 +11739,9 @@ kGfxHdr 0x42740c0 dato
 kMenuAnim 0x30559e4 dato
 kObjectsAlive 0x5dd954 dato
 kGraphicsMain 0x5c5fe8 dato
+kAudioMain 0x5c6150 dato
+kAudioPause 0x5c6b40 dato
+kMusicMode 0x427400c dato
 kNoYes 0x7f29c dato
 kHudAway 0x30552f0 dato
 kMapZone 0x5dd74c dato

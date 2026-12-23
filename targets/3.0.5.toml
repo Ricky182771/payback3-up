@@ -473,6 +473,21 @@ nota = "menú Gráficos, desde el principal: principal > su final > Opciones > G
 refs = ["0x304:21f68121202fa742#98+0x80*+0x50*+0x38*", "0x648:a2cb4601a53308ce#26+0x80*+0x50*+0x38*"]
 addr = 0x5c5fe8
 
+[datos.kAudioMain]
+nota = "menú de audio, desde el principal"
+refs = ["0x304:21f68121202fa742#98+0x80*+0x50*+0x68*", "0x648:a2cb4601a53308ce#26+0x80*+0x50*+0x68*"]
+addr = 0x5c6150
+
+[datos.kAudioPause]
+nota = "menú de audio, desde el final de la tabla de gráficos de la pausa"
+refs = ["0x20:f2691114f9c51881#0+0x158*+0x68*"]
+addr = 0x5c6b40
+
+[datos.kMusicMode]
+nota = "i32: ajuste de música del juego en el menú de audio"
+refs = ["0x34:69d2490d726468df#3", "0x38:d5740da4f5d550c9#1", "0x60:ff438ea2ecfa3b04#1"]
+addr = 0x427400c
+
 [datos.kNoYes]
 nota = "i32[]: frases \"No\" y \"Yes\""
 refs = ["0x20:f2691114f9c51881#0+0x20*"]
