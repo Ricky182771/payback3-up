@@ -163,8 +163,9 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
     if (!handle) { log("initializeNativeCode devolvió 0"); trace_flush_all("init"); return 4; }
 
     g_activity = {env, act, handle};
-    const int kWidth = device().width, kHeight = device().height;
     uint64_t surface = java_object("android/view/Surface");
+    auto surface_changed = [&](uint64_t f) { call(c, f, env, act, handle, surface, 4, device().width.load(), device().height.load()); };
+    auto content_rect_changed = [&](uint64_t f) { call(c, f, env, act, handle, 0, 0, device().width.load(), device().height.load()); };
     struct Step { const char* java; const char* native; std::function<void(uint64_t)> call; };
     const Step steps[] = {
         {"onCreate", "setInputConnectionNative", [&](uint64_t f) { call(c, f, env, act, handle, java_object("com/google/androidgamesdk/gametextinput/InputConnection")); }},
@@ -172,8 +173,8 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
         {"onResume", "onResumeNative", {}},   // resumed()
         {"onApplyWindowInsets", "onWindowInsetsChangedNative", [&](uint64_t f) { call(c, f, env, act, handle); }},
         {"surfaceCreated", "onSurfaceCreatedNative", [&](uint64_t f) { call(c, f, env, act, handle, surface); }},
-        {"surfaceChanged", "onSurfaceChangedNative", [&](uint64_t f) { call(c, f, env, act, handle, surface, 4, kWidth, kHeight); }},
-        {"onGlobalLayout", "onContentRectChangedNative", [&](uint64_t f) { call(c, f, env, act, handle, 0, 0, kWidth, kHeight); }},
+        {"surfaceChanged", "onSurfaceChangedNative", surface_changed},
+        {"onGlobalLayout", "onContentRectChangedNative", content_rect_changed},
         {"onWindowFocusChanged", "onWindowFocusChangedNative", [&](uint64_t f) { call(c, f, env, act, handle, 1); }},
     };
     auto call_native = [&](const char* java, const char* name, std::function<void(uint64_t)> fn) {
@@ -207,6 +208,11 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
         looper_poll(g_pump ? 4 : 20);
         while (int e = g_pump ? g_pump() : HOST_NONE) {
             if (e == HOST_CLOSE) { closed = true; break; }
+            if (e == HOST_RESIZE) {
+                call_native("surfaceChanged", "onSurfaceChangedNative", surface_changed);
+                call_native("onGlobalLayout", "onContentRectChangedNative", content_rect_changed);
+                continue;
+            }
             if (e == HOST_PAUSE || e == HOST_RESUME) {
                 log(std::string("ventana: ") + (e == HOST_PAUSE ? "onPause" : "onResume"));
                 resumed(e == HOST_RESUME);

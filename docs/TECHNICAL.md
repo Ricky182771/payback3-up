@@ -89,13 +89,14 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 
 ### Render resolution
 
-At `escala_render = 1.0`, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
-With an explicit scale, the port allows window resizing and disables the graphics profile's cap on the guest's base resolution.
-Below `1.0`, a hook fixes the input to `AGAPI_SetDynamicResolution` to retain the selected scene scale throughout play.
+In automatic mode, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
+The preset heights in `resolucion_render` follow the window aspect ratio. For a preset or an explicit non-unit scale, the port allows window
+resizing and disables the graphics profile's cap on the guest's base resolution. Below window height, the preset sets the input to
+`AGAPI_SetDynamicResolution` to the ratio of target to window height. At equal height it fixes the scale at `1.0` and uses the real swapchain directly.
 The game quantizes the viewport size. Its TAA and prepasses run at sizes derived from that viewport, while the final composition and HUD use the full window.
 Some render targets retain their full-size allocations even with a smaller viewport.
 
-Above `1.0`, the guest sees the scaled dimensions rounded to even pixels. Its scene runs at the full guest size. The port keeps the real swapchain
+Above window height, the guest sees the target height and an aspect-correct width rounded to even pixels. Its scene runs at the full guest size. The port keeps the real swapchain
 at the SDL surface size and supplies equally formatted, optimally tiled device-local render images to the guest. At presentation it waits on the
 game's render semaphores, blits with linear filtering to the acquired swapchain image and presents with a semaphore associated with that image.
 Presentation fences from `VK_EXT_swapchain_maintenance1` allow the port to release that semaphore when the swapchain is retired.

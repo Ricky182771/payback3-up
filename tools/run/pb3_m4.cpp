@@ -53,6 +53,7 @@ SDL_Window* g_win = nullptr;
 bool g_pause_on_blur = true;
 int g_dpi = 0;   // el de port.toml; 0: según el tamaño
 float g_render_scale = 1.0f;
+uint32_t g_render_height = 0;
 std::atomic<uint64_t> g_window_pixels{0};
 
 // La superficie se crea desde el hilo del juego (T0.1, donde Android la crearía). En Wayland y X11,
@@ -67,14 +68,15 @@ uint64_t create_surface(uint64_t instance) {
     return (uint64_t)s;
 }
 void window_size(uint32_t* w, uint32_t* h) {
-    if (g_render_scale <= 1.0f) {
-        *w = static_cast<uint32_t>(rt::android::device().width.load());
-        *h = static_cast<uint32_t>(rt::android::device().height.load());
-        return;
-    }
     const uint64_t pixels = g_window_pixels.load();
     *w = static_cast<uint32_t>(pixels >> 32);
     *h = static_cast<uint32_t>(pixels);
+}
+float render_target(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) {
+    const auto plan = host::render_plan(window_w, window_h, g_render_height, g_render_scale);
+    *w = plan.blit ? plan.width : window_w;
+    *h = plan.blit ? plan.height : window_h;
+    return plan.scene_scale;
 }
 void render_size(uint32_t w, uint32_t h) {
     const uint64_t pixels = g_window_pixels.load();
@@ -94,19 +96,18 @@ void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rg
     img.format = PNG_FORMAT_RGBA;
     if (!png_image_write_to_file(&img, path.c_str(), 0, rgba, 0, nullptr)) std::fprintf(stderr, "[png] %s: %s\n", path.c_str(), img.message);
 }
-void update_size() {
+bool update_size() {
     int w = 0, h = 0;
-    if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return;
-    if (g_render_scale > 1.0f) {
-        const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
-        if (g_window_pixels.exchange(pixels) == pixels) return;
-        const auto scaled = [](int size) { return 2 * static_cast<uint32_t>(std::lround(size * static_cast<double>(g_render_scale) / 2)); };
-        render_size(scaled(w), scaled(h));
-        return;
+    if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return false;
+    const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
+    if (g_window_pixels.exchange(pixels) == pixels) return false;
+    const auto plan = host::render_plan(w, h, g_render_height, g_render_scale);
+    if (g_render_height) {
+        std::fprintf(stderr, "[sdl] resolucion_render %up: objetivo %ux%u, ventana %dx%d\n",
+                     g_render_height, plan.width, plan.height, w, h);
     }
-    rt::android::Device& d = rt::android::device();
-    d.dpi = g_dpi ? g_dpi : host::dpi_for(w, h);   // antes que el tamaño: el juego lo relee al ver que este cambia
-    d.width = w, d.height = h;
+    render_size(plan.blit ? plan.width : w, plan.blit ? plan.height : h);
+    return true;
 }
 
 // Eventos de SDL -> eventos del ciclo de vida (driver.cpp los traduce a nativos de GameActivity).
@@ -124,6 +125,7 @@ int pump() {
     };
     if (next.empty()) {
         SDL_Event e;
+        bool resized = false;
         while (next.empty() && SDL_PollEvent(&e)) {
             if (host::input_event(e)) continue;
             switch (e.type) {
@@ -131,11 +133,12 @@ int pump() {
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: host::audio_suspend(true); return HOST_CLOSE;
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true, false); break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false, false); break;
-                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: update_size(); break;
-                case SDL_EVENT_WINDOW_RESTORED: if (g_render_scale != 1.0f) update_size(); break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                case SDL_EVENT_WINDOW_RESTORED: resized = update_size() || resized; break;
                 default: break;
             }
         }
+        if (resized && g_render_height) next.push_back(HOST_RESIZE);
     }
     if (next.empty()) {
         int r = host::input_tick();
@@ -199,6 +202,7 @@ int main(int argc, char** argv) {
     }
     g_pause_on_blur = cfg.pause_on_focus_loss;
     g_render_scale = cfg.render_scale;
+    g_render_height = cfg.render_height;
 
     // Vulkan antes que SDL: con texturas = "astc_emulado", vk_require_astc tiene que estar puesto cuando se carga el driver.
     rt::android::vk_load();
@@ -210,7 +214,7 @@ int main(int argc, char** argv) {
     dev.language = cfg.locale.substr(0, 2);
     dev.country = cfg.locale.substr(3);
     SDL_WindowFlags flags = SDL_WINDOW_VULKAN;
-    if (cfg.render_scale != 1.0f) flags |= SDL_WINDOW_RESIZABLE;
+    if (cfg.fixed_render()) flags |= SDL_WINDOW_RESIZABLE;
     g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, flags);
     if (!g_win) { std::fprintf(stderr, "[sdl] SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     if (cfg.screen != host::WINDOWED) host::set_screen(g_win, cfg), SDL_SyncWindow(g_win);
@@ -222,7 +226,8 @@ int main(int argc, char** argv) {
     plat.create_surface = create_surface;
     plat.window_size = window_size;
     plat.render_size = render_size;
-    plat.render_scale = cfg.render_scale;
+    plat.render_target = render_target;
+    plat.may_scale_swapchain = cfg.may_scale_swapchain();
     plat.save_png = save_png;
     plat.rewrite_surface = true;
     plat.convert_texture = convert_texture;

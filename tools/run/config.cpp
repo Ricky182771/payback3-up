@@ -29,6 +29,8 @@ const char kDefault[] = R"(# Payback 3 recompilado: configuración del port. Lo 
 ancho = 1280                # tamaño de la ventana en píxeles
 alto = 720
 escala_render = 1.0         # de 0.5 a 2.0. Con 1.0 el juego conserva su resolución dinámica habitual
+# resolucion_render = "auto" # auto, 480p, 540p, 720p, 900p, 1080p, 1440p, 1800p, 2160p o personalizada
+                            # si falta o es "personalizada", se usa escala_render
 modo = "ventana"            # "ventana", "completa" (a ancho x alto, ampliada al monitor) o "sin_bordes" (a la resolución
                             # del monitor). También en Opciones > Gráficos
 dpi = 0                     # 0: el que corresponde a la resolución (720p -> 320, 1080p -> 480); cambia el tamaño de toda
@@ -331,6 +333,20 @@ int dpi_for(int w, int h) {
     return s >= 1440 ? 640 : s >= 1080 ? 480 : s >= 720 ? 320 : 240;   // xxxhdpi, xxhdpi, xhdpi, hdpi
 }
 
+RenderPlan render_plan(uint32_t width, uint32_t height, uint32_t fixed_height, float scale) {
+    if (fixed_height) {
+        if (fixed_height == height) return {width, height, 1.0f, false};
+        const uint32_t scaled_width = std::max<uint64_t>(2, 2 * ((uint64_t(width) * fixed_height + height) / (2ull * height)));
+        const bool blit = fixed_height > height;
+        return {scaled_width, fixed_height, blit ? 1.0f : static_cast<float>(fixed_height) / height, blit};
+    }
+    if (scale > 1.0f) {
+        const auto even = [scale](uint32_t n) { return 2 * static_cast<uint32_t>(std::lround(n * static_cast<double>(scale) / 2)); };
+        return {even(width), even(height), 1.0f, true};
+    }
+    return {width, height, scale < 1.0f ? scale : 0.0f, false};
+}
+
 namespace {
 void check_bindings(const std::string& k, const std::vector<std::string>& v, bool keys) {
     for (const std::string& n : v) {
@@ -349,9 +365,12 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
     for (Entry entry; parser.next(entry);) {
         if (entry.value) {
             std::string key = entry.section.empty() ? entry.key : entry.section + "." + entry.key;
+            if (key == "ventana.resolucion_render" && text[entry.value->begin] != '"')
+                throw std::runtime_error(key + ": se esperaba un preset entre comillas");
             options[std::move(key)] = std::move(entry.value->items);
         }
     }
+    const auto resolution = options.extract("ventana.resolucion_render");
     for (auto& [k, v] : options) {
         const std::string s = v.empty() ? std::string() : v[0];
         const size_t dot = k.find('.');
@@ -402,6 +421,15 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
             check_bindings(k, v, sec == "teclas");
             (sec == "teclas" ? c.keys : c.pad)[name] = v;
         } else throw std::runtime_error("opción desconocida: " + k);
+    }
+    if (resolution) {
+        const auto& name = resolution.mapped().front();
+        if (name == "auto") c.render_scale = 1.0f;
+        else if (name != "personalizada") {
+            const auto preset = std::ranges::find_if(kRenderHeights, [&](auto height) { return name == std::to_string(height) + "p"; });
+            if (preset == kRenderHeights.end()) throw std::runtime_error("ventana.resolucion_render: preset desconocido: " + name);
+            c.render_height = *preset;
+        }
     }
 }
 }  // namespace

@@ -15,6 +15,8 @@ struct ScaledSwap {
 };
 
 std::map<VkSwapchainKHR, ScaledSwap> g_scaled_swaps;
+std::atomic<bool> g_have_scaled_swaps{false};
+bool have_scaled_swaps() { return g_have_scaled_swaps.load(std::memory_order_relaxed); }
 std::set<VkImage> g_scaled_images;
 std::set<VkImageView> g_scaled_views;
 std::set<VkFramebuffer> g_scaled_framebuffers;

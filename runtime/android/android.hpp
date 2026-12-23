@@ -85,7 +85,8 @@ struct VkPlatform {
     uint64_t (*create_surface)(uint64_t instance) = nullptr;   // VkSurfaceKHR, o 0 si falla
     void (*window_size)(uint32_t* w, uint32_t* h) = nullptr;
     void (*render_size)(uint32_t w, uint32_t h) = nullptr;
-    float render_scale = 1.0f;
+    float (*render_target)(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) = nullptr;
+    bool may_scale_swapchain = false;
     void (*save_png)(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) = nullptr;
     bool rewrite_surface = false;   // currentExtent/transform/compositeAlpha/presentMode a lo del PC
     // Texturas ASTC en un driver que no las tiene (M6, vk_tex.inc). Pasa una región de w x h píxeles, en bloques ASTC de
@@ -129,7 +130,7 @@ int run_lifecycle(const std::string& out_dir, int timeout_s);
 // Algo más que escribir en out_dir al terminar (el PC: los contadores de recomp --count).
 void set_before_exit(void (*f)(const std::string& out_dir));
 // Eventos de la ventana del anfitrión, que el hilo principal recoge entre vuelta y vuelta del looper.
-enum HostEvent { HOST_NONE = 0, HOST_CLOSE, HOST_FOCUS_ON, HOST_FOCUS_OFF, HOST_PAUSE, HOST_RESUME };
+enum HostEvent { HOST_NONE = 0, HOST_CLOSE, HOST_FOCUS_ON, HOST_FOCUS_OFF, HOST_PAUSE, HOST_RESUME, HOST_RESIZE };
 // La actividad, para llamar desde el hilo principal a sus nativos (entrada, M5). 0 si aún no existe.
 struct Activity { uint64_t env = 0, object = 0, handle = 0; };
 const Activity& activity();

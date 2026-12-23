@@ -98,6 +98,30 @@ int main() {
     rejects("[ventana]\nescala_render = 0.49\n");
     rejects("[ventana]\nescala_render = 2.01\n");
     rejects("[ventana]\nescala_render = nan\n");
+    auto plan = [](uint32_t w, uint32_t h, const std::string& options) {
+        const auto cfg = host::parse_config("[ventana]\n" + options);
+        return host::render_plan(w, h, cfg.render_height, cfg.render_scale);
+    };
+    rejects("[ventana]\nresolucion_render = \"810p\"\n");
+    rejects("[ventana]\nresolucion_render = [\"720p\"]\n");
+    expect(plan(1920, 1080, "escala_render = 1.5\nresolucion_render = \"auto\"\n").scene_scale == 0.0f &&
+           plan(1920, 1080, "resolucion_render = \"personalizada\"\nescala_render = 0.75\n").scene_scale == 0.75f &&
+           plan(1920, 1080, "escala_render = 0.75\n").scene_scale == 0.75f, "precedencia de las opciones de render");
+    const std::array<std::array<uint32_t, 8>, 2> widths{{
+        {854, 960, 1280, 1600, 1920, 2562, 3202, 3842},
+        {854, 960, 1280, 1600, 1920, 2560, 3200, 3840},
+    }};
+    for (size_t window = 0; window < widths.size(); ++window) {
+        const uint32_t w = window == 0 ? 1366 : 1920, h = window == 0 ? 768 : 1080;
+        for (size_t i = 0; i < host::kRenderHeights.size(); ++i) {
+            const uint32_t height = host::kRenderHeights[i];
+            const auto fixed = plan(w, h, "resolucion_render = \"" + std::to_string(height) + "p\"\nescala_render = 1.4\n");
+            expect(fixed.width == widths[window][i] && fixed.height == height &&
+                   fixed.scene_scale == (height < h ? static_cast<float>(height) / h : 1.0f) &&
+                   fixed.blit == (height > h), "presets de render a 768p y 1080p");
+        }
+    }
+    expect(plan(1280, 720, "resolucion_render = \"540p\"\n").scene_scale == 0.75f, "540p conserva la escala 0.75 a 720p");
     c = host::parse_config("[raton]\nsensibilidad = 2.5\ninvertir_y = true\n[teclas]\ndisparar = [\"Mouse Right\", \"Wheel Up\"]\n");
     expect(c.mouse_speed == 2.5f && c.mouse_invert && c.keys.at("disparar").size() == 2, "ratón");
     expect(d.hud_scale == 70 && d.help_scale == 70 && d.minimap_scale == 70 && !d.minimal_hud, "interfaz por defecto");

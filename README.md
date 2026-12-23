@@ -111,9 +111,12 @@ interrupt the preparation, it continues where it stopped. The launcher's message
 Keys can be changed in the game (*Options > Controls*) or in `~/.config/payback3/port.toml`, which also sets the resolution, window mode, interface size, language and
 mouse sensitivity. Every option is explained in the file, in Spanish.
 
-Set `[ventana] escala_render` in `port.toml` to a value from `0.5` to `2.0`. The default `1.0` keeps the game's automatic resolution. Try `0.75` to reduce the
-3D scene resolution while keeping the HUD at window resolution. Try `1.4` to render at about 1080p in a 1366×768 window. Values above `1.0` use more GPU
-memory. The log reports when Vulkan cannot allocate the scaled swapchain images or support the requested blit and the port falls back to `1.0`.
+In `[ventana]`, `ancho` and `alto` set the window size. Set `resolucion_render = "auto"` for the game's automatic scene resolution or choose
+`"480p"`, `"540p"`, `"720p"`, `"900p"`, `"1080p"`, `"1440p"`, `"1800p"` or `"2160p"` for a fixed target height. The target width follows
+the window aspect ratio. Below window resolution the game scales its scene internally and draws the HUD at window resolution. Above it the port uses
+more GPU memory and scales the finished image to fit the window. The log gives the reason if Vulkan rejects the scaled images and the port uses automatic rendering.
+
+With `resolucion_render = "personalizada"` or without that key, `escala_render` keeps accepting values from `0.5` to `2.0`, with `1.0` for automatic.
 
 Saved games are in `~/.local/share/payback3/partidas/`. `./payback3 --limpiar` deletes everything that can be generated again and asks before touching saves or
 settings. `./payback3 --ayuda` lists the other options.

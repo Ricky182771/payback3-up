@@ -51,7 +51,7 @@ void dump_renderpass(VkRenderPass r, const VkRenderPassCreateInfo& ci) {
 uint64_t sp_vkCreateFramebuffer(uint64_t* a, void* f) {
     auto ci = *reinterpret_cast<const VkFramebufferCreateInfo*>(a[1]);
     VkRenderPass original = ci.renderPass;
-    if (upscale_requested()) {
+    if (have_scaled_swaps()) {
         std::lock_guard<std::mutex> lock(g_mu);
         if (const auto pass = g_scaled_passes.find(original); pass != g_scaled_passes.end()) {
             for (uint32_t i = 0; i < ci.attachmentCount; ++i) {
@@ -76,7 +76,7 @@ uint64_t sp_vkCreateFramebuffer(uint64_t* a, void* f) {
     return RES(r);
 }
 uint64_t sp_vkDestroyFramebuffer(uint64_t* a, void* f) {
-    if (upscale_requested()) {
+    if (g_scale_present_fences) {
         std::lock_guard<std::mutex> lock(g_mu);
         g_scaled_framebuffers.erase((VkFramebuffer)a[1]);
     }
@@ -103,7 +103,7 @@ uint64_t sp_vkCmdBeginRenderPass(uint64_t* a, void* f) {
         if (g_dframe) g_dpass[reinterpret_cast<VkCommandBuffer>(a[0])] = {s, 0, s.find("SWAPCHAIN") != s.npos};
     }
     VkRenderPassBeginInfo scaled;
-    if (upscale_requested()) {
+    if (have_scaled_swaps()) {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_scaled_framebuffers.count(bi->framebuffer)) {
             if (const auto variant = g_scaled_passes.find(bi->renderPass); variant != g_scaled_passes.end()) {
@@ -217,7 +217,7 @@ uint64_t sp_vkCmdDispatch(uint64_t* a, void* f) {
 uint64_t sp_vkCmdPipelineBarrier(uint64_t* a, void* f) {
     auto* im = reinterpret_cast<const VkImageMemoryBarrier*>(a[9]);
     std::vector<VkImageMemoryBarrier> scaled;
-    if (upscale_requested() && a[8]) {
+    if (a[8] && have_scaled_swaps()) {
         for (uint32_t i = 0; i < static_cast<uint32_t>(a[8]); ++i) {
             if (im[i].oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR || im[i].newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
                 std::lock_guard<std::mutex> lock(g_mu);
