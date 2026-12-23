@@ -99,6 +99,7 @@ interrupt the preparation, it continues where it stopped. The launcher's message
 |---|---|---|
 | Move, drive | W A S D | left stick, RT and LT |
 | Camera | mouse or arrow keys | right stick |
+| Next camera viewpoint | V | configurable |
 | Shoot / aim | left click / right click | RB / LT |
 | Jump, or climb in aircraft / descend | Space / left Shift | A / B |
 | Enter or leave a vehicle / interact | E / F | Y / X |

@@ -20,6 +20,7 @@ const Action kActions[] = {
     {"solo_mapa", MENU, "Map only (pause)", "Solo mapa (pausa)"},
     {"pausa", ANY, "Pause", "Pausa"}, {"ayuda", ANY, "Show controls", "Ver los controles"},
     {"cursor", ANY, "Free the mouse", "Soltar el ratón"},
+    {"perspectiva", ANY, "Change viewpoint", "Cambiar perspectiva"},
     {"camara_izquierda", ANY, "Look left", "Mirar a la izquierda"}, {"camara_derecha", ANY, "Look right", "Mirar a la derecha"},
     {"camara_arriba", ANY, "Look up", "Mirar arriba"}, {"camara_abajo", ANY, "Look down", "Mirar abajo"},
 };
@@ -290,6 +291,7 @@ void draw_help(rt::Ctx* c) {
         {A, "Fly", "Volar", {"adelante", "izquierda", "atras", "derecha"}},
         {A, "Up / down", "Subir / bajar", {"saltar", "bajar"}},
         {ALL, "Look and aim", "Mirar y apuntar", {}},
+        {ALL, "Change viewpoint", "Cambiar perspectiva", {"perspectiva"}},
         {ALL, "Shoot", "Disparar", {"disparar"}},
         {ALL, "Aim", "Apuntar", {"apuntar"}},
         {ALL, "Change weapon", "Cambiar de arma", {"arma"}},

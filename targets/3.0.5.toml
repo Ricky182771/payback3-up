@@ -163,6 +163,16 @@ nota = "u8: se puede controlar (1 durante la partida)"
 refs = ["0x4c:a95d929ad96827cf#6", "0x54:f3b1823a8de3942b#5", "0x58:c13ced506c01b6b7#2"]
 addr = 0x5dd6a8
 
+[datos.kViewFoot]
+nota = "i32: perspectiva a pie en Opciones > Cámara"
+refs = ["0xd0:063b31734c22f3b8#4", "0x6248:f8e234e0b6347fe3#112"]
+addr = 0x4273fd4
+
+[datos.kViewVehicle]
+nota = "i32: perspectiva de vehículo en Opciones > Cámara"
+refs = ["0xd0:063b31734c22f3b8#9", "0x6248:f8e234e0b6347fe3#113"]
+addr = 0x4273fd0
+
 [datos.kRenderScale]
 nota = "f32: escala objetivo de la resolución dinámica"
 refs = ["0x68:bcba172bde5675d5#0", "assert:_PreRotateFollow#161", "0xc98:b93e5096234d6673#58"]
@@ -961,6 +971,24 @@ nota = "s8 y s9: giro de la cámara en este frame"
 destino = "-"
 ref = "0x2300:5a11234868ff0c81@4:e04ed9adbdf4abb2"
 addr = 0x255cc4
+
+[enganches.view_foot]
+nota = "el selector de cámara va a leer la perspectiva a pie"
+destino = "-"
+ref = "0xd0:063b31734c22f3b8@4:e45225cc2541223b"
+addr = 0x26bd94
+
+[enganches.view_seat]
+nota = "el selector va a leer la perspectiva que corresponde al asiento (x8)"
+destino = "-"
+ref = "0xd0:063b31734c22f3b8@4:34729f5586e754c0"
+addr = 0x26be14
+
+[enganches.view_vehicle]
+nota = "el selector de cámara va a leer la perspectiva de vehículo"
+destino = "-"
+ref = "0xd0:063b31734c22f3b8@4:a8d9bfa616a3a064"
+addr = 0x26be2c
 
 [enganches.ctl_walk]
 nota = "movimiento a pie: x13 objeto; destino: w13 - w11 = x, w10 - w12 = y, x8 tipo, x9 tKind, x16"

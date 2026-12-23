@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 #include "android/android.hpp"
 #include "guest_args.hpp"
@@ -45,6 +46,7 @@ extern bool (*hook_ctl_begin)(rt::Ctx*), (*hook_ctl_look)(rt::Ctx*), (*hook_ctl_
     (*hook_row_width)(rt::Ctx*), (*hook_row_begin)(rt::Ctx*), (*hook_menu_draw)(rt::Ctx*), (*hook_touch_limit)(rt::Ctx*), (*hook_pause_flat)(rt::Ctx*), (*hook_pause_tilted)(rt::Ctx*),
     (*hook_list_row_a)(rt::Ctx*), (*hook_list_row_b)(rt::Ctx*), (*hook_list_end)(rt::Ctx*), (*hook_map_icons)(rt::Ctx*), (*hook_map_icon_tap)(rt::Ctx*);
 extern bool (*hook_scene_scale)(rt::Ctx*), (*hook_scene_base)(rt::Ctx*), (*hook_swap_extent)(rt::Ctx*);
+extern bool (*hook_view_foot)(rt::Ctx*), (*hook_view_seat)(rt::Ctx*), (*hook_view_vehicle)(rt::Ctx*);
 
 namespace host {
 namespace {
@@ -276,6 +278,8 @@ std::map<std::string, Uint64> g_press;     // acciones recién pulsadas, hasta q
 uint64_t g_claxon_vehicle = 0;             // vehículo del último ctl_begin, para descartar pulsaciones al cambiar de vehículo
 float g_mouse_x = 0, g_mouse_y = 0;        // movimiento del ratón sin gastar
 int g_weapon_steps = 0;                    // cambios de arma sin gastar; negativos, hacia atrás
+unsigned g_view_steps = 0;
+Uint64 g_view_until = 0;
 struct {
     uint64_t object = 0;
     int32_t weapon = -1;
@@ -373,6 +377,19 @@ bool bound(bool key, const char* action, const std::string& name) {   // con g_i
     auto& v = binds(key, action);
     return std::find(v.begin(), v.end(), name) != v.end();
 }
+bool can_request_view() {
+    return !no_control() && !kb_visible() && !g_trade && !drop_panel();
+}
+void update_source(const std::string& source, float v) {   // con g_in_mu
+    const bool view_down = value("perspectiva") > 0.5f;
+    input_source(source, v);
+    if (!view_down && value("perspectiva") > 0.5f && can_request_view()) {
+        const Uint64 now = SDL_GetTicks();
+        if (now >= g_view_until) g_view_steps = 0;
+        ++g_view_steps;
+        g_view_until = now + 250;
+    }
+}
 // Solo mapa: todas las teclas y botones son del mapa. A es un dedo en el centro (mantenido, marca); la rueda y + - piden zoom.
 constexpr int kPinchA = 10, kPinchB = 11, kTapFinger = 12;   // dedos propios: el ratón es el 0, los reales del 1 al 8, la rueda el 9
 constexpr float kZoomStep = 0.2231f;                          // ln 1,25: un paso de rueda
@@ -404,7 +421,7 @@ void action_event(const Ev& e) {
     std::unique_lock<std::recursive_mutex> l(g_in_mu);
     if (capture_event(e)) return;
     if (e.type != Ev::AXIS || std::fabs(e.x) > 0.5f) g_pad_last = e.type == Ev::PAD || e.type == Ev::AXIS;
-    if (e.type == Ev::AXIS) { input_source(e.name, e.x); return; }
+    if (e.type == Ev::AXIS) { update_source(e.name, e.x); return; }
     if (e.type == Ev::MOUSE) { g_mouse_x += e.x, g_mouse_y += e.y; return; }
     const bool key = e.type == Ev::KEY;
     if (const char* b = e.down && drop_panel() ? drop_button((key ? "K:" : "P:") + e.name) : nullptr) {   // ni dispara, ni pausa, ni sube
@@ -412,7 +429,7 @@ void action_event(const Ev& e) {
         log(std::string("AIR DROP: ") + (std::strcmp(b, "drop_ok") ? "cancelar" : "pedir") + " con " + e.name);
         return;
     }
-    input_source((key ? "K:" : "P:") + e.name, (float)e.down);
+    update_source((key ? "K:" : "P:") + e.name, (float)e.down);
     if (g_map) { map_event(e, key); return; }
     if (!e.down) return;
     const bool wheel = key && e.name.rfind("Wheel ", 0) == 0, esc = e.name == (key ? "Escape" : "b");
@@ -429,9 +446,22 @@ void action_event(const Ev& e) {
         if (std::find(v.begin(), v.end(), e.name) == v.end()) continue;
         if (a == "arma") g_weapon_steps++;
         else if (a == "arma_anterior") g_weapon_steps--;
-        else if (a != "claxon") g_press[a] = SDL_GetTicks() + 250;
+        else if (a != "claxon" && a != "perspectiva") g_press[a] = SDL_GetTicks() + 250;
     }
-    if (pressed("pausa")) { l.unlock(); back(); }
+    if (pressed("pausa")) { g_view_steps = 0; l.unlock(); back(); }
+}
+
+// Cada rama lee el mismo ajuste que muestra Opciones > Cámara.
+bool change_view(rt::Ctx* c, uint64_t setting) {
+    std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    const unsigned steps = std::exchange(g_view_steps, 0);
+    if (!steps || SDL_GetTicks() >= g_view_until || !can_request_view()) return false;
+    const Mode mode = game_mode();
+    const bool foot = setting == g::kViewFoot;
+    if (mode == NONE || (foot && mode != FOOT) || (ask(c, g::fnScoped, 0) & 0xff)) return false;
+    const unsigned count = foot ? 2 : 3;
+    wr<uint32_t>(setting, (rd<uint32_t>(setting) % count + steps % count) % count);
+    return false;
 }
 
 // Los controles de este frame del juego.
@@ -494,6 +524,7 @@ bool ctl_begin(rt::Ctx* c) {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     Controls n;
     g_mode = n.mode = game_mode();
+    if (n.mode == NONE) g_view_steps = 0;
     const uint64_t o = n.mode != NONE ? player_object() : 0;
     const bool foot = n.mode == FOOT;
     const int32_t weapon = foot ? rt::ld<int32_t>(o + g::oWeapon) : -1;
@@ -1225,6 +1256,9 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     motion_methods();
     keyboard_methods();
     hook_ctl_begin = ctl_begin, hook_ctl_look = ctl_look, hook_ctl_camera = ctl_camera, hook_ctl_walk = ctl_walk;
+    hook_view_foot = [](rt::Ctx* c) { return change_view(c, g::kViewFoot); };
+    hook_view_seat = [](rt::Ctx* c) { return change_view(c, c->x[8] == rt::g_base + g::kViewVehicle ? g::kViewVehicle : g::kViewFoot); };
+    hook_view_vehicle = [](rt::Ctx* c) { return change_view(c, g::kViewVehicle); };
     hook_ctl_end = ctl_end, hook_ctl_tap = ctl_tap, hook_ctl_hold = ctl_hold, hook_ctl_seat = ctl_seat, hook_ctl_hud = ctl_hud;
     hook_ctl_siren_a = hook_ctl_siren_b = ctl_siren;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;
@@ -1345,6 +1379,7 @@ void input_release() {
         }
     }
     g_src.clear(), g_press.clear(), g_weapon_steps = 0;
+    g_view_steps = 0;
     cancel_release(false);
     g_mouse_x = g_mouse_y = 0;
 }
