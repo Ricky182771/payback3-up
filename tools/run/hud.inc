@@ -3,7 +3,7 @@
 //   * las frases que hablan de tocar la pantalla, con la tecla que toca;
 //   * Opciones > Controles: cambiar teclas y botones. Los menús del juego son tablas; aquí se le da otra.
 
-enum { WALK = 1, RIDE = 2, ANY = 3, MENU = 4 };   // cuándo vale cada acción: dos que no coinciden pueden compartir tecla
+enum { WALK = 1, RIDE = 2, ANY = WALK | RIDE, MENU = 4, PHOTO = 8 };   // las acciones de contextos distintos pueden compartir tecla
 struct Action { const char* name; int when; const char *en, *es; };
 const Action kActions[] = {
     {"adelante", ANY, "Forward", "Adelante"}, {"atras", ANY, "Back", "Atrás"},
@@ -18,11 +18,27 @@ const Action kActions[] = {
     {"extra1", RIDE, "Extra 1", "Extra 1"}, {"extra2", RIDE, "Extra 2", "Extra 2"}, {"extra3", RIDE, "Extra 3", "Extra 3"},
     {"reaparecer", RIDE, "Respawn (races)", "Reaparecer (carreras)"}, {"mapa", ANY, "Map", "Mapa"},
     {"solo_mapa", MENU, "Map only (pause)", "Solo mapa (pausa)"},
-    {"pausa", ANY, "Pause", "Pausa"}, {"ayuda", ANY, "Show controls", "Ver los controles"},
+    {"pausa", ANY, "Pause", "Pausa"}, {"ayuda", ANY | PHOTO, "Show controls", "Ver los controles"},
     {"cursor", ANY, "Free the mouse", "Soltar el ratón"},
     {"perspectiva", ANY, "Change viewpoint", "Cambiar perspectiva"},
     {"camara_izquierda", ANY, "Look left", "Mirar a la izquierda"}, {"camara_derecha", ANY, "Look right", "Mirar a la derecha"},
     {"camara_arriba", ANY, "Look up", "Mirar arriba"}, {"camara_abajo", ANY, "Look down", "Mirar abajo"},
+    {"foto_adelante", PHOTO, "Photo: forward", "Foto: adelante"}, {"foto_atras", PHOTO, "Photo: back", "Foto: atrás"},
+    {"foto_izquierda", PHOTO, "Photo: move left", "Foto: mover a la izquierda"},
+    {"foto_derecha", PHOTO, "Photo: move right", "Foto: mover a la derecha"},
+    {"foto_bajar", PHOTO, "Photo: descend", "Foto: bajar"}, {"foto_subir", PHOTO, "Photo: ascend", "Foto: subir"},
+    {"foto_rapido", PHOTO, "Photo: move faster", "Foto: movimiento rápido"}, {"foto_lento", PHOTO, "Photo: move slower", "Foto: movimiento lento"},
+    {"foto_mirar_izquierda", PHOTO, "Photo: look left", "Foto: mirar a la izquierda"},
+    {"foto_mirar_derecha", PHOTO, "Photo: look right", "Foto: mirar a la derecha"},
+    {"foto_mirar_arriba", PHOTO, "Photo: look up", "Foto: mirar arriba"}, {"foto_mirar_abajo", PHOTO, "Photo: look down", "Foto: mirar abajo"},
+    {"foto_zoom_mas", PHOTO, "Photo: zoom in", "Foto: acercar"}, {"foto_zoom_menos", PHOTO, "Photo: zoom out", "Foto: alejar"},
+    {"foto_ajuste_siguiente", PHOTO, "Photo: next adjustment", "Foto: ajuste siguiente"},
+    {"foto_ajuste_anterior", PHOTO, "Photo: previous adjustment", "Foto: ajuste anterior"},
+    {"foto_ajuste_mas", PHOTO, "Photo: increase adjustment", "Foto: aumentar ajuste"},
+    {"foto_ajuste_menos", PHOTO, "Photo: decrease adjustment", "Foto: reducir ajuste"},
+    {"foto_interfaz", PHOTO, "Photo: toggle interface", "Foto: mostrar u ocultar interfaz"},
+    {"foto_guardar", PHOTO, "Photo: save", "Foto: guardar"}, {"foto_salir", PHOTO, "Photo: exit", "Foto: salir"},
+    {"foto_cursor", PHOTO, "Photo: free the mouse", "Foto: soltar el ratón"},
 };
 constexpr int kN = (int)std::size(kActions);
 
@@ -282,6 +298,32 @@ void draw_key(rt::Ctx* c, float cx, float y, const char* action, const char* lab
     draw_text(c, cx, y, s.c_str(), 0xff101010, 1);
 }
 
+using HelpLines = std::vector<std::pair<std::string, std::string>>;
+
+void draw_help_lines(rt::Ctx* c, const HelpLines& lines, float fade, bool photo = false) {
+    const Scaled scaled(c, factor(&Config::help_scale));
+    const float n_rows = (float)lines.size();
+    const uint32_t alpha = (uint32_t)(fade * 255) << 24;
+    const auto [width, height] = photo ? photo_extent() : std::pair((float)device().width, (float)device().height);
+    float name = 0, key = 0, u = ui_scale();
+    for (auto& [n, k] : lines) name = std::max(name, text_width(c, n.c_str())), key = std::max(key, text_width(c, k.c_str()));
+    // En partida, queda a la derecha del minimapa y debajo de las armas y los botones del vehículo.
+    const float dp = u / g_factor, free_w = width - (photo ? 0 : kMapWidth * dp * g_now.map);
+    const float free_h = height - (photo ? 0 : 110 * dp * g_now.hud);
+    const float fit = std::min({1.0f, free_w / (name + key + 54 * u), free_h / (15 * u * n_rows + 34 * u)});
+    const Scaled fitted(c, g_factor * fit);
+    u *= fit;
+    const float row = 15 * u, w = (name + key) * fit + 30 * u, x1 = photo || g_preview ? 12 * u + w : width - 12 * u;
+    const float x0 = x1 - w, y1 = height - 12 * u, y0 = y1 - row * n_rows - 10 * u;
+    draw_box(c, x0, y0, x1, y1, (uint32_t)(fade * 160) << 24, (uint32_t)(fade * 160) << 24);
+    float y = y0 + 4 * u;
+    for (auto& [n, k] : lines) {
+        draw_text(c, x0 + 8 * u, y, n.c_str(), alpha | 0xffffff, 0);
+        draw_text(c, x1 - 8 * u, y, k.c_str(), alpha | 0x40cfff, 2);
+        y += row;
+    }
+}
+
 // ---- panel de controles: la primera vez que se entra en cada modo, y con la acción "ayuda"
 void draw_help(rt::Ctx* c) {
     constexpr int F = 1 << FOOT, S = 1 << STICK, A = 1 << FLY, D = 1 << DRIVE, P = 1 << (DRIVE + 1), ALL = F | S | A | D | P;   // P: pasajero
@@ -309,12 +351,11 @@ void draw_help(rt::Ctx* c) {
     };
     static Uint64 shown = 0;
     static int seen = 0;
-    const Scaled scaled(c, factor(&Config::help_scale));
     const Mode mode = game_mode();
     const int m = mode == FOOT && rt::ld<uint64_t>(player_object() + g::oVehicle) ? DRIVE + 1 : mode;
     const Uint64 now = SDL_GetTicks();
     Uint64 until;
-    std::vector<std::pair<std::string, std::string>> lines;
+    HelpLines lines;
     {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
         if (g_preview) until = rd<int32_t>(g::kMenuItem) == kRowHelpSize ? now + 1000 : 0;   // el deslizador de su tamaño
@@ -333,25 +374,7 @@ void draw_help(rt::Ctx* c) {
             if (k != "-") lines.emplace_back(tr(r.en, r.es), k);
         }
     }
-    const float fade = std::min(1.0f, (float)(until - now) / 500), n_rows = (float)lines.size();
-    const uint32_t alpha = (uint32_t)(fade * 255) << 24;
-    const auto [width, height] = std::pair((float)device().width, (float)device().height);
-    float name = 0, key = 0, u = ui_scale();
-    for (auto& [n, k] : lines) name = std::max(name, text_width(c, n.c_str())), key = std::max(key, text_width(c, k.c_str()));
-    // Entero en lo que queda libre: a la derecha del minimapa y bajo las armas y el bloque del vehículo (110 dp, medido).
-    const float dp = u / g_factor, free_w = width - kMapWidth * dp * g_now.map, free_h = height - 110 * dp * g_now.hud;
-    const float fit = std::min({1.0f, free_w / (name + key + 54 * u), free_h / (15 * u * n_rows + 34 * u)});
-    const Scaled fitted(c, g_factor * fit);
-    u *= fit;
-    const float row = 15 * u, w = (name + key) * fit + 30 * u, x1 = g_preview ? 12 * u + w : width - 12 * u;   // en la vista previa, donde no hay menú
-    const float x0 = x1 - w, y1 = height - 12 * u, y0 = y1 - row * n_rows - 10 * u;
-    draw_box(c, x0, y0, x1, y1, (uint32_t)(fade * 160) << 24, (uint32_t)(fade * 160) << 24);
-    float y = y0 + 4 * u;
-    for (auto& [n, k] : lines) {
-        draw_text(c, x0 + 8 * u, y, n.c_str(), alpha | 0xffffff, 0);
-        draw_text(c, x1 - 8 * u, y, k.c_str(), alpha | 0x40cfff, 2);
-        y += row;
-    }
+    draw_help_lines(c, lines, std::min(1.0f, (float)(until - now) / 500));
 }
 
 // ---- Opciones > Controles y Opciones > Gráficos

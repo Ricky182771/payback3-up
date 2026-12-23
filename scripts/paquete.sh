@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
-VER=0.8.3 REL=4
+VER=0.8.3 REL=5
 P="$BUILD/paquete" T="$TERCEROS"
 N="payback3-$VER" R="$BUILD/paquete/raiz/payback3-$VER"
 rm -rf "$P/raiz" "$P/rpmbuild"; mkdir -p "$R" "$P/rpmbuild"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}

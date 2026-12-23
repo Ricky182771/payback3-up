@@ -54,7 +54,7 @@ bool input_event(const SDL_Event& e);
 // Una vez por vuelta del hilo principal: guion y captura del ratón. Devuelve un HostEvent.
 int input_tick();
 void set_screen(SDL_Window* win, const Config& cfg);   // aplica cfg.screen; hilo principal
-void input_release();                          // suelta todo (pérdida de foco: los KEY_UP no llegan)
+void input_focus(bool on, bool scripted);      // suelta todo al perder el foco (los KEY_UP no llegan)
 
 // ---------------------------------------------------------------- audio.cpp
 void audio_init(const std::string& out);       // OpenSL falso -> SDL_AudioStream

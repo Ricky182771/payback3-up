@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 #include "android/android.hpp"
@@ -47,6 +48,8 @@ extern bool (*hook_ctl_begin)(rt::Ctx*), (*hook_ctl_look)(rt::Ctx*), (*hook_ctl_
     (*hook_list_row_a)(rt::Ctx*), (*hook_list_row_b)(rt::Ctx*), (*hook_list_end)(rt::Ctx*), (*hook_map_icons)(rt::Ctx*), (*hook_map_icon_tap)(rt::Ctx*);
 extern bool (*hook_scene_scale)(rt::Ctx*), (*hook_scene_base)(rt::Ctx*), (*hook_swap_extent)(rt::Ctx*);
 extern bool (*hook_view_foot)(rt::Ctx*), (*hook_view_seat)(rt::Ctx*), (*hook_view_vehicle)(rt::Ctx*);
+extern bool (*hook_photo_begin)(rt::Ctx*), (*hook_photo_look)(rt::Ctx*), (*hook_photo_move)(rt::Ctx*),
+    (*hook_photo_height)(rt::Ctx*), (*hook_photo_ui)(rt::Ctx*), (*hook_photo_help)(rt::Ctx*), (*hook_photo_capture_tap)(rt::Ctx*);
 
 namespace host {
 namespace {
@@ -58,6 +61,14 @@ SDL_Window* g_win = nullptr;
 bool g_playing = false;    // la entrada la pone un guion
 bool g_captured = false;   // ratón capturado: mueve la cámara
 std::string g_out;
+
+bool photo_mode();
+std::pair<float, float> photo_extent() {
+    const auto width = rt::ld<uint32_t, rt::M_RELAXED>(rt::g_base + g::kSwapchainExtent);
+    const auto height = rt::ld<uint32_t, rt::M_RELAXED>(rt::g_base + g::kSwapchainExtent + sizeof(width));
+    if (width && height) return {(float)width, (float)height};
+    return {(float)device().width, (float)device().height};
+}
 
 // ---------------------------------------------------------------- toques -> onTouchEventNative
 struct Finger { int id; float x, y; };          // píxeles del juego
@@ -88,7 +99,8 @@ void send_motion(int action) {
 }
 // down: 1 abajo, 0 arriba, -1 mueve. Coordenadas 0..1.
 void touch(int id, int down, float nx, float ny) {
-    float x = std::clamp(nx, 0.0f, 1.0f) * (float)(device().width - 1), y = std::clamp(ny, 0.0f, 1.0f) * (float)(device().height - 1);
+    const auto [width, height] = photo_mode() ? photo_extent() : std::pair((float)device().width, (float)device().height);
+    float x = std::clamp(nx, 0.0f, 1.0f) * (width - 1), y = std::clamp(ny, 0.0f, 1.0f) * (height - 1);
     auto it = std::find_if(g_fingers.begin(), g_fingers.end(), [&](auto& f) { return f.id == id; });
     if (down == 1 && it == g_fingers.end()) {
         g_fingers.push_back({id, x, y});
@@ -186,15 +198,22 @@ bool kb_visible() { std::lock_guard<std::mutex> l(g_kb.mu); return g_kb.visible;
 void action_event(const Ev& e);
 bool tap_to_continue(const Ev& e);
 bool map_button(float x, float y);
+bool photo_touch_allowed(int down);
 
 void apply(const Ev& e) {
     if (!activity().handle) return;
     switch (e.type) {
         case Ev::TOUCH:
+            if (photo_mode() && !photo_touch_allowed(e.down)) break;
             if (e.id == 0 && e.down == 1 && map_button(e.x, e.y)) break;
             touch(e.id, e.down, e.x, e.y);
             break;
-        case Ev::BACK: back(); break;
+        case Ev::BACK:
+            if (photo_mode()) {
+                action_event({Ev::KEY, 0, 1, 0, 0, "Escape"});
+                action_event({Ev::KEY, 0, 0, 0, 0, "Escape"});
+            } else back();
+            break;
         case Ev::TEXT: { std::lock_guard<std::mutex> l(g_kb.mu); kb_append(e.name); break; }
         case Ev::KEY:
             if (e.down && kb_visible()) {
@@ -235,12 +254,13 @@ bool tap_to_continue(const Ev& e) {
         return true;
     }
     if (name != "K:Return" && name != "K:Keypad Enter" && name != "P:a") return false;
-    if (!rt::g_base || rd<uint8_t>(g::kMenu) || rd<uint8_t>(g::kRunning) || rd<int32_t>(g::kPaused) > 0) return false;
+    if (!rt::g_base || photo_mode() || rd<uint8_t>(g::kMenu) || rd<uint8_t>(g::kRunning) || rd<int32_t>(g::kPaused) > 0) return false;
     held = name, touch(0, 1, 0.5f, 0.5f);
     log("toque para seguir con " + e.name);
     return true;
 }
-bool no_control() { return !rd<uint8_t>(g::kRunning) || rd<uint8_t>(g::kMenu) || rd<int32_t>(g::kPaused) > 0 || rd<int32_t>(g::kCine) > 0; }
+bool photo_mode() { return rt::g_base && rt::ld<uint8_t, rt::M_RELAXED>(rt::g_base + g::kPhotoActive); }
+bool no_control() { return !rd<uint8_t>(g::kRunning) || rd<uint8_t>(g::kMenu) || rd<int32_t>(g::kPaused) > 0 || rd<int32_t>(g::kCine) > 0 || photo_mode(); }
 // Paneles encima de la pausa (sus iconos de arriba a la izquierda): la lista (AIR DROP, BUY AMMO), el chat, la tienda de monedas y
 // otro aviso. Mientras hay uno, las flechas, Enter, Escape, el mando y la rueda son suyos y no del menú de debajo. El chat se
 // queda marcado al cerrar la pausa: solo cuenta con un menú abierto.
@@ -280,6 +300,7 @@ float g_mouse_x = 0, g_mouse_y = 0;        // movimiento del ratón sin gastar
 int g_weapon_steps = 0;                    // cambios de arma sin gastar; negativos, hacia atrás
 unsigned g_view_steps = 0;
 Uint64 g_view_until = 0;
+bool g_input_focused = true;               // con g_in_mu; sirve también para el foco simulado de los guiones
 struct {
     uint64_t object = 0;
     int32_t weapon = -1;
@@ -378,7 +399,7 @@ bool bound(bool key, const char* action, const std::string& name) {   // con g_i
     return std::find(v.begin(), v.end(), name) != v.end();
 }
 bool can_request_view() {
-    return !no_control() && !kb_visible() && !g_trade && !drop_panel();
+    return g_input_focused && !no_control() && !kb_visible() && !g_trade && !drop_panel();
 }
 void update_source(const std::string& source, float v) {   // con g_in_mu
     const bool view_down = value("perspectiva") > 0.5f;
@@ -417,19 +438,31 @@ bool map_button(float x, float y) {   // clic en el botón "Mapa" de la pausa
     return true;
 }
 
+#include "photo_input.inc"
+
 void action_event(const Ev& e) {
     std::unique_lock<std::recursive_mutex> l(g_in_mu);
-    if (capture_event(e)) return;
+    sync_photo_mode();
+    if (!g_photo.active && capture_event(e)) return;
     if (e.type != Ev::AXIS || std::fabs(e.x) > 0.5f) g_pad_last = e.type == Ev::PAD || e.type == Ev::AXIS;
-    if (e.type == Ev::AXIS) { update_source(e.name, e.x); return; }
-    if (e.type == Ev::MOUSE) { g_mouse_x += e.x, g_mouse_y += e.y; return; }
+    if (e.type == Ev::MOUSE) {
+        if (g_input_focused && (!g_photo.active || !value("foto_cursor")))
+            g_mouse_x += e.x, g_mouse_y += e.y;
+        return;
+    }
     const bool key = e.type == Ev::KEY;
+    const bool axis = e.type == Ev::AXIS;
+    const std::string source = axis ? e.name : (key ? "K:" : "P:") + e.name;
+    const float intensity = axis ? e.x : (float)e.down;
+    if (!ready_source(source, intensity)) return;
+    if (g_photo.active) { photo_source(source, intensity); return; }
+    if (axis) { update_source(source, intensity); return; }
     if (const char* b = e.down && drop_panel() ? drop_button((key ? "K:" : "P:") + e.name) : nullptr) {   // ni dispara, ni pausa, ni sube
         g_press[b] = SDL_GetTicks() + 250;
         log(std::string("AIR DROP: ") + (std::strcmp(b, "drop_ok") ? "cancelar" : "pedir") + " con " + e.name);
         return;
     }
-    update_source((key ? "K:" : "P:") + e.name, (float)e.down);
+    update_source(source, intensity);
     if (g_map) { map_event(e, key); return; }
     if (!e.down) return;
     const bool wheel = key && e.name.rfind("Wheel ", 0) == 0, esc = e.name == (key ? "Escape" : "b");
@@ -522,6 +555,7 @@ bool ctl_begin(rt::Ctx* c) {
     const float dt = std::min(0.05f, (float)(SDL_GetTicksNS() - last) / 1e9f);
     last = SDL_GetTicksNS();
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    sync_photo_mode();
     Controls n;
     g_mode = n.mode = game_mode();
     if (n.mode == NONE) g_view_steps = 0;
@@ -1259,6 +1293,9 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     hook_view_foot = [](rt::Ctx* c) { return change_view(c, g::kViewFoot); };
     hook_view_seat = [](rt::Ctx* c) { return change_view(c, c->x[8] == rt::g_base + g::kViewVehicle ? g::kViewVehicle : g::kViewFoot); };
     hook_view_vehicle = [](rt::Ctx* c) { return change_view(c, g::kViewVehicle); };
+    hook_photo_begin = photo_begin, hook_photo_look = photo_look, hook_photo_move = photo_move;
+    hook_photo_height = photo_height, hook_photo_ui = photo_ui, hook_photo_help = photo_help;
+    hook_photo_capture_tap = photo_capture_tap;
     hook_ctl_end = ctl_end, hook_ctl_tap = ctl_tap, hook_ctl_hold = ctl_hold, hook_ctl_seat = ctl_seat, hook_ctl_hud = ctl_hud;
     hook_ctl_siren_a = hook_ctl_siren_b = ctl_siren;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;
@@ -1366,8 +1403,13 @@ bool input_event(const SDL_Event& e) {
     return true;
 }
 
-void input_release() {
+void input_focus(bool on, bool scripted) {
+    if (g_playing && !scripted) return;
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    g_input_focused = on;
+    if (on) return;
+    sync_photo_mode();
+    if (g_photo.active) clear_photo_input();
     // Un gatillo retenido puede seguir enviando valores al recuperar el foco.
     if (g_release.object) for (const char* action : {"disparar", "acelerar"}) {
         for (const std::string& bind : binds(false, action)) {
@@ -1386,8 +1428,13 @@ void input_release() {
 
 // Jugando, el ratón es la cámara (capturado); con un menú, un aviso o "cursor" pulsado vuelve a ser el puntero.
 static void update_capture() {
-    bool want = !g_playing && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS) && activity().handle && last_mode() != NONE;
-    if (want) { std::lock_guard<std::recursive_mutex> l(g_in_mu); want = value("cursor") == 0 && !g_trade; }
+    bool want = false;
+    {
+        std::lock_guard<std::recursive_mutex> l(g_in_mu);
+        sync_photo_mode();
+        if (!g_playing && g_input_focused && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS) && activity().handle)
+            want = g_photo.active ? value("foto_cursor") == 0 : last_mode() != NONE && value("cursor") == 0 && !g_trade;
+    }
     if (want == g_captured) return;
     if (!SDL_SetWindowRelativeMouseMode(g_win, want)) { log(std::string("ratón capturado: ") + SDL_GetError()); return; }
     g_captured = want;

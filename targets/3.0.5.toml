@@ -53,6 +53,11 @@ nota = "cuánto reduce la mira el giro de la cámara"
 sig = "0x58:a1515b3a4daeddf7"
 addr = 0x38df10
 
+[functions.fnPhotoExit]
+nota = "salida del modo Foto, vuelve a la pausa"
+sig = "0x1e0:9146675dfe218687"
+addr = 0x1f02d8
+
 [functions.fnMenuUntilt]
 nota = "punto de la pantalla -> punto del menú inclinado (float*, float*)"
 sig = "0x90:d473d9293d7068c5"
@@ -172,6 +177,61 @@ addr = 0x4273fd4
 nota = "i32: perspectiva de vehículo en Opciones > Cámara"
 refs = ["0xd0:063b31734c22f3b8#9", "0x6248:f8e234e0b6347fe3#113"]
 addr = 0x4273fd0
+
+[datos.kPhotoActive]
+nota = "u8: modo Foto abierto"
+refs = ["0x1fc:55b42e1d2580c306#0", "0x1e0:9146675dfe218687#0"]
+addr = 0x2f54640
+
+[datos.kPhotoDirty]
+nota = "u8: cambio de ajuste que requiere redibujar la escena"
+refs = ["0x17d4:3a712d9629a88508#14", "0x17d4:3a712d9629a88508#26"]
+addr = 0x2f54643
+
+[datos.kPhotoSettings]
+nota = "u8: panel de ajustes en Foto"
+refs = ["0x17d4:3a712d9629a88508#31", "0x17d4:3a712d9629a88508#32"]
+addr = 0x2f54644
+
+[datos.kPhotoRequest]
+nota = "i32: 0 sin captura, 1 compartir, 2 guardar"
+refs = ["0x1e0:9146675dfe218687#32", "0x17d4:3a712d9629a88508#13"]
+addr = 0x2f54668
+
+[datos.kPhotoStillFrames]
+nota = "i32: frames de cámara quieta antes de leer la foto"
+refs = ["0x1fc:55b42e1d2580c306#11", "0x17d4:3a712d9629a88508#143"]
+addr = 0x2f5466c
+
+[datos.kPhotoYaw]
+nota = "f32: rotación horizontal de Foto"
+refs = ["0x1e0:9146675dfe218687#5", "0x17d4:3a712d9629a88508#71"]
+addr = 0x2f54678
+
+[datos.kPhotoPitch]
+nota = "f32: inclinación vertical de Foto"
+refs = ["0x1e0:9146675dfe218687#3", "0x17d4:3a712d9629a88508#82"]
+addr = 0x2f54680
+
+[datos.kPhotoAdjustments]
+nota = "i32[4]: exposición, zoom, inclinación lateral y viñeta"
+refs = ["0x1fc:55b42e1d2580c306#39", "0x17d4:3a712d9629a88508#8"]
+addr = 0x2f549a0
+
+[datos.kPhotoSliders]
+nota = "cuatro filas de i32: frase, mínimo y máximo de cada ajuste"
+refs = ["0x17d4:3a712d9629a88508#49", "0x17d4:3a712d9629a88508#65"]
+addr = 0x6dd78
+
+[datos.kPhotoSaving]
+nota = "u8: JNI guarda la foto"
+refs = ["0x54:ffaf8cd61053019f/1/2#1", "0x58:02234125f2517083/1/2#1"]
+addr = 0x5f25a4
+
+[datos.kPhotoSharing]
+nota = "u8: JNI comparte la foto"
+refs = ["0x54:ffaf8cd61053019f/0/2#1", "0x58:02234125f2517083/0/2#1"]
+addr = 0x5f25a8
 
 [datos.kRenderScale]
 nota = "f32: escala objetivo de la resolución dinámica"
@@ -989,6 +1049,58 @@ nota = "el selector de cámara va a leer la perspectiva de vehículo"
 destino = "-"
 ref = "0xd0:063b31734c22f3b8@4:a8d9bfa616a3a064"
 addr = 0x26be2c
+
+[puntos.rPhotoWidgetsDone]
+nota = "fin del dibujo de los controles de Foto"
+ref = "0x17d4:3a712d9629a88508@4:25a9c2bc86560d3f"
+addr = 0x1f1cfc
+
+[puntos.rPhotoTouchCamera]
+nota = "tras los botones de Foto, antes de procesar los dedos"
+ref = "0x17d4:3a712d9629a88508@4:46872b6a09295782"
+addr = 0x1f0ba0
+
+[enganches.photo_begin]
+nota = "entrada al frame de Foto; true tras ejecutar su salida nativa"
+destino = "ret"
+ref = "0x17d4:3a712d9629a88508@4:fdabc1f6800fcf96"
+addr = 0x1f067c
+
+[enganches.photo_look]
+nota = "tras la rotación táctil; w22 indica que cambió la vista"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:e961de3a48a6464f"
+addr = 0x1f10b8
+
+[enganches.photo_move]
+nota = "s1 avance, s3 lateral, antes de calcular el desplazamiento local"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:5d59193c20dcded4"
+addr = 0x1f1154
+
+[enganches.photo_height]
+nota = "s11 desplazamiento vertical, antes de la prueba de colisión"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:cf7f0225260882f9"
+addr = 0x1f11b0
+
+[enganches.photo_ui]
+nota = "empieza el dibujo de la interfaz de Foto"
+destino = "rPhotoWidgetsDone"
+ref = "0x17d4:3a712d9629a88508@4:cd34779ad38f9ce8"
+addr = 0x1f1798
+
+[enganches.photo_help]
+nota = "tras activar el dibujo de los controles de Foto"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:b675cf1d9bc973b3"
+addr = 0x1f1834
+
+[enganches.photo_capture_tap]
+nota = "botón Guardar o Compartir, antes de solicitar otra captura"
+destino = "rPhotoTouchCamera"
+ref = "0x17d4:3a712d9629a88508@4:560a35bca3a8f803"
+addr = 0x1f1db8
 
 [enganches.ctl_walk]
 nota = "movimiento a pie: x13 objeto; destino: w13 - w11 = x, w10 - w12 = y, x8 tipo, x9 tKind, x16"
