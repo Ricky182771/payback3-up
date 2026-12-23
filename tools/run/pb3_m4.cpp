@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
     rt::android::reserve_low_fds();
     std::string out = argv[4];
     int timeout = argc > 5 ? std::atoi(argv[5]) : 60;
-    setenv("TZ", "UTC", 1);
+    rt::set_guest_localtime_utc();
     setenv("PB3_STOP", "", 0);   // sin parada salvo que se pida
     // memoria_mb y limite_mb: sus valores por defecto y el porqué, en config.cpp.
     host::Config cfg;

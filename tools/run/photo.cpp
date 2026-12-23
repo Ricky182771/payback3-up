@@ -90,7 +90,7 @@ fs::path write_png(const fs::path& folder, const std::string& stamp, const Photo
     image.version = PNG_IMAGE_VERSION;
     image.width = photo.width;
     image.height = photo.height;
-    image.format = PNG_FORMAT_RGBA;
+    image.format = PNG_FORMAT_RGB;
 #if defined(_WIN32)
     FILE* file = _wfopen(tmp.file.c_str(), L"wb");
 #else
@@ -112,10 +112,17 @@ fs::path write_png(const fs::path& folder, const std::string& stamp, const Photo
 }
 
 std::string photo_stamp() {
-    SDL_Time now;
     SDL_DateTime dt;
+#if defined(_WIN32)
+    SYSTEMTIME local;
+    GetLocalTime(&local);
+    dt = {.year = local.wYear, .month = local.wMonth, .day = local.wDay,
+          .hour = local.wHour, .minute = local.wMinute, .second = local.wSecond};
+#else
+    SDL_Time now;
     if (!SDL_GetCurrentTime(&now) || !SDL_TimeToDateTime(now, &dt, true))
         throw std::runtime_error(SDL_GetError());
+#endif
     char name[64];
     std::snprintf(name, sizeof(name), "Payback3_%04d%02d%02d_%02d%02d%02d",
                   dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
@@ -123,7 +130,14 @@ std::string photo_stamp() {
 }
 
 fs::path save_photo(Photo& photo) {
-    for (size_t i = 3; i < photo.pixels.size(); i += 4) photo.pixels[i] = 255;
+    // Compacta la copia RGBA en el hilo de guardado, conservando los valores RGB.
+    size_t rgb = 0;
+    for (size_t rgba = 0; rgba < photo.pixels.size(); rgba += 4) {
+        photo.pixels[rgb++] = photo.pixels[rgba];
+        photo.pixels[rgb++] = photo.pixels[rgba + 1];
+        photo.pixels[rgb++] = photo.pixels[rgba + 2];
+    }
+    photo.pixels.resize(rgb);
     const auto stamp = photo_stamp();
     const auto fallback = path_from_utf8(paths().internal_data) / "fotos";
     if (const char* folder = SDL_GetUserFolder(SDL_FOLDER_PICTURES)) {

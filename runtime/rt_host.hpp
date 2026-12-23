@@ -22,6 +22,7 @@ extern const size_t g_import_count;
 using Shim = void (*)(Ctx*);
 Shim find_shim(const std::string& name);         // nullptr si no está implementado
 void* find_data_import(const std::string& name); // objetos de datos importados (__sF, stderr...)
+void set_guest_localtime_utc();                 // antes de ejecutar código invitado, conserva UTC en su localtime()
 
 // Carga el .so: reserva memoria (alineada a 16 KB, o en fixed_base si != 0), copia los PT_LOAD,
 // aplica RELR + RELA + JMPREL y resuelve imports. Deja g_base apuntando a la imagen.
