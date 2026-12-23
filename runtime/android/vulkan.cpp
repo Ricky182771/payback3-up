@@ -25,6 +25,7 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>   // también en el PC: el juego usa sus estructuras
 #include <vulkan/vk_enum_string_helper.h>
+#include <vulkan/utility/vk_format_utils.h>
 
 #include <algorithm>
 #include <array>
@@ -727,7 +728,7 @@ uint64_t sp_vkGetDeviceQueue(uint64_t* a, void* f) {
 }
 
 // ---------------------------------------------------------------- swapchain
-struct Swap { VkFormat fmt; VkExtent2D ext; std::vector<VkImage> images; };
+struct Swap { VkFormat fmt; VkExtent2D ext; uint32_t layers; std::vector<VkImage> images; };
 std::map<VkSwapchainKHR, Swap> g_swaps;
 std::set<VkImage> g_swap_images;
 VkFormat g_remap_from = VK_FORMAT_UNDEFINED, g_remap_to = VK_FORMAT_UNDEFINED;   // formato fijo no soportado -> soportado
@@ -838,7 +839,7 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
                                                     render.width, render.height, ci.imageExtent.width, ci.imageExtent.height));
         }
         std::lock_guard<std::mutex> l(g_mu);
-        g_swaps[handle] = {ci.imageFormat, ci.imageExtent, std::move(real_images)};
+        g_swaps[handle] = {ci.imageFormat, ci.imageExtent, ci.imageArrayLayers, std::move(real_images)};
         if (!scaled.images.empty()) {
             g_scaled_peak = std::max(g_scaled_peak, g_scaled_bytes);
             for (const auto& img : scaled.images) {
@@ -853,27 +854,25 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
 uint64_t sp_vkDestroySwapchainKHR(uint64_t* a, void* f) {
     const auto device_handle = reinterpret_cast<VkDevice>(a[0]);
     const auto handle = (VkSwapchainKHR)a[1];
-    if (upscale_requested()) {
-        ScaledSwap scaled;
-        {
-            std::lock_guard<std::mutex> lock(g_mu);
-            if (auto it = g_scaled_swaps.find(handle); it != g_scaled_swaps.end()) {
-                scaled = std::move(it->second);
-                g_scaled_swaps.erase(it);
-                for (const auto& img : scaled.images) {
-                    g_scaled_images.erase(img.image);
-                    g_swap_images.erase(img.image);
-                }
-            }
-            if (auto it = g_swaps.find(handle); it != g_swaps.end()) {
-                for (auto img : it->second.images) g_swap_images.erase(img);
-                g_swaps.erase(it);
+    ScaledSwap scaled;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (auto it = g_scaled_swaps.find(handle); it != g_scaled_swaps.end()) {
+            scaled = std::move(it->second);
+            g_scaled_swaps.erase(it);
+            for (const auto& img : scaled.images) {
+                g_scaled_images.erase(img.image);
+                g_swap_images.erase(img.image);
             }
         }
-        if (!scaled.images.empty()) {
-            R<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(device_handle);
-            destroy_scaled_swap(device_handle, scaled);
+        if (auto it = g_swaps.find(handle); it != g_swaps.end()) {
+            for (auto img : it->second.images) g_swap_images.erase(img);
+            g_swaps.erase(it);
         }
+    }
+    if (!scaled.images.empty()) {
+        R<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")(device_handle);
+        destroy_scaled_swap(device_handle, scaled);
     }
     FWD(f, PFN_vkDestroySwapchainKHR)(device_handle, handle, nullptr);
     return 0;
@@ -1023,11 +1022,13 @@ uint64_t sp_vkCreateImage(uint64_t* a, void* f) {
     VkResult r = FWD(f, PFN_vkCreateImage)(reinterpret_cast<VkDevice>(a[0]), ci, nullptr, reinterpret_cast<VkImage*>(a[3]));
     if (r == VK_SUCCESS) {   // lo que ocupa de verdad en este driver (con ASTC emulado, mucho más que en el móvil)
         VkMemoryRequirements mr;
-        R<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(reinterpret_cast<VkDevice>(a[0]), *reinterpret_cast<VkImage*>(a[3]), &mr);
+        const auto image = *reinterpret_cast<VkImage*>(a[3]);
+        R<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(reinterpret_cast<VkDevice>(a[0]), image, &mr);
         std::lock_guard<std::mutex> l(g_mu);
         auto& g = g_img_agg[ci->format];
-        dump_image(*reinterpret_cast<VkImage*>(a[3]), *ci);
-        if (AstcFmt af = astc_fmt(asked); af.bw) g_tex[(VkImage)ld<uint64_t>(a[3])] = {*ci, af};
+        dump_image(image, *ci);
+        if (AstcFmt af = astc_fmt(asked); af.bw) g_tex[image] = {*ci, af};
+        if (ci->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) g_copy_sources[image] = {ci->format, ci->arrayLayers};
         g.bytes += mr.size, g.maxone = std::max<uint64_t>(g.maxone, mr.size);
     }
     return RES(r);

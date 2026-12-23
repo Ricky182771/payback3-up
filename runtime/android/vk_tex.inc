@@ -17,6 +17,8 @@
 
 struct TexImg { VkImageCreateInfo ci; AstcFmt af; };
 std::map<VkImage, TexImg> g_tex;   // imágenes que el juego creó como ASTC (con g_mu)
+struct CopySource { VkFormat format; uint32_t layers; };
+std::map<VkImage, CopySource> g_copy_sources;   // formato real de las imágenes TRANSFER_SRC (con g_mu)
 
 // ---------------------------------------------------------------- registro
 struct TexPend { std::string line; const uint8_t* p; size_t n; uint64_t h; };
@@ -54,7 +56,11 @@ std::string buf_name(VkBuffer b, uint8_t** map) {
 std::string tex_head(const char* what) { return fmt("%.0f\t%x\t%s\t", since_oncreate_ms(), (unsigned)(uint64_t)pthread_self() >> 8 & 0xfffff, what); }
 std::string sub_str(const VkImageSubresourceLayers& s, const VkOffset3D& o) { return fmt("mip %u capa %u+%u (%d,%d)", s.mipLevel, s.baseArrayLayer, s.layerCount, o.x, o.y); }
 
-void tex_forget(VkImage i) { std::lock_guard<std::mutex> l(g_mu); g_tex.erase(i); }
+void tex_forget(VkImage i) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_tex.erase(i);
+    g_copy_sources.erase(i);
+}
 
 // ---------------------------------------------------------------- conversión
 struct TexTmp { VkBuffer buf; VkDeviceMemory mem; uint64_t size; };
@@ -469,9 +475,60 @@ void tex_unexpected(const char* what, VkImage i) {
     if (tex_mode() != TEX_DRIVER && g_tex.count(i)) vlog(std::string("TEXTURAS: operación no prevista: ") + what), g_tex_n.lost++;
     if (g_tex.count(i) && texlog()) tex_line(tex_head(what) + tex_name(i) + "\t\t\t");
 }
+CopySource copy_source(VkImage image) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (auto it = g_copy_sources.find(image); it != g_copy_sources.end()) return it->second;
+    for (const auto& [handle, swap] : g_swaps) {
+        if (std::find(swap.images.begin(), swap.images.end(), image) != swap.images.end()) return {swap.fmt, swap.layers};
+        if (auto scaled = g_scaled_swaps.find(handle); scaled != g_scaled_swaps.end()) {
+            for (const auto& render : scaled->second.images)
+                if (render.image == image) return {swap.fmt, 1};
+        }
+    }
+    return {};
+}
+VkDeviceSize copy_buffer_span(CopySource source, const VkBufferImageCopy& region) {
+    const auto& sub = region.imageSubresource;
+    VkFormat format = source.format;
+    if (sub.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) format = VK_FORMAT_S8_UINT;
+    else if (vkuFormatIsMultiplane(format)) format = vkuFindMultiplaneCompatibleFormat(format, static_cast<VkImageAspectFlagBits>(sub.aspectMask));
+    else if (format == VK_FORMAT_D16_UNORM_S8_UINT) format = VK_FORMAT_D16_UNORM;
+    else if (format == VK_FORMAT_D24_UNORM_S8_UINT) format = VK_FORMAT_X8_D24_UNORM_PACK32;
+    else if (format == VK_FORMAT_D32_SFLOAT_S8_UINT) format = VK_FORMAT_D32_SFLOAT;
+
+    const auto block = vkuFormatTexelBlockExtent(format);
+    const VkDeviceSize bytes = vkuFormatTexelBlockSize(format);
+    const auto blocks = [](VkDeviceSize texels, uint32_t block_extent) { return (texels + block_extent - 1) / block_extent; };
+    const auto& extent = region.imageExtent;
+    const VkDeviceSize row = blocks(std::max(region.bufferRowLength, extent.width), block.width) * bytes;
+    const VkDeviceSize slice = blocks(std::max(region.bufferImageHeight, extent.height), block.height) * row;
+    const uint32_t layers = sub.layerCount == VK_REMAINING_ARRAY_LAYERS ? source.layers - sub.baseArrayLayer : sub.layerCount;
+    // El último bloque escrito, sin el relleno que pueda quedar después de él.
+    return (blocks(extent.depth, block.depth) * layers - 1) * slice
+         + (blocks(extent.height, block.height) - 1) * row + blocks(extent.width, block.width) * bytes;
+}
 uint64_t sp_vkCmdCopyImageToBuffer(uint64_t* a, void* f) {
-    tex_unexpected("CopyImageToBuffer", (VkImage)a[1]);
-    FWD(f, PFN_vkCmdCopyImageToBuffer)(reinterpret_cast<VkCommandBuffer>(a[0]), (VkImage)a[1], (VkImageLayout)a[2], (VkBuffer)a[3], (uint32_t)a[4], reinterpret_cast<const VkBufferImageCopy*>(a[5]));
+    const auto cb = reinterpret_cast<VkCommandBuffer>(a[0]);
+    const auto image = (VkImage)a[1];
+    const auto buffer = (VkBuffer)a[3];
+    const auto count = (uint32_t)a[4];
+    const auto* regions = reinterpret_cast<const VkBufferImageCopy*>(a[5]);
+    tex_unexpected("CopyImageToBuffer", image);
+    const auto source = copy_source(image);
+    if (source.format != VK_FORMAT_UNDEFINED && count) {
+        VkBufferMemoryBarrier single;
+        std::vector<VkBufferMemoryBarrier> multiple(count > 1 ? count : 0);
+        auto* barriers = count == 1 ? &single : multiple.data();
+        // El juego reutiliza los destinos de lectura entre envíos a la misma cola.
+        for (uint32_t i = 0; i < count; ++i) {
+            barriers[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, nullptr, VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+                           buffer, regions[i].bufferOffset, copy_buffer_span(source, regions[i])};
+        }
+        R<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                                            0, 0, nullptr, count, barriers, 0, nullptr);
+    }
+    FWD(f, PFN_vkCmdCopyImageToBuffer)(cb, image, (VkImageLayout)a[2], buffer, count, regions);
     return 0;
 }
 uint64_t sp_vkCmdBlitImage(uint64_t* a, void* f) {
