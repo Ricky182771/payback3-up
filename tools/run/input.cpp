@@ -50,6 +50,7 @@ extern bool (*hook_scene_scale)(rt::Ctx*), (*hook_scene_base)(rt::Ctx*), (*hook_
 extern bool (*hook_view_foot)(rt::Ctx*), (*hook_view_seat)(rt::Ctx*), (*hook_view_vehicle)(rt::Ctx*);
 extern bool (*hook_photo_begin)(rt::Ctx*), (*hook_photo_look)(rt::Ctx*), (*hook_photo_move)(rt::Ctx*),
     (*hook_photo_height)(rt::Ctx*), (*hook_photo_ui)(rt::Ctx*), (*hook_photo_help)(rt::Ctx*), (*hook_photo_capture_tap)(rt::Ctx*);
+extern bool (*hook_photo_share_wait)(rt::Ctx*);
 
 namespace host {
 namespace {
@@ -551,6 +552,7 @@ void redo_terrain() {   // en cada frame con control
 
 // FUN_0034b91c, entrada: se toma una foto de lo pulsado para todo el frame.
 bool ctl_begin(rt::Ctx* c) {
+    photo_complete(c);
     static Uint64 last = SDL_GetTicksNS();
     const float dt = std::min(0.05f, (float)(SDL_GetTicksNS() - last) / 1e9f);
     last = SDL_GetTicksNS();
@@ -1296,6 +1298,7 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     hook_photo_begin = photo_begin, hook_photo_look = photo_look, hook_photo_move = photo_move;
     hook_photo_height = photo_height, hook_photo_ui = photo_ui, hook_photo_help = photo_help;
     hook_photo_capture_tap = photo_capture_tap;
+    hook_photo_share_wait = [](rt::Ctx*) { return photo_writing_share(); };
     hook_ctl_end = ctl_end, hook_ctl_tap = ctl_tap, hook_ctl_hold = ctl_hold, hook_ctl_seat = ctl_seat, hook_ctl_hud = ctl_hud;
     hook_ctl_siren_a = hook_ctl_siren_b = ctl_siren;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;

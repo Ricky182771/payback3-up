@@ -232,6 +232,7 @@ int main(int argc, char** argv) {
     rt::android::set_vk_platform(&plat);
     rt::android::set_host_pump(pump);
     host::input_init(cfg, g_win, out);
+    host::photo_init();
     // El juego los vuelve a pedir cuando cambia el tamaño; la tabla de jni.cpp se queda con los del arranque.
     rt::android::set_java_method("ANDROID_getScreenDensity ()F", [](auto&) { return rt::android::JavaResult{rt::android::device().density(), ""}; });
     rt::android::set_java_method("ANDROID_getScreenPPI ()F", [](auto&) { return rt::android::JavaResult{(double)rt::android::device().dpi, ""}; });
@@ -278,6 +279,7 @@ int main(int argc, char** argv) {
     uint64_t r = rt::call(c, rt::g_base + rt::export_addr("JNI_OnLoad"), rt::jni_vm(), 0);
     rt::trace_note("carga: JNI_OnLoad = " + std::to_string((uint32_t)r));
     rt::android::set_before_exit([](const std::string& o) {
+        host::photo_wait();
         rt::write_counts((o + "/counts.tsv").c_str());
         std::ofstream(o + "/audio.txt") << host::audio_report();
         std::fprintf(stderr, "[bc7] caché: %s\n", g_tex_cache->report().c_str());

@@ -62,6 +62,9 @@ struct JavaArg { int64_t i = 0; double d = 0; std::string s; };
 struct JavaResult { double num = 0; std::string str; };
 using JavaMethod = std::function<JavaResult(const std::vector<JavaArg>&)>;
 void set_java_method(const std::string& key, JavaMethod f);
+// Vista prestada por el invitado. Cualquier copia debe hacerse durante la llamada Java.
+struct JavaBuffer { const uint8_t* data = nullptr; size_t size = 0; };
+JavaBuffer java_buffer(uint64_t ref);
 
 // ---------------------------------------------------------------- ALooper (looper.cpp)
 // El hilo principal (el "hilo UI" de Android) ya tiene looper antes de onCreate.

@@ -1102,6 +1102,17 @@ destino = "rPhotoTouchCamera"
 ref = "0x17d4:3a712d9629a88508@4:560a35bca3a8f803"
 addr = 0x1f1db8
 
+[puntos.rPhotoShareWaitDone]
+nota = "después de esperar a que se cierre el panel de compartir de Android"
+ref = "0x248:ce7353996dfed058@4:4c0d92bb82e18d13"
+addr = 0x32a0bc
+
+[enganches.photo_share_wait]
+nota = "en PC, el PNG de Compartir se escribe en segundo plano sin abrir el panel de Android"
+destino = "rPhotoShareWaitDone"
+ref = "0x248:ce7353996dfed058@4:6eeff67e7b074b3b"
+addr = 0x32a098
+
 [enganches.ctl_walk]
 nota = "movimiento a pie: x13 objeto; destino: w13 - w11 = x, w10 - w12 = y, x8 tipo, x9 tKind, x16"
 destino = "walk_to"

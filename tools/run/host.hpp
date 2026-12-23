@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+namespace rt { struct Ctx; }
+
 namespace host {
 
 // ---------------------------------------------------------------- config.cpp: ~/.config/payback3/port.toml
@@ -55,6 +57,12 @@ bool input_event(const SDL_Event& e);
 int input_tick();
 void set_screen(SDL_Window* win, const Config& cfg);   // aplica cfg.screen; hilo principal
 void input_focus(bool on, bool scripted);      // suelta todo al perder el foco (los KEY_UP no llegan)
+
+// ---------------------------------------------------------------- photo.cpp
+void photo_init();
+bool photo_writing_share();
+void photo_complete(rt::Ctx* c);                // en el hilo del juego
+void photo_wait();                             // al cerrar, antes de _Exit
 
 // ---------------------------------------------------------------- audio.cpp
 void audio_init(const std::string& out);       // OpenSL falso -> SDL_AudioStream

@@ -82,6 +82,7 @@ void photo_adjust(int adjustment, int step) {
 }
 
 bool photo_begin(rt::Ctx* c) {
+    photo_complete(c);
     std::unique_lock<std::recursive_mutex> l(g_in_mu);
     sync_photo_mode();
     g_photo_camera = {};
