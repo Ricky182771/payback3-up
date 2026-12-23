@@ -76,6 +76,25 @@ gave 0 differences over 2^21 inputs per libm function, and 0 for `rand`, `rand_r
 - A GPU job over about 2 s makes the kernel reset the GPU. `gpu_bench` never submits more than 4 Mtexels at once.
 - The Vulkan validation layers report two errors that come from the game's own calls: `VUID-vkCmdDraw-None-09600` and a write-after-write hazard between two copies.
 
+### Render resolution
+
+At `escala_render = 1.0`, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
+With an explicit scale, the port allows window resizing and disables the graphics profile's cap on the guest's base resolution.
+Below `1.0`, a hook fixes the input to `AGAPI_SetDynamicResolution` to retain the selected scene scale throughout play.
+The game quantizes the viewport size. Its TAA and prepasses run at sizes derived from that viewport, while the final composition and HUD use the full window.
+Some render targets retain their full-size allocations even with a smaller viewport.
+
+Above `1.0`, the guest sees the scaled dimensions rounded to even pixels. Its scene runs at the full guest size. The port keeps the real swapchain
+at the SDL surface size and supplies equally formatted, optimally tiled device-local render images to the guest. At presentation it waits on the
+game's render semaphores, blits with linear filtering to the acquired swapchain image and presents with a semaphore associated with that image.
+Presentation fences from `VK_EXT_swapchain_maintenance1` allow the port to release that semaphore when the swapchain is retired.
+The real swapchain retains its negotiated color space. The guest's density scales with its height so that HUD controls retain their window size.
+SDL mouse positions are normalized in window coordinates before conversion to guest pixels.
+
+The port checks graphics and presentation support, including presentation fences, the format's blit features, Vulkan extent limits and allocation results when it creates the scaled images.
+The guest receives the real extent and resumes its automatic scene resolution if the scaled images cannot be used. This check covers swapchain creation.
+Later allocations by the game still follow its normal Vulkan error handling.
+
 ## 7. Metadata: no Ghidra on the user's machine
 
 `targets/<version>.toml` identifies functions, data, fields and hooks by **signatures** (hashes of masked code) and stores the resolved addresses. `targets/<version>.meta`

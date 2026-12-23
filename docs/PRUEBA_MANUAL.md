@@ -92,6 +92,17 @@ En una partida, con la pausa abierta (Esc). El botón MAPA de la pausa lleva al 
 | 7.6 | Con mando: Y entra; stick izquierdo, gatillos, stick derecho; A corta en un icono y A mantenida; B. | Mueve, acerca (RT, stick arriba) y aleja (LT); A elige lo del centro y mantenida marca un destino; B vuelve. La línea de abajo cambia a los botones del mando. |
 | 7.7 | Cambia en Opciones > Controles la tecla de "Solo mapa (pausa)" y el tamaño del HUD y de la ayuda. | El botón muestra la tecla nueva y cambia de tamaño con el HUD; la línea de controles, con la ayuda. F1 enseña la tecla nueva. |
 
+## 8. Escala de render
+
+Cierra el juego antes de cambiar `[ventana] escala_render` en `port.toml`. Para comparar, usa la misma escena y conserva `[interfaz]`.
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 8.1 | Compara `0.75` y `1.0` en una persecución. | A `0.75` la escena se renderiza con menos píxeles y el HUD conserva su nitidez. |
+| 8.2 | Abre una ventana de 1366×768 con `1.4`. En la casa inicial revisa los bordes al mover la cámara. | El registro indica el tamaño de render, cerca de 1080p, y el de la ventana. La imagen ocupa toda la ventana. |
+| 8.3 | Con `0.75` y `1.4`, cambia el tamaño de ventana, entra y sal de pantalla completa, minimiza y restaura. | La imagen vuelve a ocupar toda la ventana. Los clics físicos siguen acertando al HUD, al mapa y al menú tras cada cambio. |
+| 8.4 | Prueba `2.0` con una ventana de 640×360 antes de aumentar el tamaño. | Si Vulkan rechaza las imágenes escaladas, el registro indica el motivo y el juego sigue con escala `1.0`. |
+
 ## Tabla para apuntar
 
 ```
@@ -140,4 +151,8 @@ Mando (modelo o "ninguno"):
 | 7.5 |           |       |
 | 7.6 |           |       |
 | 7.7 |           |       |
+| 8.1 |           |       |
+| 8.2 |           |       |
+| 8.3 |           |       |
+| 8.4 |           |       |
 ```
