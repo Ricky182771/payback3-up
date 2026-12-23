@@ -28,6 +28,7 @@
 #include <png.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -50,6 +51,8 @@ namespace {
 SDL_Window* g_win = nullptr;
 bool g_pause_on_blur = true;
 int g_dpi = 0;   // el de port.toml; 0: según el tamaño
+float g_render_scale = 1.0f;
+std::atomic<uint64_t> g_window_pixels{0};
 
 // La superficie se crea desde el hilo del juego (T0.1, donde Android la crearía). En Wayland y X11,
 // SDL_Vulkan_CreateSurface solo llama a vkCreate{Wayland,Xlib}SurfaceKHR con los handles de la
@@ -62,7 +65,26 @@ uint64_t create_surface(uint64_t instance) {
     }
     return (uint64_t)s;
 }
-void window_size(uint32_t* w, uint32_t* h) { *w = (uint32_t)rt::android::device().width; *h = (uint32_t)rt::android::device().height; }
+void window_size(uint32_t* w, uint32_t* h) {
+    if (g_render_scale <= 1.0f) {
+        *w = static_cast<uint32_t>(rt::android::device().width.load());
+        *h = static_cast<uint32_t>(rt::android::device().height.load());
+        return;
+    }
+    const uint64_t pixels = g_window_pixels.load();
+    *w = static_cast<uint32_t>(pixels >> 32);
+    *h = static_cast<uint32_t>(pixels);
+}
+void render_size(uint32_t w, uint32_t h) {
+    const uint64_t pixels = g_window_pixels.load();
+    const int physical_w = static_cast<int>(pixels >> 32), physical_h = static_cast<int>(static_cast<uint32_t>(pixels));
+    if (!physical_w || !physical_h || !w || !h) return;
+    const int dpi = g_dpi ? g_dpi : host::dpi_for(physical_w, physical_h);
+    rt::android::Device& dev = rt::android::device();
+    dev.dpi = static_cast<int>(std::lround(dpi * static_cast<double>(h) / physical_h));
+    dev.width = static_cast<int>(w);
+    dev.height = static_cast<int>(h);
+}
 void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) {
     png_image img{};
     img.version = PNG_IMAGE_VERSION;
@@ -73,8 +95,14 @@ void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rg
 }
 void update_size() {
     int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(g_win, &w, &h);
-    if (w <= 0 || h <= 0) return;
+    if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return;
+    if (g_render_scale > 1.0f) {
+        const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
+        if (g_window_pixels.exchange(pixels) == pixels) return;
+        const auto scaled = [](int size) { return 2 * static_cast<uint32_t>(std::lround(size * static_cast<double>(g_render_scale) / 2)); };
+        render_size(scaled(w), scaled(h));
+        return;
+    }
     rt::android::Device& d = rt::android::device();
     d.dpi = g_dpi ? g_dpi : host::dpi_for(w, h);   // antes que el tamaño: el juego lo relee al ver que este cambia
     d.width = w, d.height = h;
@@ -103,6 +131,7 @@ int pump() {
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true); break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false); break;
                 case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: update_size(); break;
+                case SDL_EVENT_WINDOW_RESTORED: if (g_render_scale != 1.0f) update_size(); break;
                 default: break;
             }
         }
@@ -168,6 +197,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     g_pause_on_blur = cfg.pause_on_focus_loss;
+    g_render_scale = cfg.render_scale;
 
     // Vulkan antes que SDL: con texturas = "astc_emulado", vk_require_astc tiene que estar puesto cuando se carga el driver.
     rt::android::vk_load();
@@ -178,7 +208,9 @@ int main(int argc, char** argv) {
     g_dpi = cfg.dpi;
     dev.language = cfg.locale.substr(0, 2);
     dev.country = cfg.locale.substr(3);
-    g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, SDL_WINDOW_VULKAN);
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN;
+    if (cfg.render_scale != 1.0f) flags |= SDL_WINDOW_RESIZABLE;
+    g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, flags);
     if (!g_win) { std::fprintf(stderr, "[sdl] SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     if (cfg.screen != host::WINDOWED) host::set_screen(g_win, cfg), SDL_SyncWindow(g_win);
     update_size();
@@ -188,6 +220,8 @@ int main(int argc, char** argv) {
     for (Uint32 i = 0; i < n; i++) plat.instance_extensions.push_back(ex[i]);
     plat.create_surface = create_surface;
     plat.window_size = window_size;
+    plat.render_size = render_size;
+    plat.render_scale = cfg.render_scale;
     plat.save_png = save_png;
     plat.rewrite_surface = true;
     plat.convert_texture = convert_texture;
@@ -216,7 +250,9 @@ int main(int argc, char** argv) {
     if (cfg.audio) host::audio_init(out);
     std::string exs;
     for (auto& e : plat.instance_extensions) exs += " " + e;
-    std::fprintf(stderr, "[sdl] vídeo %s, ventana %ux%u píxeles, extensiones:%s\n", SDL_GetCurrentVideoDriver(), (unsigned)dev.width, (unsigned)dev.height, exs.c_str());
+    uint32_t window_width, window_height;
+    window_size(&window_width, &window_height);
+    std::fprintf(stderr, "[sdl] vídeo %s, ventana %ux%u píxeles, extensiones:%s\n", SDL_GetCurrentVideoDriver(), window_width, window_height, exs.c_str());
 
     if (!std::getenv("PB3_NOTRACE")) {
         rt::trace_start(out);

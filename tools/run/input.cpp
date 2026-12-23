@@ -44,6 +44,7 @@ extern bool (*hook_ctl_begin)(rt::Ctx*), (*hook_ctl_look)(rt::Ctx*), (*hook_ctl_
     (*hook_hud_a)(rt::Ctx*), (*hook_hud_b)(rt::Ctx*), (*hook_minimap)(rt::Ctx*), (*hook_minimap_hit)(rt::Ctx*), (*hook_vehicle)(rt::Ctx*),
     (*hook_row_width)(rt::Ctx*), (*hook_row_begin)(rt::Ctx*), (*hook_menu_draw)(rt::Ctx*), (*hook_touch_limit)(rt::Ctx*), (*hook_pause_flat)(rt::Ctx*), (*hook_pause_tilted)(rt::Ctx*),
     (*hook_list_row_a)(rt::Ctx*), (*hook_list_row_b)(rt::Ctx*), (*hook_list_end)(rt::Ctx*), (*hook_map_icons)(rt::Ctx*), (*hook_map_icon_tap)(rt::Ctx*);
+extern bool (*hook_scene_scale)(rt::Ctx*), (*hook_scene_base)(rt::Ctx*), (*hook_swap_extent)(rt::Ctx*);
 
 namespace host {
 namespace {
@@ -1232,6 +1233,24 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     hook_row_width = row_width, hook_row_begin = row_begin, hook_menu_draw = menu_draw, hook_touch_limit = touch_limit, hook_pause_flat = hook_pause_tilted = pause_button;
     hook_list_row_a = list_row_a, hook_list_row_b = list_row_b, hook_list_end = list_end;
     hook_map_icons = map_icons, hook_map_icon_tap = map_icon_tap;
+    if (cfg.render_scale != 1.0f) {
+        hook_scene_scale = [](rt::Ctx* c) {
+            if (const float scale = vk_fixed_scene_scale(); scale > 0) rt::set_scalar<float>(c->vr[0], scale);
+            return false;
+        };
+        hook_scene_base = [](rt::Ctx* c) {
+            if (vk_fixed_scene_scale() > 0) c->x[0] = 0;
+            return false;
+        };
+    }
+    if (cfg.render_scale > 1.0f) hook_swap_extent = [](rt::Ctx*) {
+        uint32_t w, h;
+        if (vk_take_swap_extent(w, h)) {
+            wr<uint32_t>(g::kSwapchainExtent, w);
+            wr<uint32_t>(g::kSwapchainExtent + sizeof(w), h);
+        }
+        return false;
+    };
     if (const char* p = std::getenv("PB3_INPUT_PLAY"); p && *p) {
         struct stat sb{};
         g_play_fifo = stat(p, &sb) == 0 && S_ISFIFO(sb.st_mode);

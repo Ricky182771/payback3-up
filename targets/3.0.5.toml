@@ -164,9 +164,14 @@ refs = ["0x4c:a95d929ad96827cf#6", "0x54:f3b1823a8de3942b#5", "0x58:c13ced506c01
 addr = 0x5dd6a8
 
 [datos.kRenderScale]
-nota = "f32: escala de la resolución dinámica (1 = la de la ventana)"
+nota = "f32: escala objetivo de la resolución dinámica"
 refs = ["0x68:bcba172bde5675d5#0", "assert:_PreRotateFollow#161", "0xc98:b93e5096234d6673#58"]
 addr = 0x5d7ebc
+
+[datos.kSwapchainExtent]
+nota = "u32 x 2: tamaño elegido al crear la swapchain"
+refs = ["0xb0:53f520d7c52b6734#0", "assert:AGAPI_AndroidWindowRestored#27", "assert:AGAPI_InitSwapChain#9"]
+addr = 0x2597650
 
 [datos.kMenu]
 nota = "u8: hay un menú encima"
@@ -926,6 +931,24 @@ nota = "entrada de la función que saca los controles de los toques"
 destino = "-"
 ref = "0x2300:5a11234868ff0c81@4:fdabc1f6800fcf96"
 addr = 0x254388
+
+[enganches.scene_scale]
+nota = "al entrar en el ajuste de resolución interna, recibe el factor en s0"
+destino = "-"
+ref = "assert:AGAPI_SetDynamicResolution@4:4bdacd4e5d55585f"
+addr = 0x16c0d8
+
+[enganches.scene_base]
+nota = "w0 activa el límite de resolución base al aplicar el perfil gráfico"
+destino = "-"
+ref = "0x60:692eedc5566cc34e@4:91153ea7c6349a8a"
+addr = 0x10cd4c
+
+[enganches.swap_extent]
+nota = "tras crear la swapchain, antes de utilizar sus dimensiones"
+destino = "-"
+ref = "assert:AGAPI_InitSwapChain@4:399a9608f3f7ea20"
+addr = 0x1785ec
 
 [enganches.ctl_look]
 nota = "antes de aplicar la cámara"

@@ -81,6 +81,8 @@ struct VkPlatform {
     std::vector<std::string> instance_extensions;   // sustituyen a VK_KHR_android_surface (vacío: se deja)
     uint64_t (*create_surface)(uint64_t instance) = nullptr;   // VkSurfaceKHR, o 0 si falla
     void (*window_size)(uint32_t* w, uint32_t* h) = nullptr;
+    void (*render_size)(uint32_t w, uint32_t h) = nullptr;
+    float render_scale = 1.0f;
     void (*save_png)(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) = nullptr;
     bool rewrite_surface = false;   // currentExtent/transform/compositeAlpha/presentMode a lo del PC
     // Texturas ASTC en un driver que no las tiene (M6, vk_tex.inc). Pasa una región de w x h píxeles, en bloques ASTC de
@@ -92,6 +94,8 @@ struct VkPlatform {
     size_t tex_decode_bytes = 0, tex_encode_bytes = 0, tex_lut_bytes = 0;
 };
 void set_vk_platform(const VkPlatform* p);
+float vk_fixed_scene_scale();
+bool vk_take_swap_extent(uint32_t& w, uint32_t& h);
 void vk_shot(const std::string& name);   // captura del siguiente frame en OUT/foto_<name>.png
 void vk_tex_swap();   // calidad (PB3_TEXTURAS=rgba8 y PB3_TEX_AB=1): cambia las texturas por su versión BC7, y al revés
 void vk_load();                     // setenv vk_require_astc (según PB3_TEXTURAS) y dlopen de libvulkan (antes que SDL)
