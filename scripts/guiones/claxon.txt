@@ -1,0 +1,58 @@
+# Ejecutar con PB3_PAUSE=0 y con los controles por defecto, desde un perfil de prueba vacío.
+# En la primera misión, subir al camión y comprobar la bocina mantenida con H y L3.
+# Las marcas delimitan los tramos para comprobar el audio y el icono. Las esperas verifican la pausa y la liberación al perder el foco.
+0 espera u8 kMenu == 1 150
+0 espera i32 kMenuAnim == 256 30
+0.5 tecla abajo Return
+0.7 tecla arriba Return
+1.0 espera i32 kMenuAnim == 256 10
+0.2 tecla abajo Return
+0.3 tecla arriba Return
+0.4 espera u8 kMenu == 0 30
+0 espera u8 kMenu == 1 120
+0 espera i32 kMenuAnim == 256 10
+0.5 tecla abajo Down
+0.6 tecla arriba Down
+0.8 tecla abajo Return
+0.9 tecla arriba Return
+1 espera u8 kMenu == 0 30
+0 espera u8 kRunning == 1 60
+3 marca juego
+3 espera u8 kRunning == 1 5
+0.2 tecla abajo W
+0.2 tecla abajo D
+0.55 tecla arriba D
+1.75 tecla arriba W
+2.2 tecla abajo E
+2.3 tecla arriba E
+4.0 marca teclado
+4.1 tecla abajo H
+5.6 tecla arriba H
+6.0 marca mando
+6.1 boton abajo leftstick
+7.6 boton arriba leftstick
+8.0 marca pausa
+8.1 tecla abajo H
+8.5 tecla abajo Escape
+8.7 tecla arriba Escape
+9.0 espera u8 kMenu == 1 10
+0 espera i32 kMenuAnim == 256 10
+0.3 tecla abajo Escape
+0.5 tecla arriba Escape
+0.8 espera u8 kMenu == 0 10
+0.6 tecla arriba H
+1.0 marca foco
+1.1 tecla abajo H
+1.1 tecla abajo W
+1.5 espera i32 kPedal < 0 5
+0.5 foco no
+0.8 espera i32 kPedal == 0 5
+0.1 espera u8 kMenu == 0 5
+0.3 foco si
+0.8 tecla arriba H
+0.8 tecla arriba W
+1.0 marca segunda_pulsacion
+1.1 tecla abajo H
+1.6 tecla arriba H
+2.0 marca fin_claxon
+2.1 fin

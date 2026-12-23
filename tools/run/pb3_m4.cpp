@@ -87,6 +87,8 @@ int pump() {
     // Orden de Android al irse a segundo plano: onPause y después el foco; al volver, al revés. El audio
     // se corta en cuanto se va el foco y vuelve con él.
     auto focus = [](bool on) {
+        if (!on) host::input_release();
+        if (!g_pause_on_blur) return;
         if (on) { next.push_back(HOST_RESUME); next.push_back(HOST_FOCUS_ON); }
         else { next.push_back(HOST_PAUSE); next.push_back(HOST_FOCUS_OFF); }
         host::audio_suspend(!on);
@@ -98,8 +100,8 @@ int pump() {
             switch (e.type) {
                 case SDL_EVENT_QUIT:
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: host::audio_suspend(true); return HOST_CLOSE;
-                case SDL_EVENT_WINDOW_FOCUS_GAINED: if (g_pause_on_blur) focus(true); break;
-                case SDL_EVENT_WINDOW_FOCUS_LOST: host::input_release(); if (g_pause_on_blur) focus(false); break;
+                case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true); break;
+                case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false); break;
                 case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: update_size(); break;
                 default: break;
             }
@@ -111,6 +113,7 @@ int pump() {
         if (r == HOST_FOCUS_ON || r == HOST_FOCUS_OFF) focus(r == HOST_FOCUS_ON);   // "foco" del guion
         else return r;
     }
+    if (next.empty()) return HOST_NONE;
     int r = next.front();
     next.pop_front();
     return r;

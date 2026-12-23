@@ -38,6 +38,7 @@
 // Puntos de enganche en el código del juego ([enganches] de targets/<versión>.toml); los define recomp/all/table.cpp, en generated/<versión>/.
 extern bool (*hook_ctl_begin)(rt::Ctx*), (*hook_ctl_look)(rt::Ctx*), (*hook_ctl_camera)(rt::Ctx*), (*hook_ctl_walk)(rt::Ctx*),
     (*hook_ctl_end)(rt::Ctx*), (*hook_ctl_tap)(rt::Ctx*), (*hook_ctl_hold)(rt::Ctx*), (*hook_ctl_seat)(rt::Ctx*), (*hook_ctl_hud)(rt::Ctx*),
+    (*hook_ctl_siren_a)(rt::Ctx*), (*hook_ctl_siren_b)(rt::Ctx*),
     (*hook_weapon_next)(rt::Ctx*), (*hook_weapon_prev)(rt::Ctx*), (*hook_ctl_hud_end)(rt::Ctx*), (*hook_ctl_trade)(rt::Ctx*),
     (*hook_menu_item)(rt::Ctx*), (*hook_phrase)(rt::Ctx*), (*hook_ctl_popup)(rt::Ctx*), (*hook_load)(rt::Ctx*), (*hook_menu_graphics)(rt::Ctx*),
     (*hook_hud_a)(rt::Ctx*), (*hook_hud_b)(rt::Ctx*), (*hook_minimap)(rt::Ctx*), (*hook_minimap_hit)(rt::Ctx*), (*hook_vehicle)(rt::Ctx*),
@@ -269,6 +270,7 @@ Mode last_mode() { return no_control() ? NONE : g_mode.load(); }   // para el hi
 std::recursive_mutex g_in_mu;
 std::map<std::string, float> g_src;        // "K:W" y "P:a" = 0/1; "leftx" = -1..1
 std::map<std::string, Uint64> g_press;     // acciones recién pulsadas, hasta que el juego las atienda o caduquen
+uint64_t g_claxon_vehicle = 0;             // vehículo del último ctl_begin, para descartar pulsaciones al cambiar de vehículo
 float g_mouse_x = 0, g_mouse_y = 0;        // movimiento del ratón sin gastar
 int g_weapon_steps = 0;                    // cambios de arma sin gastar; negativos, hacia atrás
 int g_trade_scroll = 0;                    // pasos de rueda en el panel de munición
@@ -303,6 +305,11 @@ float value(const char* action) {   // con g_in_mu
         if (a > 0.15f) v = std::max(v, std::min(1.0f, half ? (a - 0.15f) / 0.8f : a));
     }
     return v;
+}
+void input_source(const std::string& source, float v) {   // con g_in_mu
+    const bool claxon_up = g_claxon_vehicle && !no_control() && value("claxon") == 0;
+    g_src[source] = v;
+    if (claxon_up && value("claxon") != 0) g_press["claxon"] = SDL_GetTicks() + 250;
 }
 bool pressed(const char* action) {   // con g_in_mu; la pulsación se gasta
     auto it = g_press.find(action);
@@ -357,7 +364,7 @@ void action_event(const Ev& e) {
     std::unique_lock<std::recursive_mutex> l(g_in_mu);
     if (capture_event(e)) return;
     if (e.type != Ev::AXIS || std::fabs(e.x) > 0.5f) g_pad_last = e.type == Ev::PAD || e.type == Ev::AXIS;
-    if (e.type == Ev::AXIS) { g_src[e.name] = e.x; return; }
+    if (e.type == Ev::AXIS) { input_source(e.name, e.x); return; }
     if (e.type == Ev::MOUSE) { g_mouse_x += e.x, g_mouse_y += e.y; return; }
     const bool key = e.type == Ev::KEY;
     if (const char* b = e.down && drop_panel() ? drop_button((key ? "K:" : "P:") + e.name) : nullptr) {   // ni dispara, ni pausa, ni sube
@@ -365,7 +372,7 @@ void action_event(const Ev& e) {
         log(std::string("AIR DROP: ") + (std::strcmp(b, "drop_ok") ? "cancelar" : "pedir") + " con " + e.name);
         return;
     }
-    g_src[(key ? "K:" : "P:") + e.name] = (float)e.down;
+    input_source((key ? "K:" : "P:") + e.name, (float)e.down);
     if (g_map) { map_event(e, key); return; }
     if (!e.down) return;
     const bool wheel = key && e.name.rfind("Wheel ", 0) == 0, esc = e.name == (key ? "Escape" : "b");
@@ -382,7 +389,7 @@ void action_event(const Ev& e) {
         if (std::find(v.begin(), v.end(), e.name) == v.end()) continue;
         if (a == "arma") g_weapon_steps++;
         else if (a == "arma_anterior") g_weapon_steps--;
-        else g_press[a] = SDL_GetTicks() + 250;
+        else if (a != "claxon") g_press[a] = SDL_GetTicks() + 250;
     }
     if (pressed("pausa")) { l.unlock(); back(); }
 }
@@ -445,6 +452,10 @@ bool ctl_begin(rt::Ctx* c) {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     Controls n;
     g_mode = n.mode = game_mode();
+    const uint64_t o = n.mode != NONE ? player_object() : 0;
+    const uint64_t vehicle = n.mode != FOOT ? o : 0;
+    if (vehicle != g_claxon_vehicle) g_press.erase("claxon");
+    g_claxon_vehicle = vehicle;
     if (n.mode != NONE) {
         redo_terrain();
         const bool foot = n.mode == FOOT;
@@ -459,7 +470,7 @@ bool ctl_begin(rt::Ctx* c) {
         // El juego resta este giro: en sus unidades, positivo es a la izquierda y hacia arriba.
         n.yaw = -(g_mouse_x * s + (value("camara_derecha") - value("camara_izquierda")) * k);
         n.pitch = -(g_mouse_y * s * (g_cfg.mouse_invert ? -1 : 1) + (value("camara_abajo") - value("camara_arriba")) * k);
-        const uint64_t o = player_object(), type = rt::ld<uint64_t>(o + g::oType);
+        const uint64_t type = rt::ld<uint64_t>(o + g::oType);
         bool aim = value("apuntar") > 0.3f || (foot && value("frenar") > 0.3f);   // el otro gatillo: freno o apuntar
         // A pie no se dispara con las manos ocupadas (FUN_0038a2b8); en vehículo se apunta si se puede sacar el arma.
         if (foot && rt::ld<uint8_t>(o + g::oBusy)) n.fire = aim = false;
@@ -724,16 +735,25 @@ bool ctl_tap(rt::Ctx* c) {
     c->x[0] = key;
     return true;
 }
-// El claxon (FUN_002fd37c: "¿lo están tocando?"); en los vehículos con sirena, la enciende y la apaga.
+// Ambos dibujos consultan si se mantiene el botón. El juego decide después si conmuta la sirena.
+constexpr uint64_t kClaxonKey = 0x101;   // el byte bajo responde al juego y el alto identifica la entrada del PC
 bool ctl_hold(rt::Ctx* c) {
-    const bool horn = (caller(c) == g::rHorn || caller(c) == g::rSiren) && game_mode() != NONE;
-    if (horn && !g_hidden_row) seen(c, "claxon"), key_under(c, "claxon");
+    const uint64_t from = caller(c);
+    const bool active = (from == g::rSiren || from == g::rHorn) && game_mode() != NONE;
+    if (active && !g_hidden_row) seen(c, "claxon"), key_under(c, "claxon");
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
-    if (horn && !g_preview) pressed("claxon");
-    const bool key = horn && !g_preview && value("claxon") != 0;
+    const bool key = active && !g_preview && value("claxon") != 0;
     if (!key && !g_hidden_row && !g_preview) return false;
-    c->x[0] = key;
+    c->x[0] = key ? kClaxonKey : 0;
     return true;
+}
+// El juego ya eligió conmutar. Sustituye el estado mantenido del PC por una pulsación y conserva los toques.
+bool ctl_siren(rt::Ctx* c) {
+    std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    const bool key = !g_preview && g_claxon_vehicle && !no_control() && g_claxon_vehicle == player_object()
+                  && rd<int32_t>(g::kTapPending) != 0 && pressed("claxon");
+    if (key || c->x[0] == kClaxonKey) c->x[0] = key;
+    return false;
 }
 // DisplayControls acaba de calcular el brillo de los controles táctiles (stick, flechas, pedal, disparo, salto).
 bool ctl_hud(rt::Ctx* c) {
@@ -1116,6 +1136,7 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     keyboard_methods();
     hook_ctl_begin = ctl_begin, hook_ctl_look = ctl_look, hook_ctl_camera = ctl_camera, hook_ctl_walk = ctl_walk;
     hook_ctl_end = ctl_end, hook_ctl_tap = ctl_tap, hook_ctl_hold = ctl_hold, hook_ctl_seat = ctl_seat, hook_ctl_hud = ctl_hud;
+    hook_ctl_siren_a = hook_ctl_siren_b = ctl_siren;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;
     hook_menu_item = menu_item, hook_phrase = phrase, hook_ctl_popup = ctl_popup, hook_load = load, hook_menu_graphics = menu_graphics;
     hook_hud_a = hud_a, hook_hud_b = hud_b, hook_minimap = minimap, hook_minimap_hit = minimap_hit, hook_vehicle = vehicle;

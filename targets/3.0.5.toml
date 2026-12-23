@@ -912,6 +912,18 @@ destino = "ret"
 ref = "0x1e8:94d43f7302453b73@4:3f9f3194a536eadf"
 addr = 0x205944
 
+[enganches.ctl_siren_a]
+nota = "rama de conmutación de la sirena desde rHorn (w0: botón)"
+destino = "-"
+ref = "0x1a94:370de3f690840bdb@4:82767523fd33e6e1"
+addr = 0x20c704
+
+[enganches.ctl_siren_b]
+nota = "rama de conmutación de la sirena desde rSiren (w0: botón)"
+destino = "-"
+ref = "0x1a94:370de3f690840bdb@4:f3edd81f5543cb39"
+addr = 0x20d368
+
 [enganches.ctl_seat]
 nota = "lo lejos del toque que está un icono del mundo"
 destino = "ret"
