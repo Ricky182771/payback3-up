@@ -25,7 +25,7 @@ pon 644 "$BIONIC_SO" usr/lib64/payback3/libbionic.so    # AArch64: la imagen de 
 pon 644 runtime/recomp_rt.hpp usr/share/payback3/include/recomp_rt.hpp
 pon 644 "targets/$TARGET.meta" "usr/share/payback3/targets/$TARGET.meta"
 for f in apk meta; do pon 644 "tools/py/$f.py" "usr/share/payback3/py/$f.py"; done
-pon 644 tools/lanzador/protocolo.py usr/share/payback3/py/protocolo.py
+for f in protocolo ventana; do pon 644 "tools/lanzador/$f.py" "usr/share/payback3/py/$f.py"; done
 echo "$VER-$REL" > "$P/VERSION"; pon 644 "$P/VERSION" usr/share/payback3/VERSION
 # port.toml por defecto: el de config.cpp con ventana sin bordes, la versión del paquete y el idioma del sistema (lo pone el lanzador).
 python3 -I - tools/run/config.cpp "$P/port.toml" <<'EOF'

@@ -32,6 +32,8 @@ Requires:       mesa-vulkan-drivers
 # El lanzador.
 Requires:       python3
 Requires:       zenity
+Requires:       gtk4 >= 4.10
+Requires:       python3-gobject
 
 %description
 Lanzador, recompilador y runtime de Payback 3 UP, el port no oficial de Payback 3 para Linux x86-64. La primera vez pide el APK del juego (el del usuario,

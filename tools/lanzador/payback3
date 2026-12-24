@@ -6,6 +6,7 @@ versión que el port sabe recompilar, lo prepara en este equipo y abre el juego.
 Nada del juego viene en el paquete: todo sale de tu APK.
 
   payback3 [APK]          prepara lo que falte y juega (con APK: usa ese, aunque ya hubiera otro preparado)
+  payback3 --lanzador [APK] abre la ventana para comprobar requisitos, preparar y jugar
   payback3 --version      versión del port y del juego que admite
   payback3 --reconstruir  vuelve a recompilar el juego y a repasar la caché de texturas
   payback3 --limpiar      borra lo generado; pregunta antes de tocar partidas y configuración
@@ -999,4 +1000,12 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--lanzador-interno"]:
         import protocolo
         sys.exit(protocolo.main(sys.modules[__name__], sys.argv[2:]))
+    if sys.argv[1:2] == ["--lanzador"]:
+        if len(sys.argv) > 3:
+            sys.exit("Uso: payback3 --lanzador [APK o carpeta]")
+        try:
+            import ventana
+        except (ImportError, ValueError):
+            sys.exit("El lanzador gráfico necesita GTK 4 y PyGObject. En Fedora: sudo dnf install gtk4 python3-gobject")
+        sys.exit(ventana.main(os.path.realpath(__file__), sys.argv[2] if len(sys.argv) == 3 else None))
     sys.exit(main(sys.argv[1:]))

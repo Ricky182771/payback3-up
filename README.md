@@ -46,7 +46,7 @@ An x86-64 CPU with AVX2 and FMA, a GPU with Vulkan and BC7 textures, and these F
 ```sh
 sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
   SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools \
-  libvorbis-devel opusfile-devel taglib-devel
+  libvorbis-devel opusfile-devel taglib-devel gtk4 python3-gobject
 ```
 
 Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs:
@@ -87,6 +87,13 @@ scripts/build.sh                              # builds the port and creates ./pa
 None of this needs the game files. If the download is interrupted, run `scripts/terceros.sh` again: it keeps what was already complete.
 
 ## Usage
+
+Open **Payback 3 UP** from the applications menu or run `./payback3 --lanzador`. The window checks CPU, Vulkan, compiler, memory and disk space.
+Choose a local APK, a .apks or .xapk archive, or a folder of split APKs, then select **Preparar**. Use **Cancelar** to stop and **Reanudar**
+to continue from the last completed work, even after reopening the window. Once preparation finishes, select **Jugar**. Use **Ver registro**
+to read the latest failure log.
+
+The terminal launcher still prepares the game and starts it in one command:
 
 ```sh
 ./payback3 ~/payback3-apk                     # first time: prepares the game, then opens it
