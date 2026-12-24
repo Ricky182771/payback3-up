@@ -38,14 +38,18 @@ from functools import cache
 from pathlib import Path
 
 
-def ejecutar_hijo(padre, orden):
-    # El supervisor y la herramienta comparten grupo, incluso si clang abre el enlazador.
-    signal.signal(signal.SIGTERM, lambda *_: os.killpg(os.getpgrp(), signal.SIGKILL))
+def vigilar_padre(padre):
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
     if os.getppid() != padre:
-        return 130
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+def ejecutar_hijo(padre, orden):
+    # El supervisor y la herramienta comparten grupo, incluso si clang abre el enlazador.
+    signal.signal(signal.SIGTERM, lambda *_: os.killpg(os.getpgrp(), signal.SIGKILL))
+    vigilar_padre(padre)
     return subprocess.call(orden)
 
 
@@ -992,4 +996,7 @@ def error_terminal(ui, e):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--lanzador-interno"]:
+        import protocolo
+        sys.exit(protocolo.main(sys.modules[__name__], sys.argv[2:]))
     sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,207 @@
+"""Protocolo local, versión 1. Una operación por proceso y un objeto JSON por línea de stdout.
+
+estado no escribe. requisitos publica estado y comprobaciones. preparar acepta una ruta
+opcional y conserva la selección hasta extraerla. jugar exige una instalación lista.
+SIGTERM cancela la preparación. fin cierra la operación con el estado actual.
+"""
+import json
+import os
+import shutil
+import sys
+import time
+import traceback
+from contextlib import nullcontext
+from pathlib import Path
+
+
+def emitir(tipo, **datos):
+    print(json.dumps({"v": 1, "tipo": tipo, **datos}), flush=True)
+
+
+def estado(motor):
+    fase, version = motor.estado_instalacion()
+    ruta = motor.importacion_pendiente().get("ruta")
+    previo = motor.leer_json(os.path.join(motor.ESTADO, "ultimo-fallo.json"))
+    registro = previo.get("registro")
+    return {"fase": fase, "version": version, "admitidas": list(motor.versiones_admitidas()),
+            "port": motor.VERSION_PORT, "ruta": ruta,
+            "registro": registro if isinstance(registro, str) and os.path.isfile(registro) else None}
+
+
+def requisitos(motor, ui):
+    if os.uname().machine != "x86_64":
+        cpu = False
+    else:
+        with open("/proc/cpuinfo") as f:
+            flags = next((l.split(":", 1)[1].split() for l in f if l.startswith("flags")), [])
+        cpu = {"avx2", "fma"}.issubset(flags)
+    emitir("requisito", id="cpu", ok=cpu,
+           detalle="x86-64 con AVX2 y FMA." if cpu else "Hace falta una CPU x86-64 con AVX2 y FMA.")
+
+    faltan = [p for p in ("clang++", "ld.lld") if not shutil.which(p)]
+    if faltan:
+        detalle = f"Falta {', '.join(faltan)}. En Fedora, instala clang y lld."
+    elif any(not os.access(os.path.join(motor.LIBEXEC, p), os.X_OK) for p in ("recomp", "pb3_cache", "pb3_m4")):
+        faltan = ["port"]
+        detalle = "La instalación del port está incompleta. Vuelve a construirlo o reinstala el paquete."
+    else:
+        detalle = "clang y lld disponibles."
+    emitir("requisito", id="herramientas", ok=not faltan, detalle=detalle)
+
+    try:
+        gpu = motor.gpu_vulkan(ui.control, bc7=True)
+        emitir("requisito", id="gpu", ok=True, detalle=", ".join(gpu) + " · BC7 disponible.")
+    except motor.Fallo as e:
+        if isinstance(e, motor.Cancelado):
+            raise
+        emitir("requisito", id="gpu", ok=False, detalle=str(e))
+
+    ram = motor.memoria_mb("MemTotal", 0)
+    emitir("requisito", id="ram", ok=True, detalle=f"{ram / 1024:.1f} GiB instalados. Se recomiendan 8 GiB.")
+    try:
+        _, motivo = motor.plan_compilacion()
+        ui.plan(motivo)
+    except motor.Fallo as e:
+        emitir("requisito", id="ram", ok=False, detalle=str(e))
+
+    discos = {}
+    for nombre, destino in (("datos", motor.DATOS), ("caché", motor.CACHE)):
+        carpeta = Path(destino)
+        while not carpeta.exists():
+            carpeta = carpeta.parent
+        disco = carpeta.stat().st_dev
+        if disco not in discos:
+            discos[disco] = ([], shutil.disk_usage(carpeta).free)
+        discos[disco][0].append(nombre)
+    libre = ". ".join(f"{libre / (1024 * motor.MB):.1f} GiB libres para {' y '.join(nombres)}"
+                      for nombres, libre in discos.values())
+    emitir("requisito", id="disco", ok=True, detalle=libre + ". Se recomiendan 3 GiB libres.")
+
+
+def interfaz(motor):
+    class Protocolo(motor.Interfaz):
+        def __init__(self):
+            self.control = motor.Control()
+            self.log = None
+
+        def registro(self, texto):
+            try:
+                super().registro(texto)
+            except OSError:
+                self.log = None
+
+        def etapa(self, nombre, titulo):
+            self.control.comprobar()
+            self.registro(titulo)
+            emitir("etapa", id=nombre, detalle=titulo)
+
+        def progreso(self, nombre, titulo):
+            self.etapa(nombre, titulo)
+            return Avance(self, nombre)
+
+        def info(self, texto):
+            self.registro(texto)
+
+        def plan(self, detalle):
+            self.registro(detalle)
+            emitir("plan", detalle=detalle)
+
+    return Protocolo()
+
+
+class Avance:
+    def __init__(self, ui, nombre):
+        self.ui, self.nombre = ui, nombre
+        self.ultimo = 0
+
+    def __call__(self, hecho, total, detalle=""):
+        self.ui.control.comprobar()
+        ahora = time.monotonic()
+        if hecho < total and ahora - self.ultimo < 0.12:
+            return
+        self.ultimo = ahora
+        emitir("progreso", id=self.nombre, hecho=hecho, total=total, detalle=detalle)
+
+    def fin(self, texto):
+        self.ui.registro(texto)
+
+
+def registrar_fallo(motor, ui, mensaje, registro=None):
+    ui.registro("ERROR: " + mensaje)
+    if not registro and ui.log:
+        registro = ui.log.name
+    if registro:
+        try:
+            motor.escribir_json(os.path.join(motor.ESTADO, "ultimo-fallo.json"), {"registro": registro})
+        except OSError:
+            pass
+    emitir("error", detalle=mensaje, registro=registro)
+
+
+def ejecutar(motor, ui, accion, ruta):
+    if accion == "requisitos":
+        emitir("estado", **estado(motor))
+        requisitos(motor, ui)
+    elif accion == "preparar":
+        motor.recuperar_extraccion()
+        motor.preparar(ui, ruta, persistir=True)
+    elif accion == "jugar":
+        if motor.estado_instalacion()[0] != "lista":
+            raise motor.Fallo("Termina de preparar el juego antes de jugar.")
+        version, juego = motor.juego_preparado()
+        sha = motor.leer_json(os.path.join(juego, "completo.json"))["so_sha256"]
+        motor.crear_port_toml(version)
+        motor.jugar(ui, version, juego, motor.ruta_lib(sha))
+
+
+def abrir_registro(motor, escribir):
+    if not escribir:
+        return nullcontext()
+    os.makedirs(motor.ESTADO, exist_ok=True)
+    return open(os.path.join(motor.ESTADO, "lanzador.log"), "a", buffering=1)
+
+
+def iniciar(motor, accion, ruta):
+    ui = interfaz(motor)
+    escribir = accion in ("preparar", "jugar")
+    codigo = 0
+    try:
+        with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=escribir):
+            if padre := os.environ.get("PB3_LANZADOR_PADRE"):
+                motor.vigilar_padre(int(padre))
+            ui.control.comprobar()
+            try:
+                ejecutar(motor, ui, accion, ruta)
+            except motor.FalloJuego as e:
+                registrar_fallo(motor, ui, str(e), e.registro)
+                codigo = 1
+            except motor.Cancelado as e:
+                ui.registro(str(e))
+                codigo = 130
+            except (motor.Fallo, OSError) as e:
+                registrar_fallo(motor, ui, motor.error_de_disco(e) if isinstance(e, OSError) else str(e))
+                codigo = 1
+            except Exception:
+                ui.registro(traceback.format_exc())
+                registrar_fallo(motor, ui, "El lanzador falló. Consulta el registro para ver el error.")
+                codigo = 1
+    except (motor.Fallo, OSError) as e:
+        ui.log = None
+        registrar_fallo(motor, ui, motor.error_de_disco(e) if isinstance(e, OSError) else str(e))
+        codigo = 1
+    emitir("fin", codigo=codigo, **estado(motor))
+    return codigo
+
+
+def main(motor, args):
+    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar") or len(args) > (2 if args[0] == "preparar" else 1):
+        emitir("error", detalle="Operación desconocida del lanzador.", registro=None)
+        emitir("fin", codigo=2, **estado(motor))
+        return 2
+    try:
+        return iniciar(motor, args[0], args[1] if len(args) == 2 else None)
+    except BrokenPipeError:
+        # Evita un segundo BrokenPipeError al vaciar stdout al salir.
+        with open(os.devnull, "w") as destino:
+            os.dup2(destino.fileno(), sys.stdout.fileno())
+        return 130
