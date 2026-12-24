@@ -17,13 +17,22 @@ PACKAGE, LIB = "net.apex_designs.pb3", "lib/arm64-v8a/libpayback3.so"
 
 def manifest(xml):
     """Atributos de texto de <manifest> en un AndroidManifest.xml binario (cadenas, recursos, elementos)."""
+    tipo, cabecera, largo = struct.unpack_from("<HHI", xml)
+    if tipo != 3 or cabecera != 8 or largo != len(xml):
+        raise ValueError("cabecera de AndroidManifest.xml inválida")
     strings, p = [], 8
     while p < len(xml):
         kind, head, size = struct.unpack_from("<HHI", xml, p)
+        if not 8 <= head <= size <= len(xml) - p:
+            raise ValueError("bloque de AndroidManifest.xml inválido")
         if kind == 0x0001:
             n, _, flags, start = struct.unpack_from("<IIII", xml, p + 8)
+            if head < 28 or not head + 4 * n <= start <= size:
+                raise ValueError("tabla de cadenas inválida")
             for i in range(n):
                 q = p + start + struct.unpack_from("<I", xml, p + head + 4 * i)[0]
+                if q >= p + size:
+                    raise ValueError("posición de cadena inválida")
                 if flags & 0x100:   # UTF-8: dos longitudes de 1 o 2 bytes
                     q += 2 if xml[q] & 0x80 else 1
                     ln = xml[q]
@@ -34,6 +43,8 @@ def manifest(xml):
                     strings.append(xml[q + 2:q + 2 + 2 * ln].decode("utf-16-le", "replace"))
         elif kind == 0x0102:        # primer elemento: <manifest>
             first, step, count = struct.unpack_from("<HHH", xml, p + head + 8)
+            if first < 20 or step < 20 or head + first + step * count > size:
+                raise ValueError("atributos de AndroidManifest.xml inválidos")
             at = [struct.unpack_from("<III", xml, p + head + first + step * i) for i in range(count)]
             return {strings[name]: strings[raw] for _, name, raw in at if raw != 0xFFFFFFFF}
         p += size
