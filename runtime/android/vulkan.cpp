@@ -997,9 +997,15 @@ uint64_t sp_vkCreateRenderPass(uint64_t* a, void* f) {
                      string_VkImageLayout(d.initialLayout), string_VkImageLayout(d.finalLayout));
         vlog(s);
     }
-    // Con el formato del swapchain remapeado: los adjuntos que acaban en PRESENT_SRC usan el nuevo.
-    for (auto& d : att)
+    for (auto& d : att) {
+        // El juego vuelve a leer adjuntos cargados en pases posteriores. DONT_CARE permite descartarlos.
+        if (d.loadOp == VK_ATTACHMENT_LOAD_OP_LOAD && d.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE)
+            d.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        if (d.stencilLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD && d.stencilStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE)
+            d.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+        // Con el formato del swapchain remapeado: los adjuntos que acaban en PRESENT_SRC usan el nuevo.
         if (g_remap_from != VK_FORMAT_UNDEFINED && d.format == g_remap_from && d.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) d.format = g_remap_to;
+    }
     ci.pAttachments = att.data();
     const auto dev = reinterpret_cast<VkDevice>(a[0]);
     const auto create = FWD(f, PFN_vkCreateRenderPass);
