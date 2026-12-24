@@ -105,7 +105,43 @@ FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(ioctl)
 #ifndef _WIN32
 FWD(gettimeofday) FWD(clock_gettime) FWD(nanosleep) FWD(usleep)
 #endif
-FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(rename) FWD(sched_yield) FWD(sleep)
+FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove)
+#ifdef _WIN32
+// En Windows rename() no sustituye a un destino que ya existe (errno EEXIST); bionic s��. El juego
+// guarda as�� (escribe "X.new" y lo renombra sobre "X") y sin esto los guardados posteriores al
+// primero dejaban el .new hu��rfano y la partida antigua. Se usa MoveFileExW con REPLACE_EXISTING.
+static bool win_utf8_to_wide(const char* s, std::wstring& out) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (n <= 0) return false;
+    out.assign((size_t)n, L'\0');
+    return MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), n) == n;
+}
+void sh_rename(Ctx* c) {
+    const char* from = reinterpret_cast<const char*>(c->x[0]);
+    const char* to = reinterpret_cast<const char*>(c->x[1]);
+    std::wstring wfrom, wto;
+    if (!from || !to || !win_utf8_to_wide(from, wfrom) || !win_utf8_to_wide(to, wto)) {
+        errno = EINVAL;
+        c->x[0] = (uint32_t)-1;
+        return;
+    }
+    if (MoveFileExW(wfrom.c_str(), wto.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        c->x[0] = 0;
+        return;
+    }
+    const DWORD e = GetLastError();
+    errno = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? ENOENT
+          : e == ERROR_ACCESS_DENIED ? EACCES
+          : e == ERROR_NOT_SAME_DEVICE ? EXDEV
+          : e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS ? EEXIST
+          : e == ERROR_SHARING_VIOLATION ? EBUSY
+          : EINVAL;
+    c->x[0] = (uint32_t)-1;
+}
+#else
+FWD(rename)
+#endif
+FWD(sched_yield) FWD(sleep)
 FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
 FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
 FWD(ferror) FWD(fgets) FWD(fileno) FWD(fputc) FWD(fread) FWD(fseek) FWD(fseeko) FWD(ftell) FWD(ftello) FWD(rewind)

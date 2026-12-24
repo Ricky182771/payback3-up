@@ -18,9 +18,12 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <thread>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -39,10 +42,34 @@ namespace rt::android {
 namespace {
 
 std::string g_out;
+std::ofstream g_cierre;   // OUT/cierre_pasos.txt: pasos del cierre (pausa, guardado, destroy)
 void (*g_before_exit)(const std::string&) = nullptr;
 std::chrono::steady_clock::time_point g_t0;
 
 double ms_since_start() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g_t0).count(); }
+void step(const std::string& s) {
+    if (!g_cierre) return;
+    g_cierre << ms_since_start() << " ms  " << s << "\n";
+    g_cierre.flush();
+}
+// Ficheros de partida en DATA (nombre, tamaño y fecha): un .sav.new pasa a .sav cuando termina de escribirse.
+std::string save_files_snapshot() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<std::string> out;
+    for (fs::directory_iterator it(paths().internal_data, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        if (n.rfind("Resume_", 0) != 0 && n.rfind("Campaign", 0) != 0) continue;
+        std::error_code e2;
+        const auto sz = it->file_size(e2);
+        const auto mt = it->last_write_time(e2);
+        out.push_back(n + " " + std::to_string(sz) + " " + std::to_string((long long)mt.time_since_epoch().count()));
+    }
+    std::sort(out.begin(), out.end());
+    std::string s;
+    for (const auto& x : out) s += (s.empty() ? "" : "; ") + x;
+    return s;
+}
 int (*g_pump)() = nullptr;
 bool (*g_save_pending)() = nullptr;
 Activity g_activity;
@@ -142,6 +169,7 @@ void set_before_exit(void (*f)(const std::string& out_dir)) { g_before_exit = f;
 // Devuelve el código de salida si no se llega a vkCreateInstance (si se llega, el proceso termina).
 int run_lifecycle(const std::string& out_dir, int timeout_s) {
     g_out = out_dir;
+    g_cierre.open(out_dir + "/cierre_pasos.txt", std::ios::trunc);
     set_stop_hook(stop_at_vk);
     vk_set_out(out_dir);
     const char* stop = std::getenv("PB3_STOP");
@@ -203,11 +231,17 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
     auto end = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
     bool closed = false;
     // Aquí es donde el juego guarda los ajustes y la partida en curso (Resume_.sav).
-    auto save_state = [&] { call_native("onSaveInstanceState", "onSaveInstanceStateNative", [&](uint64_t f) { call(c, f, env, act, handle); }); };
+    auto save_state = [&](const char* when) {
+        step(std::string("onSaveInstanceState (") + when + ") ...");
+        call_native("onSaveInstanceState", "onSaveInstanceStateNative", [&](uint64_t f) { call(c, f, env, act, handle); });
+        const bool pending0 = g_save_pending && g_save_pending();
+        step(std::string("onSaveInstanceState volvió; save_pending=") + (pending0 ? "sí" : "no"));
+        return pending0;
+    };
     while (!closed && std::chrono::steady_clock::now() < end) {
         looper_poll(g_pump ? 4 : 20);
         while (int e = g_pump ? g_pump() : HOST_NONE) {
-            if (e == HOST_CLOSE) { closed = true; break; }
+            if (e == HOST_CLOSE) { step("HOST_CLOSE recibido de pump()"); closed = true; break; }
             if (e == HOST_RESIZE) {
                 call_native("surfaceChanged", "onSurfaceChangedNative", surface_changed);
                 call_native("onGlobalLayout", "onContentRectChangedNative", content_rect_changed);
@@ -215,12 +249,14 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
             }
             if (e == HOST_PAUSE || e == HOST_RESUME) {
                 log(std::string("ventana: ") + (e == HOST_PAUSE ? "onPause" : "onResume"));
+                step(e == HOST_PAUSE ? "HOST_PAUSE -> onPause + save_state" : "HOST_RESUME -> onResume");
                 resumed(e == HOST_RESUME);
-                if (e == HOST_PAUSE) save_state();
+                if (e == HOST_PAUSE) save_state("pausa por foco");
                 continue;
             }
             bool on = e == HOST_FOCUS_ON;
             log(std::string("ventana: foco ") + (on ? "sí" : "no"));
+            step(std::string("HOST_FOCUS ") + (on ? "on" : "off"));
             call_native("onWindowFocusChanged", "onWindowFocusChangedNative", [&](uint64_t f) { call(c, f, env, act, handle, on ? 1 : 0); });
         }
     }
@@ -234,22 +270,50 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
     }
     // Cierre ordenado (M4): lo que hace Android al cerrar la actividad.
     std::string why = closed ? "ventana cerrada" : "fin del plazo (" + std::to_string(timeout_s) + " s)";
+    step("cierre: " + why);
     log("cierre: " + why + fmt_frames());
     std::ofstream(g_out + "/jni.txt") << java_calls();
     vk_report();   // antes del cierre: lo que se vio con el juego corriendo
     if (g_before_exit) g_before_exit(g_out);   // ídem (counts.tsv)
+    step("onWindowFocusChanged(false)");
     call_native("onWindowFocusChanged", "onWindowFocusChangedNative", [&](uint64_t f) { call(c, f, env, act, handle, 0); });
     pump(50);
+    step("onPause + GAME_SetInFront(0)");
     resumed(false);
     pump(50);
+    step("surfaceDestroyed");
     call_native("surfaceDestroyed", "onSurfaceDestroyedNative", [&](uint64_t f) { call(c, f, env, act, handle); });
     pump(50);
+    step("onStop");
     call_native("onStop", "onStopNative", [&](uint64_t f) { call(c, f, env, act, handle); });
     pump(50);
-    save_state();   // después de onStop, como Android 9 y posteriores
-    for (int i = 0; i < 1000 && g_save_pending && g_save_pending(); i++) pump(10);   // la partida la escribe otro hilo
-    if (g_save_pending && g_save_pending()) std::fprintf(stderr, "[android] AVISO: la partida no se terminó de guardar en 10 s\n");
+    save_state("cierre");   // después de onStop, como Android 9 y posteriores
+    step("data antes de esperar: " + save_files_snapshot());
+    int waited = 0;
+    for (; waited < 10000 && g_save_pending && g_save_pending(); waited += 10) pump(10);   // la partida la escribe otro hilo
+    step("pending=0 tras " + std::to_string(waited) + " ms; data: " + save_files_snapshot());
+    // Aunque kSaving llegue a 0, el hilo de guardado puede estar renombrando los .sav.new: se deja
+    // unos frames sin cambios en DATA antes de matar el proceso (antes se salía justo aquí).
+    std::string prev = save_files_snapshot();
+    int quiet = 0;
+    while (quiet < 250 && waited < 12000) {
+        pump(10);
+        waited += 10, quiet += 10;
+        std::string cur = save_files_snapshot();
+        if (cur != prev) {
+            prev = cur, quiet = 0;
+            step("data cambió: " + cur);
+        }
+    }
+    step("fin de espera: " + std::to_string(waited) + " ms; data: " + prev + "; save_pending=" +
+         (g_save_pending && g_save_pending() ? "sí" : "no"));
+    if (g_save_pending && g_save_pending()) {
+        std::fprintf(stderr, "[android] AVISO: la partida no se terminó de guardar en 10 s\n");
+        step("AVISO: la partida no se terminó de guardar en 10 s");
+    }
+    step("onDestroy/terminateNativeCode");
     call_native("onDestroy", "terminateNativeCode", [&](uint64_t f) { call(c, f, env, act, handle); });
+    step("fin: write_results y _Exit(0)");
     write_results(why + ", cierre ordenado completo", "", "");
     trace_flush_all("cierre");
     if (g_before_exit) g_before_exit(g_out);

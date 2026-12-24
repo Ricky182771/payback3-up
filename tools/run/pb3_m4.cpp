@@ -50,6 +50,8 @@
 namespace {
 
 SDL_Window* g_win = nullptr;
+std::string g_diag_out;   // OUT: diagnósticos del cierre
+std::deque<std::string> g_ev_ring;   // últimos eventos SDL (para saber qué desencadena el cierre)
 bool g_pause_on_blur = true;
 int g_dpi = 0;   // el de port.toml; 0: según el tamaño
 float g_render_scale = 1.0f;
@@ -114,6 +116,53 @@ bool update_size() {
     return true;
 }
 
+std::string event_desc(const SDL_Event& e) {
+    switch (e.type) {
+        case SDL_EVENT_QUIT: return "QUIT";
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return "WINDOW_CLOSE_REQUESTED";
+        case SDL_EVENT_WINDOW_FOCUS_GAINED: return "WINDOW_FOCUS_GAINED";
+        case SDL_EVENT_WINDOW_FOCUS_LOST: return "WINDOW_FOCUS_LOST";
+        case SDL_EVENT_WINDOW_SHOWN: return "WINDOW_SHOWN";
+        case SDL_EVENT_WINDOW_HIDDEN: return "WINDOW_HIDDEN";
+        case SDL_EVENT_WINDOW_MINIMIZED: return "WINDOW_MINIMIZED";
+        case SDL_EVENT_WINDOW_RESTORED: return "WINDOW_RESTORED";
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: return "WINDOW_PIXEL_SIZE_CHANGED";
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP: {
+            const char* n = SDL_GetScancodeName(e.key.scancode);
+            return std::string(e.key.down ? "KEY_DOWN " : "KEY_UP ") + (n && *n ? n : "?") +
+                   " key=" + std::to_string((int)e.key.key) + " mod=" + std::to_string((int)e.key.mod) +
+                   (e.key.repeat ? " repeat" : "");
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            return std::string("MOUSE_BUTTON_") + (e.button.down ? "DOWN " : "UP ") + std::to_string((int)e.button.button) +
+                   " at " + std::to_string((int)e.button.x) + "," + std::to_string((int)e.button.y);
+        case SDL_EVENT_MOUSE_MOTION: return "MOUSE_MOTION";
+        case SDL_EVENT_TEXT_INPUT: return "TEXT_INPUT";
+        default: return "EVENT_" + std::to_string((int)e.type);
+    }
+}
+void ring_note(const std::string& s) {
+    g_ev_ring.push_back(s);
+    if (g_ev_ring.size() > 40) g_ev_ring.pop_front();
+}
+void dump_close_events(const std::string& cause) {
+    if (g_diag_out.empty()) return;
+    std::ofstream f(g_diag_out + "/cierre_eventos.txt");
+    if (!f) return;
+    const bool* ks = SDL_GetKeyboardState(nullptr);
+    f << "causa: " << cause << "\n";
+    f << "teclas abajo al cerrar:";
+    if (ks) {
+        for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+            if (ks[i]) { const char* n = SDL_GetScancodeName((SDL_Scancode)i); f << " " << (n && *n ? n : std::to_string(i)); }
+    }
+    f << "\neventos (últimos " << g_ev_ring.size() << "):\n";
+    for (const auto& s : g_ev_ring) f << "  " << s << "\n";
+    f.flush();
+}
+
 // Eventos de SDL -> eventos del ciclo de vida (driver.cpp los traduce a nativos de GameActivity).
 int pump() {
     using namespace rt::android;
@@ -121,6 +170,7 @@ int pump() {
     // Orden de Android al irse a segundo plano: onPause y después el foco; al volver, al revés. El audio
     // se corta en cuanto se va el foco y vuelve con él.
     auto focus = [](bool on, bool scripted) {
+        ring_note(std::string("foco ") + (on ? "sí" : "no") + (scripted ? " (guion)" : "") + (g_pause_on_blur ? "" : " [pausa_sin_foco=0, sin onPause]"));
         host::input_focus(on, scripted);
         if (!g_pause_on_blur) return;
         if (on) { next.push_back(HOST_RESUME); next.push_back(HOST_FOCUS_ON); }
@@ -131,10 +181,11 @@ int pump() {
         SDL_Event e;
         bool resized = false;
         while (next.empty() && SDL_PollEvent(&e)) {
+            ring_note(event_desc(e));
             if (host::input_event(e)) continue;
             switch (e.type) {
                 case SDL_EVENT_QUIT:
-                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: host::audio_suspend(true); return HOST_CLOSE;
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: dump_close_events(event_desc(e)); host::audio_suspend(true); return HOST_CLOSE;
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true, false); break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false, false); break;
                 case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -197,6 +248,7 @@ int main(int argc, char** argv) {
     rt::android::set_paths(p);
     rt::android::reserve_low_fds();
     std::string out = argv[4];
+    g_diag_out = out;
     int timeout = argc > 5 ? std::atoi(argv[5]) : 60;
     rt::set_guest_localtime_utc();
     setenv("PB3_STOP", "-", 0);   // sin parada salvo que se pida ("-": Windows no admite variables vacías)

@@ -107,19 +107,30 @@ git -C third_party/aosp/bionic sparse-checkout set --no-cone /libm/ /libc/async_
   retorno `const wchar_t*`); `sh_open` traduce los flags `O_*` de bionic arm64 a los de la CRT
   (`_O_CREAT`, `_O_EXCL`, `_O_TRUNC`, `_O_APPEND`, `_O_BINARY`); `sh_stat` rellena el `struct stat`
   de asm-generic con los campos de mingw; `sh_readdir` devuelve un `dirent` con el diseño de bionic
-  (d_name en +19, `d_type` 4 para `.`/`..`, 0 para el resto).
+  (d_name en +19, `d_type` 4 para `.`/`..`, 0 para el resto); en Windows `sh_rename` usa
+  `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` porque el `rename` de la
+  CRT falla con `EEXIST` si el destino existe (el juego guarda renombrando `X.new` sobre `X`).
+- `runtime/android/driver.cpp`: el cierre ordenado registra cada paso en `out/cierre_pasos.txt` y,
+  tras `onSaveInstanceState`, espera a que `kSaving` baje a 0 y a que los ficheros `Resume_*`/
+  `Campaign*` de `data` queden 250 ms sin cambios (máx. 12 s) antes de llamar a `onDestroy`; así el
+  hilo de guardado del juego termina de escribir y renombrar.
 - `runtime/android/looper.cpp`: rama Windows sin epoll: `condition_variable` + `wake` y sondeo de
   descriptores CRT con `_get_osfhandle`/`PeekNamedPipe`/`GetFileType`; `ALooper_wake` despierta
   `poll_once`.
 - `runtime/android/vulkan.cpp`: incluye `<pthread.h>` (para `pthread_self` de `vk_tex.inc`);
   `vk_load()` carga `vulkan-1.dll` en Windows; `proc_status()` devuelve vacío (no hay `/proc`);
   swapchain virtual con escalado de render para que el juego sobreviva a `VK_ERROR_OUT_OF_DATE_KHR`
-  (ver sección propia).
+  (ver sección propia); `sp_vkCreateRenderPass` cambia `storeOp` `DONT_CARE` a `STORE` (y su
+  equivalente de stencil) cuando `loadOp` es `LOAD`: el juego relee adjuntos cargados en pases
+  posteriores y con `DONT_CARE` el driver podía descartarlos (cambio `2d5147b` de la rama
+  `fix-nubes`).
 - `tools/run/pb3_m4.cpp` y `pb3_m3.cpp`: `pb3_home_env()` en Windows; `pb3_m4` no fuerza el hint
   de SDL `wayland,x11` en Windows y convierte `std::filesystem::absolute(...)` a `.string()`;
   `pb3_m4` pasa `window_minimized` (`SDL_WINDOW_MINIMIZED`) a `VkPlatform` y `render_target`/
   `render_size`/`may_scale_swapchain` de `main`; `update_size()` ignora los tamaños que SDL informa
-  mientras la ventana está minimizada (Windows da 160x28).
+  mientras la ventana está minimizada (Windows da 160x28); al cerrar guarda en
+  `out/cierre_eventos.txt` los últimos 40 eventos SDL y el estado del teclado (para distinguir
+  Alt+F4 de la X).
 - `tools/run/photo.cpp` y `tests/test_photo.cpp`: en Windows la carpeta de capturas del modo Foto se
   puede fijar con `PB3_FOTO_DIR` (se lee con `GetEnvironmentVariableW` para conservar rutas Unicode);
   `test_photo` usa `SetEnvironmentVariableW`, `localtime_s` (`_mkgmtime` para la hora UTC del
@@ -225,8 +236,35 @@ al minimizar y restaurar, `swapchain real recreada: 1360x768 (la virtual sigue 1
 previa devolvió un `VK_ERROR_DEVICE_LOST` transitorio del driver antes de minimizar (el siguiente
 arranque fue limpio).
 
+## Guardado de la partida al cerrar (Alt+F4 y X)
+
+Síntoma: al cerrar el juego la partida en curso no se guardaba y en `data` quedaban `Resume_.sav.new`
+y `Campaign.sav.new` junto a los `.sav` antiguos.
+
+Causa: el juego guarda en un hilo propio escribiendo `X.sav.new` y renombrándolo sobre `X.sav`
+(`rename`), pero en Windows el `rename` de la CRT (y `MoveFileExA` sin flags) falla con `EEXIST` si
+el destino ya existe; además el hilo ignora el resultado del `rename` y da la escritura por
+terminada (`kSaving` vuelve a 0). Solo el primer guardado (cuando el `.sav` aún no existía)
+funcionaba.
+
+Solución: en `runtime/libc_host.cpp`, `sh_rename` usa en Windows `MoveFileExW` con
+`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH` (conversión UTF-8 → UTF-16 y `errno` traducido).
+En `runtime/android/driver.cpp` el cierre ordenado espera además a que `kSaving` llegue a 0 y los
+ficheros de partida queden 250 ms sin cambios antes de `onDestroy`, y deja el detalle en
+`out/cierre_pasos.txt`; `pb3_m4` deja los eventos SDL del cierre en `out/cierre_eventos.txt`.
+
+Comprobado por el usuario el 24/12/2026 cerrando con Alt+F4 y con la X: `Resume_.sav` y
+`Campaign.sav` se actualizan (sin `.sav.new` huérfanos) y la partida se recupera al volver a abrir.
+
 ## Errores ya resueltos (útiles al re-portar)
 
+- Cerrar con Alt+F4 o con la X dejaba la partida sin guardar (`Resume_.sav.new`/`Campaign.sav.new`
+  huérfanos): `rename` de Windows falla si el destino existe. → `sh_rename` con `MoveFileExW`
+  `MOVEFILE_REPLACE_EXISTING` y espera de guardado en el cierre (ver «Guardado de la partida al
+  cerrar»). Verificado el 24/12/2026 con ambos cierres.
+- Adjuntos de render pass con `loadOp=LOAD` y `storeOp=DONT_CARE` se descartaban y el juego los
+  releía en pases posteriores. → `sp_vkCreateRenderPass` los pasa a `STORE` (cambio `2d5147b` de
+  `fix-nubes`).
 - Minimizar la ventana del juego congelaba el juego repitiendo `VK_ERROR_OUT_OF_DATE_KHR` en
   `vkAcquireNextImageKHR`. → Swapchain virtual en la capa Vulkan (ver «Cuelgue al minimizar la ventana»).
 - Cambiar entre `ventana`/`sin_bordes`/`completa` crasheaba dentro del driver (fail-fast en
