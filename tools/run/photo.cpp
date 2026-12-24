@@ -191,8 +191,16 @@ JavaResult queue_photo(const std::vector<JavaArg>& args, bool hdr, bool share) {
         const auto height = static_cast<int32_t>(args.at(size_arg + 1).i);
         const JavaBuffer buffer = java_buffer(args.at(0).i);
         if (width <= 0 || height <= 0 || width > std::numeric_limits<int32_t>::max() / 4
-            || !buffer.data || static_cast<uint64_t>(width) * height * 4 > buffer.size)
+            || !buffer.data || static_cast<uint64_t>(width) * height * 4 > buffer.size) {
+            std::fprintf(stderr,
+                         "[foto] diagnostico: args=%zu hdr=%d share=%d ref0=0x%llx ref1=0x%llx "
+                         "w=%d h=%d data=%p size=%zu\n",
+                         args.size(), (int)hdr, (int)share,
+                         args.size() > 0 ? (unsigned long long)args[0].i : 0ull,
+                         args.size() > 1 ? (unsigned long long)args[1].i : 0ull,
+                         (int)width, (int)height, (const void*)buffer.data, buffer.size);
             throw std::runtime_error("búfer JNI de Foto inválido");
+        }
         const size_t bytes = static_cast<size_t>(width) * height * 4;
         Photo photo{width, height, {buffer.data, buffer.data + bytes}};
         g_writer = std::thread(write_photo, std::move(photo));
