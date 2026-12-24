@@ -9,13 +9,17 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 #include "android/android.hpp"
 #include "host.hpp"
@@ -28,8 +32,11 @@ namespace {
 const char kDefault[] = R"(# Payback 3 recompilado: configuración del port. Lo que falte vale lo que se ve aquí.
 
 [ventana]
-ancho = 1280                # resolución del juego y de la ventana, en píxeles
+ancho = 1280                # tamaño de la ventana en píxeles
 alto = 720
+escala_render = 1.0         # de 0.5 a 2.0. Con 1.0 el juego conserva su resolución dinámica habitual
+# resolucion_render = "auto" # auto, 480p, 540p, 720p, 900p, 1080p, 1440p, 1800p, 2160p o personalizada
+                            # si falta o es "personalizada", se usa escala_render
 modo = "ventana"            # "ventana", "completa" (a ancho x alto, ampliada al monitor) o "sin_bordes" (a la resolución
                             # del monitor). También en Opciones > Gráficos
 dpi = 0                     # 0: el que corresponde a la resolución (720p -> 320, 1080p -> 480); cambia el tamaño de toda
@@ -54,6 +61,7 @@ memoria_mb = 3906           # MemTotal que ve el juego. < 4096: su modo de poca 
                             # 3,9 GB con "astc_emulado" (no cabe en 6 GB). A 1280x720 no se nota.
 
 [gpu]
+dispositivo = "auto"       # auto: prefiere GPU dedicada; también nombre exacto, UUID o "software" (Linux)
 texturas = "bc7"            # la GPU de PC no lee las texturas ASTC del juego: "bc7" las convierte (caché en ~/.cache/payback3),
                             # "astc_emulado" lo deja al driver (1 GB más de GPU), "rgba8" sin comprimir (depuración)
 limite_mb = 2600            # el juego recibe "sin memoria" al pasar de aquí; protege al escritorio. Con "bc7" usa unos 900
@@ -61,6 +69,15 @@ memoria_cpu = "all"         # memoria que la CPU ve con caché: "0" como la elig
 
 [audio]
 activado = true
+
+[radio]
+fuente = "juego"
+volumen = 100
+carpeta = ""               # vacía: carpeta Música del sistema
+incluir_subcarpetas = true
+orden = "alfabetico"       # o "aleatorio"
+carpetas_estaciones = []
+nombres_estaciones = []    # en el mismo orden, vacío: nombre de la carpeta
 
 [raton]
 sensibilidad = 1.0          # giro de la cámara: 1.0 son 360 grados cada 5760 puntos del ratón
@@ -71,12 +88,16 @@ rueda = 40                  # con una lista abierta (AIR DROP, BUY AMMO), lo que
 # Teclas por su posición en un teclado US (nombres de SDL: "W", "Space", "Left Shift", "Up"...), botones del
 # ratón ("Mouse Left", "Mouse Right", "Mouse Middle", "Mouse X1", "Mouse X2") y rueda ("Wheel Up", "Wheel Down").
 # Jugando, el ratón mueve la cámara; en los menús es el puntero.
+# [teclas] y [mando] dan la base. Las secciones .a_pie, .terrestre, .aeronave, .foto y .pausa
+# pueden cambiar una acción en ese contexto. Por ejemplo, [teclas.terrestre] con frenar = ["Space"].
+# En aeronaves, subir hereda saltar. A pie, el mando suma los valores de acelerar a disparar
+# y de frenar a apuntar, salvo que se indique disparar o apuntar en [mando.a_pie].
 [teclas]
 adelante = ["W"]            # a pie, andar; en vehículo, acelerar
 atras = ["S"]               # en vehículo, frenar y marcha atrás
 izquierda = ["A"]
 derecha = ["D"]
-acelerar = []               # como adelante, pero solo en vehículo; a pie dispara (para el gatillo del mando)
+acelerar = []               # acelerar y frenar en vehículos terrestres
 frenar = []
 disparar = ["Mouse Left", "Left Ctrl"]
 apuntar = ["Mouse Right"]   # apunta sin disparar
@@ -100,10 +121,35 @@ pausa = ["Escape"]          # pausa, y volver en los menús
 ayuda = ["F1"]              # enseña u oculta los controles
 solo_mapa = ["Tab"]         # en la pausa: el mapa solo, sin menú (y volver)
 cursor = ["Left Alt"]       # mientras se pulsa, suelta el ratón para usar el puntero durante la partida
+perspectiva = ["V"]         # siguiente vista de la cámara a pie o en vehículo
 camara_izquierda = ["Left"]
 camara_derecha = ["Right"]
 camara_arriba = ["Up"]
 camara_abajo = ["Down"]
+
+# Controles con el modo Foto abierto.
+foto_adelante = ["W"]
+foto_atras = ["S"]
+foto_izquierda = ["A"]
+foto_derecha = ["D"]
+foto_bajar = ["Q"]
+foto_subir = ["E"]
+foto_rapido = ["Left Shift"]
+foto_lento = ["Left Ctrl"]
+foto_mirar_izquierda = []
+foto_mirar_derecha = []
+foto_mirar_arriba = []
+foto_mirar_abajo = []
+foto_zoom_mas = ["Wheel Up"]
+foto_zoom_menos = ["Wheel Down"]
+foto_ajuste_siguiente = ["Tab"]
+foto_ajuste_anterior = []
+foto_ajuste_mas = ["Right"]
+foto_ajuste_menos = ["Left"]
+foto_interfaz = ["H"]
+foto_guardar = ["Return"]
+foto_salir = ["Escape"]
+foto_cursor = ["Left Alt"]
 
 # Botones (a, b, x, y, leftshoulder, dpup, start...), gatillos (lefttrigger, righttrigger) o medio eje (leftx+).
 [mando]
@@ -112,7 +158,7 @@ atras = ["lefty+"]
 izquierda = ["leftx-"]
 derecha = ["leftx+"]
 acelerar = ["righttrigger"]
-frenar = ["lefttrigger"]    # a pie, apuntar
+frenar = ["lefttrigger"]
 disparar = ["rightshoulder"]
 apuntar = []
 saltar = ["a"]
@@ -135,66 +181,137 @@ pausa = ["start"]
 ayuda = []
 solo_mapa = ["y"]
 cursor = []
+perspectiva = []
 camara_izquierda = ["rightx-"]
 camara_derecha = ["rightx+"]
 camara_arriba = ["righty-"]
 camara_abajo = ["righty+"]
+foto_adelante = ["lefty-"]
+foto_atras = ["lefty+"]
+foto_izquierda = ["leftx-"]
+foto_derecha = ["leftx+"]
+foto_bajar = ["lefttrigger"]
+foto_subir = ["righttrigger"]
+foto_rapido = ["rightshoulder"]
+foto_lento = ["leftshoulder"]
+foto_mirar_izquierda = ["rightx-"]
+foto_mirar_derecha = ["rightx+"]
+foto_mirar_arriba = ["righty-"]
+foto_mirar_abajo = ["righty+"]
+foto_zoom_mas = []
+foto_zoom_menos = []
+foto_ajuste_siguiente = ["dpdown"]
+foto_ajuste_anterior = ["dpup"]
+foto_ajuste_mas = ["dpright"]
+foto_ajuste_menos = ["dpleft"]
+foto_interfaz = ["x"]
+foto_guardar = ["a"]
+foto_salir = ["b"]
+foto_cursor = []
 )";
 
+struct Value {
+    size_t begin, end;
+    std::vector<std::string> items;
+    std::vector<std::string_view> comments;
+};
+
+struct Entry {
+    std::string section, key;
+    size_t end;
+    std::optional<Value> value;
+};
+
 struct Parser {
-    std::map<std::string, std::vector<std::string>> kv;
-    int line = 0;
+    const std::string& text;
+    size_t pos = 0;
+    int line = 1;
+    std::string section;
+
+    explicit Parser(const std::string& s) : text(s) {}
     [[noreturn]] void fail(const std::string& m) const { throw std::runtime_error("línea " + std::to_string(line) + ": " + m); }
-    static void ws(const std::string& s, size_t& i) { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r')) i++; }
-    std::string value(const std::string& s, size_t& i) const {
-        ws(s, i);
-        std::string v;
-        if (i < s.size() && s[i] == '"') {
-            for (i++; i < s.size() && s[i] != '"'; i++) {
-                if (s[i] == '\\' && i + 1 < s.size()) i++;
-                v += s[i];
+    char peek() const { return pos < text.size() ? text[pos] : '\0'; }
+    void ws() { while (peek() == ' ' || peek() == '\t' || peek() == '\r') pos++; }
+    void next_line() {
+        size_t end = text.find('\n', pos);
+        pos = end == std::string::npos ? text.size() : end + 1;
+        line++;
+    }
+    void array_ws(Value& value) {
+        ws();
+        while (peek() == '#' || peek() == '\n') {
+            size_t start = pos;
+            next_line();
+            if (text[start] == '#') {
+                size_t end = pos;
+                while (text[end - 1] == '\n' || text[end - 1] == '\r') end--;
+                value.comments.emplace_back(text.data() + start, end - start);
             }
-            if (i++ >= s.size()) fail("falta la comilla final");
+            ws();
+        }
+    }
+    std::string item() {
+        std::string v;
+        if (peek() == '"') {
+            for (pos++; pos < text.size() && peek() != '"' && peek() != '\n'; pos++) {
+                if (peek() == '\\' && pos + 1 < text.size() && text[pos + 1] != '\n') pos++;
+                v += peek();
+            }
+            if (peek() != '"') fail("falta la comilla final");
+            pos++;
         } else {
-            while (i < s.size() && (std::isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '_' || s[i] == '.')) v += s[i++];
+            while (std::isalnum((unsigned char)peek()) || peek() == '-' || peek() == '_' || peek() == '.') v += text[pos++];
             if (v.empty()) fail("falta el valor");
         }
         return v;
     }
-    explicit Parser(const std::string& text) {
-        std::istringstream in(text);
-        std::string s, sec;
-        while (std::getline(in, s)) {
-            line++;
-            size_t i = 0;
-            ws(s, i);
-            if (i >= s.size() || s[i] == '#') continue;
-            if (s[i] == '[') {
-                size_t e = s.find(']', i);
-                if (e == std::string::npos) fail("falta ]");
-                sec = s.substr(i + 1, e - i - 1) + ".";
-                continue;
+    Value read_value() {
+        ws();
+        Value value{pos, pos, {}, {}};
+        if (peek() == '[') {
+            pos++;
+            array_ws(value);
+            while (pos < text.size() && peek() != ']') {
+                value.items.push_back(item());
+                array_ws(value);
+                if (peek() == ']' || pos == text.size()) break;
+                if (peek() != ',') fail("se esperaba , o ]");
+                pos++;
+                array_ws(value);
             }
-            size_t eq = s.find('=', i);
-            if (eq == std::string::npos) fail("se esperaba clave = valor");
-            std::string k = s.substr(i, eq - i);
-            while (!k.empty() && (k.back() == ' ' || k.back() == '\t')) k.pop_back();
-            i = eq + 1;
-            ws(s, i);
-            std::vector<std::string> v;
-            if (i < s.size() && s[i] == '[') {
-                i++;
-                for (ws(s, i); i < s.size() && s[i] != ']'; ws(s, i)) {
-                    v.push_back(value(s, i));
-                    ws(s, i);
-                    if (i < s.size() && s[i] == ',') i++;
-                }
-                if (i++ >= s.size()) fail("falta ]");
-            } else v.push_back(value(s, i));
-            ws(s, i);
-            if (i < s.size() && s[i] != '#') fail("sobra texto tras el valor");
-            kv[sec + k] = v;
+            if (peek() != ']') fail("falta ]");
+            pos++;
+        } else value.items.push_back(item());
+        value.end = pos;
+        ws();
+        if (pos < text.size() && peek() != '#' && peek() != '\n') fail("sobra texto tras el valor");
+        return value;
+    }
+    bool next(Entry& entry) {
+        ws();
+        while (peek() == '#' || peek() == '\n') {
+            next_line();
+            ws();
         }
+        if (pos == text.size()) return false;
+
+        const size_t eol = text.find('\n', pos);
+        if (peek() == '[') {
+            size_t end = text.find(']', pos);
+            if (end == std::string::npos || end > eol) fail("falta ]");
+            section = text.substr(pos + 1, end - pos - 1);
+            entry = {section, {}, 0, std::nullopt};
+        } else {
+            size_t eq = text.find('=', pos);
+            if (eq == std::string::npos || eq > eol) fail("se esperaba clave = valor");
+            std::string key = text.substr(pos, eq - pos);
+            key.resize(key.find_last_not_of(" \t") + 1);
+            pos = eq + 1;
+            entry = {section, std::move(key), 0, read_value()};
+        }
+        next_line();
+        entry.end = pos;
+        return true;
     }
 };
 
@@ -227,6 +344,31 @@ int dpi_for(int w, int h) {
     return s >= 1440 ? 640 : s >= 1080 ? 480 : s >= 720 ? 320 : 240;   // xxxhdpi, xxhdpi, xhdpi, hdpi
 }
 
+RenderPlan render_plan(uint32_t width, uint32_t height, uint32_t fixed_height, float scale) {
+    if (fixed_height) {
+        if (fixed_height == height) return {width, height, 1.0f, false};
+        const uint32_t scaled_width = std::max<uint64_t>(2, 2 * ((uint64_t(width) * fixed_height + height) / (2ull * height)));
+        const bool blit = fixed_height > height;
+        return {scaled_width, fixed_height, blit ? 1.0f : static_cast<float>(fixed_height) / height, blit};
+    }
+    if (scale > 1.0f) {
+        const auto even = [scale](uint32_t n) { return 2 * static_cast<uint32_t>(std::lround(n * static_cast<double>(scale) / 2)); };
+        return {even(width), even(height), 1.0f, true};
+    }
+    return {width, height, scale < 1.0f ? scale : 0.0f, false};
+}
+
+std::string binding_section(ControlContext context, bool key) {
+    return std::string(key ? "teclas." : "mando.") + kContextSections[static_cast<int>(context)];
+}
+
+const std::vector<std::string>& Config::bindings(ControlContext context, bool key, std::string_view action) const {
+    const auto& map = controls[static_cast<int>(context)][key ? 0 : 1];
+    const auto it = map.find(action);
+    static const std::vector<std::string> empty;
+    return it == map.end() ? empty : it->second;
+}
+
 namespace {
 void check_bindings(const std::string& k, const std::vector<std::string>& v, bool keys) {
     for (const std::string& n : v) {
@@ -239,13 +381,66 @@ void check_bindings(const std::string& k, const std::vector<std::string>& v, boo
         if (!ok) throw std::runtime_error(k + ": no existe \"" + n + "\"");
     }
 }
+bool apply_controls(Config& c, const std::string& section, const std::string& name, const std::string& k,
+                    const std::vector<std::string>& values, bool defaults) {
+    if ((section == "teclas" || section == "mando") && (defaults || c.keys.contains(name))) {
+        const bool key = section == "teclas";
+        check_bindings(k, values, key);
+        (key ? c.keys : c.pad)[name] = values;
+        return true;
+    }
+    if (!section.starts_with("teclas.") && !section.starts_with("mando.")) return false;
+    const bool key = section.starts_with("teclas.");
+    for (int i = 0; i < kContextCount; ++i) {
+        const auto context = static_cast<ControlContext>(i);
+        if (section != binding_section(context, key)) continue;
+        for (const auto& action : kActions) {
+            if (name != action.name || !(action.when & context_bit(context))) continue;
+            check_bindings(k, values, key);
+            c.controls[i][key ? 0 : 1][name] = values;
+            return true;
+        }
+    }
+    return false;
+}
+void inherit_controls(Config& c) {
+    for (int i = 0; i < kContextCount; ++i) {
+        const auto context = static_cast<ControlContext>(i);
+        for (const auto& action : kActions) {
+            if (!(action.when & context_bit(context))) continue;
+            const std::string_view name = action.name;
+            const char* legacy = name == "subir" ? "saltar" : action.name;
+            c.controls[i][0].try_emplace(action.name, c.keys.at(legacy));
+            auto values = c.pad.at(legacy);
+            if (context == ControlContext::foot && (name == "disparar" || name == "apuntar")) {
+                for (const auto& binding : c.pad.at(name == "disparar" ? "acelerar" : "frenar"))
+                    if (std::ranges::find(values, binding) == values.end()) values.push_back(binding);
+            }
+            c.controls[i][1].try_emplace(action.name, std::move(values));
+        }
+    }
+}
 void apply_config(Config& c, const std::string& text, bool defaults) {
-    for (auto& [k, v] : Parser(text).kv) {
+    std::map<std::string, std::vector<std::string>> options;
+    Parser parser(text);
+    for (Entry entry; parser.next(entry);) {
+        if (entry.value) {
+            std::string key = entry.section.empty() ? entry.key : entry.section + "." + entry.key;
+            if (key == "ventana.resolucion_render" && text[entry.value->begin] != '"')
+                throw std::runtime_error(key + ": se esperaba un preset entre comillas");
+            if (key == "gpu.dispositivo" && text[entry.value->begin] != '"')
+                throw std::runtime_error(key + ": se esperaba un nombre o UUID entre comillas");
+            options[std::move(key)] = std::move(entry.value->items);
+        }
+    }
+    const auto resolution = options.extract("ventana.resolucion_render");
+    for (auto& [k, v] : options) {
         const std::string s = v.empty() ? std::string() : v[0];
-        const size_t dot = k.find('.');
+        const size_t dot = k.rfind('.');
         const std::string sec = k.substr(0, dot), name = dot == std::string::npos ? "" : k.substr(dot + 1);
         if (k == "ventana.ancho") c.width = to_int(k, s, 640, 7680);
         else if (k == "ventana.alto") c.height = to_int(k, s, 360, 4320);
+        else if (k == "ventana.escala_render") c.render_scale = to_float(k, s, 0.5f, 2.0f);
         else if (k == "ventana.modo") {
             const auto m = std::find(std::begin(kScreenNames), std::end(kScreenNames), s);
             if (m == std::end(kScreenNames)) throw std::runtime_error(k + ": \"ventana\", \"completa\" o \"sin_bordes\"");
@@ -260,6 +455,10 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         else if (k == "juego.calidad") c.quality = s;
         else if (k == "juego.memoria_mb") c.mem_mb = to_int(k, s, 3235, 65536);
         else if (k == "gpu.texturas") c.textures = s;
+        else if (k == "gpu.dispositivo") {
+            if (s.empty()) throw std::runtime_error(k + ": se esperaba auto, software, un nombre o un UUID");
+            c.gpu_device = s;
+        }
         else if (k == "gpu.limite_mb") c.gpu_mb = to_int(k, s, 512, 65536);
         else if (k == "gpu.memoria_cpu") c.cached = s;
         else if (k == "raton.sensibilidad") c.mouse_speed = to_float(k, s, 0.05f, 20);
@@ -270,10 +469,31 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         else if (k == "interfaz.minimapa_escala") c.minimap_scale = to_percent(k, s);
         else if (k == "interfaz.hud_minimo") c.minimal_hud = to_bool(k, s);
         else if (k == "audio.activado") c.audio = to_bool(k, s);
-        else if ((sec == "teclas" || sec == "mando") && (defaults || c.keys.count(name))) {
-            check_bindings(k, v, sec == "teclas");
-            (sec == "teclas" ? c.keys : c.pad)[name] = v;
-        } else throw std::runtime_error("opción desconocida: " + k);
+        else if (k == "radio.fuente") {
+            const auto& names = radio::source_names;
+            const auto at = std::ranges::find(names, s);
+            if (at == std::end(names)) throw std::runtime_error(k + ": \"juego\", \"local\" o \"estaciones\"");
+            c.radio.source = static_cast<radio::Source>(at - std::begin(names));
+        }
+        else if (k == "radio.volumen") c.radio.volume = to_int(k, s, 0, 100);
+        else if (k == "radio.carpeta") c.radio.folder = s;
+        else if (k == "radio.incluir_subcarpetas") c.radio.recursive = to_bool(k, s);
+        else if (k == "radio.orden") {
+            if (s != "alfabetico" && s != "aleatorio") throw std::runtime_error(k + ": \"alfabetico\" o \"aleatorio\"");
+            c.radio.shuffle = s == "aleatorio";
+        }
+        else if (k == "radio.carpetas_estaciones") c.radio.station_folders = v;
+        else if (k == "radio.nombres_estaciones") c.radio.station_names = v;
+        else if (!apply_controls(c, sec, name, k, v, defaults)) throw std::runtime_error("opción desconocida: " + k);
+    }
+    if (resolution) {
+        const auto& name = resolution.mapped().front();
+        if (name == "auto") c.render_scale = 1.0f;
+        else if (name != "personalizada") {
+            const auto preset = std::ranges::find_if(kRenderHeights, [&](auto height) { return name == std::to_string(height) + "p"; });
+            if (preset == kRenderHeights.end()) throw std::runtime_error("ventana.resolucion_render: preset desconocido: " + name);
+            c.render_height = *preset;
+        }
     }
 }
 }  // namespace
@@ -282,6 +502,7 @@ Config parse_config(const std::string& text) {
     Config c;
     apply_config(c, kDefault, true);
     apply_config(c, text, false);
+    inherit_controls(c);
     if (c.locale.size() != 5 || c.locale[2] != '_') throw std::runtime_error("juego.idioma: se esperaba algo como \"es_MX\"");
     if (c.quality != "menu" && c.quality != "auto" && c.quality != "alta" && c.quality != "baja") throw std::runtime_error("juego.calidad: \"menu\", \"auto\", \"alta\" o \"baja\"");
     if (c.cached != "0" && c.cached != "read" && c.cached != "all") throw std::runtime_error("gpu.memoria_cpu: \"0\", \"read\" o \"all\"");
@@ -328,38 +549,48 @@ std::string toml_list(const std::vector<std::string>& v) {
 }
 
 std::string set_option(const std::string& text, const Option& o) {
-    std::vector<std::string> lines;
-    std::istringstream in(text);
-    for (std::string s; std::getline(in, s);) lines.push_back(s);
-    std::string sec;
-    size_t last = std::string::npos;   // última línea con contenido de la sección
-    for (size_t n = 0; n < lines.size(); n++) {
-        std::string& s = lines[n];
-        size_t i = 0;
-        Parser::ws(s, i);
-        if (i >= s.size() || s[i] == '#') continue;
-        if (s[i] == '[') sec = s.substr(i + 1, s.find(']', i) - i - 1);
-        if (sec != o.section) continue;
-        last = n;
-        size_t e = s.find_first_of(" \t=", i);
-        if (s[i] == '[' || s.substr(i, e - i) != o.key) continue;
-        // El comentario empieza en el primer # que no está entre comillas: "#" también es el nombre de una tecla.
-        size_t h = s.find('=') + 1;
-        for (bool quoted = false; h < s.size() && (quoted || s[h] != '#'); h++) {
-            if (quoted && s[h] == '\\') h++;
-            else if (s[h] == '"') quoted = !quoted;
-        }
-        std::string note = h < s.size() ? s.substr(h) : "", line = o.key + " = " + o.value;
-        if (!note.empty()) line.resize(std::max(line.size() + 1, std::min<size_t>(h, 28)), ' ');
-        s = line + note;
-        last = std::string::npos - 1;
-        break;
+    Parser parser(text);
+    std::optional<Value> current;
+    size_t section_end = std::string::npos;
+    for (Entry entry; parser.next(entry);) {
+        if (entry.section != o.section) continue;
+        section_end = entry.end;
+        if (entry.value && entry.key == o.key) current = std::move(entry.value);
     }
-    const std::string added = o.key + " = " + o.value;
-    if (last == std::string::npos) lines.insert(lines.end(), {"", "[" + o.section + "]", added});
-    else if (last < lines.size()) lines.insert(lines.begin() + (long)last + 1, added);
-    std::string out;
-    for (auto& s : lines) out += s + "\n";
+    const size_t lf = text.find('\n');
+    const std::string newline = lf != std::string::npos && lf > 0 && text[lf - 1] == '\r' ? "\r\n" : "\n";
+    std::string out = text;
+    if (current) {
+        const Value updated = Parser(o.value).read_value();
+        const std::string_view previous(text.data() + current->begin, current->end - current->begin);
+        if (previous == o.value) return out;
+        std::string replacement = o.value;
+        if (previous.front() == '[' && o.value[updated.begin] == '[') {
+            // El menú vuelve a enviar incluso las asignaciones que no cambiaron.
+            if (current->items == updated.items) return out;
+            if (previous.find('\n') != std::string_view::npos) {
+                replacement = "[" + newline;
+                for (std::string_view comment : current->comments) {
+                    replacement += "    ";
+                    replacement += comment;
+                    replacement += newline;
+                }
+                if (!updated.items.empty())
+                    replacement += "    " + o.value.substr(updated.begin + 1, updated.end - updated.begin - 2) + newline;
+                replacement += ']';
+            }
+        }
+        out.replace(current->begin, previous.size(), replacement);
+        return out;
+    }
+
+    std::string added = o.key + " = " + o.value + newline;
+    if (section_end == std::string::npos) {
+        section_end = text.size();
+        added = newline + "[" + o.section + "]" + newline + added;
+    }
+    if (section_end > 0 && text[section_end - 1] != '\n') added.insert(0, newline);
+    out.insert(section_end, added);
     return out;
 }
 
@@ -373,7 +604,11 @@ std::string save_options(const std::string& path, const std::vector<Option>& o) 
         ss << in.rdbuf();
         text = ss.str();
     }
-    for (auto& x : o) text = set_option(text, x);
+    try {
+        for (auto& x : o) text = set_option(text, x);
+    } catch (const std::runtime_error& err) {
+        return err.what();
+    }
     const std::string tmp = path + ".nuevo";   // si algo falla a medias, el fichero del usuario sigue entero
     std::ofstream out(tmp);
     out << text;

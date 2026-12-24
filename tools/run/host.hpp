@@ -4,9 +4,17 @@
 
 #include <SDL3/SDL.h>
 
+#include "controls.hpp"
+#include "radio/settings.hpp"
+
+#include <array>
+#include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
+
+namespace rt { struct Ctx; }
 
 namespace host {
 
@@ -14,11 +22,16 @@ namespace host {
 enum Screen { WINDOWED, FULLSCREEN, BORDERLESS };   // ventana.modo: "ventana", "completa", "sin_bordes"
 extern const char* const kScreenNames[3];
 constexpr int kMinScale = 20, kMaxScale = 250;      // [interfaz], en %
+inline constexpr std::array<uint32_t, 8> kRenderHeights{480, 540, 720, 900, 1080, 1440, 1800, 2160};
 struct Config {
+    using Bindings = std::map<std::string, std::vector<std::string>, std::less<>>;
     int width = 1280, height = 720, dpi = 0;   // dpi 0: el del perfil de la resolución
+    float render_scale = 1.0f;
+    uint32_t render_height = 0;
     int screen = WINDOWED;
     bool pause_on_focus_loss = true;
     bool audio = true;
+    radio::Settings radio;
     float mouse_speed = 1;
     bool mouse_invert = false;
     int wheel_step = 40;                       // [raton] rueda: desplazamiento de una lista por paso de rueda, en dp
@@ -29,9 +42,20 @@ struct Config {
     int mem_mb = 3906, gpu_mb = 2600;
     std::string cached = "all";                // PB3_VK_CACHED (vk_mem.inc)
     std::string textures = "bc7";              // PB3_TEXTURAS (vk_tex.inc)
-    std::map<std::string, std::vector<std::string>> keys, pad;   // acción -> teclas (SDL) / botones o ejes
+    std::string gpu_device = "auto";
+    Bindings keys, pad;                         // secciones originales de port.toml
+    std::array<std::array<Bindings, 2>, kContextCount> controls;   // por contexto: teclado y ratón, mando
+    const std::vector<std::string>& bindings(ControlContext context, bool key, std::string_view action) const;
     std::string path;                          // de dónde se leyó; vacío: los cambios no se guardan
+    bool fixed_render() const { return render_height || render_scale != 1.0f; }
+    bool may_scale_swapchain() const { return render_height || render_scale > 1.0f; }
 };
+struct RenderPlan {
+    uint32_t width, height;   // tamaño objetivo, antes de la cuantización interna del juego
+    float scene_scale;        // 0: automática; 1: escena fija a tamaño completo
+    bool blit;
+};
+RenderPlan render_plan(uint32_t width, uint32_t height, uint32_t fixed_height, float scale);
 // Subconjunto de TOML: [sección], clave = "texto" | entero | true/false | ["a", "b"], y #. Lanza
 // std::runtime_error con la línea si algo no se entiende o la clave no existe. Las escalas de [interfaz] fuera de
 // kMinScale..kMaxScale se recortan, con un aviso en el registro.
@@ -43,6 +67,7 @@ Config load_config(const std::string& path);
 struct Option { std::string section, key, value; };
 std::string set_option(const std::string& text, const Option& o);
 std::string toml_list(const std::vector<std::string>& v);   // ["a", "b"]
+std::string binding_section(ControlContext context, bool key);
 std::string save_options(const std::string& path, const std::vector<Option>& o);   // devuelve el error, o ""
 int dpi_for(int width, int height);            // perfil coherente: el lado corto son ~360 dp
 
@@ -53,7 +78,13 @@ bool input_event(const SDL_Event& e);
 // Una vez por vuelta del hilo principal: guion y captura del ratón. Devuelve un HostEvent.
 int input_tick();
 void set_screen(SDL_Window* win, const Config& cfg);   // aplica cfg.screen; hilo principal
-void input_release();                          // suelta todo (pérdida de foco: los KEY_UP no llegan)
+void input_focus(bool on, bool scripted);      // suelta todo al perder el foco (los KEY_UP no llegan)
+
+// ---------------------------------------------------------------- photo.cpp
+void photo_init();
+bool photo_writing_share();
+void photo_complete(rt::Ctx* c);                // en el hilo del juego
+void photo_wait();                             // al cerrar, antes de _Exit
 
 // ---------------------------------------------------------------- audio.cpp
 void audio_init(const std::string& out);       // OpenSL falso -> SDL_AudioStream

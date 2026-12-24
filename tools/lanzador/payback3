@@ -179,35 +179,25 @@ def comprobar_espacio(carpeta, mb, para):
 
 
 def gpu_vulkan():
-    """(nombre de la GPU, admite BC7) de la primera GPU con Vulkan que comprima BC, o la primera si ninguna."""
+    """Dispositivos que enumera el cargador. El juego comprueba compatibilidad con su superficie."""
     if not shutil.which("vulkaninfo"):
         raise Fallo("Falta vulkaninfo (paquete vulkan-tools): sudo dnf install vulkan-tools")
-    r = subprocess.run(["vulkaninfo"], capture_output=True, text=True, timeout=60)
-    if r.returncode != 0 or "deviceName" not in r.stdout:
+    try:
+        r = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise Fallo("Vulkan no respondió en 60 segundos. Revisa el controlador de tu GPU.")
+    nombres = [l.split("=", 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith("deviceName") and "=" in l]
+    if r.returncode != 0 or not nombres:
         raise Fallo("Vulkan no funciona en este equipo (vulkaninfo falla). Hace falta el controlador de tu GPU: para AMD e Intel, "
                     "sudo dnf install mesa-vulkan-drivers; para NVIDIA, el controlador de NVIDIA.")
-    gpus, actual = [], None
-    for l in r.stdout.splitlines():
-        l = l.strip()
-        if l.startswith("deviceName"):
-            actual = [l.split("=", 1)[1].strip(), False]
-            gpus.append(actual)
-        elif l.startswith("textureCompressionBC") and actual is not None:
-            actual[1] = l.split("=", 1)[1].strip() == "true"
-    gpus.sort(key=lambda g: (not g[1], "llvmpipe" in g[0].lower()))
-    return gpus[0]
+    return nombres
 
 
 def comprobar_dependencias(ui):
     faltan = [p for p in ("clang++", "ld.lld") if not shutil.which(p)]
     if faltan:
         raise Fallo(f"Faltan programas para recompilar el juego: {', '.join(faltan)}. Instálalos con: sudo dnf install clang lld")
-    nombre, bc7 = gpu_vulkan()
-    if "llvmpipe" in nombre.lower():
-        raise Fallo(f"La única GPU con Vulkan es {nombre} (por software): el juego no se podría jugar. Instala el controlador de tu GPU.")
-    if not bc7:
-        raise Fallo(f"La GPU {nombre} no admite texturas BC7 (textureCompressionBC), y el port las necesita.")
-    ui.registro(f"GPU: {nombre}, BC7 sí; clang: {shutil.which('clang++')}")
+    ui.registro(f"Dispositivos Vulkan: {', '.join(gpu_vulkan())}; clang: {shutil.which('clang++')}")
 
 
 # ---------------------------------------------------------------- el APK del usuario
@@ -564,8 +554,7 @@ def diagnostico():
     u = os.uname()
     out.append(f"kernel {u.release} {u.machine}; CPU {os.cpu_count()} hilos; RAM libre {memoria_disponible_mb()} MB")
     try:
-        nombre, bc7 = gpu_vulkan()
-        out.append(f"GPU (Vulkan): {nombre}; BC7: {'sí' if bc7 else 'NO'}")
+        out.append(f"Dispositivos Vulkan: {', '.join(gpu_vulkan())}")
     except Fallo as e:
         out.append(f"GPU: {e}")
     for p in ("clang++", "ld.lld", "zenity"):

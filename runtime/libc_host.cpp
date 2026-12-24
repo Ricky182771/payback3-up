@@ -49,6 +49,7 @@ namespace {
 struct FunFile;
 FunFile* as_fun(uint64_t f);
 bool fun_stdio(Ctx* c, const char* name, FunFile* f);
+bool g_localtime_utc = false;
 
 uint64_t fwd(Ctx* c, const char* name, void* fn) {
     static_assert(sizeof(double) == 8);
@@ -102,11 +103,11 @@ uint64_t fwd(Ctx* c, const char* name, void* fn) {
 #define FWD(n) void sh_##n(Ctx* c) { fwd(c, #n, reinterpret_cast<void*>(&::n)); }
 FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(ioctl)
 #ifndef _WIN32
-FWD(gettimeofday) FWD(clock_gettime) FWD(nanosleep)
+FWD(gettimeofday) FWD(clock_gettime) FWD(nanosleep) FWD(usleep)
 #endif
 FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(rename) FWD(sched_yield) FWD(sleep)
 FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
-FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(localtime) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
+FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
 FWD(ferror) FWD(fgets) FWD(fileno) FWD(fputc) FWD(fread) FWD(fseek) FWD(fseeko) FWD(ftell) FWD(ftello) FWD(rewind)
 FWD(fopen) FWD(opendir) FWD(closedir) FWD(open_memstream)
 #ifndef _WIN32
@@ -210,6 +211,27 @@ void sh_usleep(Ctx* c) {
     c->x[0] = 0;
 }
 #endif
+
+void sh_localtime(Ctx* c) {
+    if (!g_localtime_utc) {
+        fwd(c, "localtime", reinterpret_cast<void*>(&::localtime));
+        return;
+    }
+    thread_local std::tm utc;
+    const auto* seconds = reinterpret_cast<const std::time_t*>(c->x[0]);
+#ifdef _WIN32
+    // mingw no trae gmtime_r ni tm_zone: se usa gmtime_s de UCRT.
+    if (seconds && ::gmtime_s(&utc, seconds) == 0) {
+#else
+    if (::gmtime_r(seconds, &utc)) {
+        utc.tm_zone = "UTC";
+#endif
+        c->x[0] = reinterpret_cast<uint64_t>(&utc);
+    } else {
+        c->x[0] = 0;
+    }
+}
+
 // Las de <cstring>/<cwchar> con sobrecargas C++ (const/no const): se elige la de C.
 void sh_strpbrk(Ctx* c) { fwd(c, "strpbrk", reinterpret_cast<void*>(static_cast<char* (*)(char*, const char*)>(&::strpbrk))); }
 #ifdef _WIN32
@@ -458,6 +480,8 @@ void sh_funopen(Ctx* c) {
 }
 
 }  // namespace
+
+void set_guest_localtime_utc() { g_localtime_utc = true; }
 
 // Para los shims de shims.cpp que reciben un FILE: si es de funopen hace la operación y devuelve true.
 bool funopen_stdio(Ctx* c, const char* name, uint64_t file) {

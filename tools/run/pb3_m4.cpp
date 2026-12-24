@@ -28,6 +28,7 @@
 #include <png.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -41,6 +42,7 @@
 #include "elf_image.hpp"
 #include "bc7cache.hpp"
 #include "host.hpp"
+#include "radio/player.hpp"
 #include "rt_count.hpp"
 #include "rt_host.hpp"
 #include "trace.hpp"
@@ -50,6 +52,9 @@ namespace {
 SDL_Window* g_win = nullptr;
 bool g_pause_on_blur = true;
 int g_dpi = 0;   // el de port.toml; 0: según el tamaño
+float g_render_scale = 1.0f;
+uint32_t g_render_height = 0;
+std::atomic<uint64_t> g_window_pixels{0};
 
 // La superficie se crea desde el hilo del juego (T0.1, donde Android la crearía). En Wayland y X11,
 // SDL_Vulkan_CreateSurface solo llama a vkCreate{Wayland,Xlib}SurfaceKHR con los handles de la
@@ -62,7 +67,28 @@ uint64_t create_surface(uint64_t instance) {
     }
     return (uint64_t)s;
 }
-void window_size(uint32_t* w, uint32_t* h) { *w = (uint32_t)rt::android::device().width; *h = (uint32_t)rt::android::device().height; }
+void window_size(uint32_t* w, uint32_t* h) {
+    const uint64_t pixels = g_window_pixels.load();
+    *w = static_cast<uint32_t>(pixels >> 32);
+    *h = static_cast<uint32_t>(pixels);
+}
+float render_target(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) {
+    const auto plan = host::render_plan(window_w, window_h, g_render_height, g_render_scale);
+    *w = plan.blit ? plan.width : window_w;
+    *h = plan.blit ? plan.height : window_h;
+    return plan.scene_scale;
+}
+void render_size(uint32_t w, uint32_t h) {
+    const uint64_t pixels = g_window_pixels.load();
+    const int physical_w = static_cast<int>(pixels >> 32), physical_h = static_cast<int>(static_cast<uint32_t>(pixels));
+    if (!physical_w || !physical_h || !w || !h) return;
+    const int dpi = g_dpi ? g_dpi : host::dpi_for(physical_w, physical_h);
+    rt::android::Device& dev = rt::android::device();
+    dev.dpi = static_cast<int>(std::lround(dpi * static_cast<double>(h) / physical_h));
+    dev.width = static_cast<int>(w);
+    dev.height = static_cast<int>(h);
+}
+bool window_minimized() { return (SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED) != 0; }
 void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) {
     png_image img{};
     img.version = PNG_IMAGE_VERSION;
@@ -71,13 +97,21 @@ void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rg
     img.format = PNG_FORMAT_RGBA;
     if (!png_image_write_to_file(&img, path.c_str(), 0, rgba, 0, nullptr)) std::fprintf(stderr, "[png] %s: %s\n", path.c_str(), img.message);
 }
-void update_size() {
+bool update_size() {
+    // Minimizada, SDL en Windows informa del tamaño reducido (160x28): se conserva el último
+    // tamaño real y al restaurar llega SDL_EVENT_WINDOW_RESTORED con el tamaño bueno.
+    if (SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED) return false;
     int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(g_win, &w, &h);
-    if (w <= 0 || h <= 0) return;
-    rt::android::Device& d = rt::android::device();
-    d.dpi = g_dpi ? g_dpi : host::dpi_for(w, h);   // antes que el tamaño: el juego lo relee al ver que este cambia
-    d.width = w, d.height = h;
+    if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return false;
+    const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
+    if (g_window_pixels.exchange(pixels) == pixels) return false;
+    const auto plan = host::render_plan(w, h, g_render_height, g_render_scale);
+    if (g_render_height) {
+        std::fprintf(stderr, "[sdl] resolucion_render %up: objetivo %ux%u, ventana %dx%d\n",
+                     g_render_height, plan.width, plan.height, w, h);
+    }
+    render_size(plan.blit ? plan.width : w, plan.blit ? plan.height : h);
+    return true;
 }
 
 // Eventos de SDL -> eventos del ciclo de vida (driver.cpp los traduce a nativos de GameActivity).
@@ -86,31 +120,37 @@ int pump() {
     static std::deque<int> next;
     // Orden de Android al irse a segundo plano: onPause y después el foco; al volver, al revés. El audio
     // se corta en cuanto se va el foco y vuelve con él.
-    auto focus = [](bool on) {
+    auto focus = [](bool on, bool scripted) {
+        host::input_focus(on, scripted);
+        if (!g_pause_on_blur) return;
         if (on) { next.push_back(HOST_RESUME); next.push_back(HOST_FOCUS_ON); }
         else { next.push_back(HOST_PAUSE); next.push_back(HOST_FOCUS_OFF); }
         host::audio_suspend(!on);
     };
     if (next.empty()) {
         SDL_Event e;
+        bool resized = false;
         while (next.empty() && SDL_PollEvent(&e)) {
             if (host::input_event(e)) continue;
             switch (e.type) {
                 case SDL_EVENT_QUIT:
                 case SDL_EVENT_WINDOW_CLOSE_REQUESTED: host::audio_suspend(true); return HOST_CLOSE;
-                case SDL_EVENT_WINDOW_FOCUS_GAINED: if (g_pause_on_blur) focus(true); break;
-                case SDL_EVENT_WINDOW_FOCUS_LOST: host::input_release(); if (g_pause_on_blur) focus(false); break;
-                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: update_size(); break;
+                case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true, false); break;
+                case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false, false); break;
+                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                case SDL_EVENT_WINDOW_RESTORED: resized = update_size() || resized; break;
                 default: break;
             }
         }
+        if (resized && g_render_height) next.push_back(HOST_RESIZE);
     }
     if (next.empty()) {
         int r = host::input_tick();
         if (r == HOST_CLOSE) host::audio_suspend(true);
-        if (r == HOST_FOCUS_ON || r == HOST_FOCUS_OFF) focus(r == HOST_FOCUS_ON);   // "foco" del guion
+        if (r == HOST_FOCUS_ON || r == HOST_FOCUS_OFF) focus(r == HOST_FOCUS_ON, true);   // "foco" del guion
         else return r;
     }
+    if (next.empty()) return HOST_NONE;
     int r = next.front();
     next.pop_front();
     return r;
@@ -158,7 +198,7 @@ int main(int argc, char** argv) {
     rt::android::reserve_low_fds();
     std::string out = argv[4];
     int timeout = argc > 5 ? std::atoi(argv[5]) : 60;
-    setenv("TZ", "UTC", 1);
+    rt::set_guest_localtime_utc();
     setenv("PB3_STOP", "-", 0);   // sin parada salvo que se pida ("-": Windows no admite variables vacías)
     // memoria_mb y limite_mb: sus valores por defecto y el porqué, en config.cpp.
     host::Config cfg;
@@ -169,6 +209,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     g_pause_on_blur = cfg.pause_on_focus_loss;
+    g_render_scale = cfg.render_scale;
+    g_render_height = cfg.render_height;
 
     // Vulkan antes que SDL: con texturas = "astc_emulado", vk_require_astc tiene que estar puesto cuando se carga el driver.
     rt::android::vk_load();
@@ -181,7 +223,9 @@ int main(int argc, char** argv) {
     g_dpi = cfg.dpi;
     dev.language = cfg.locale.substr(0, 2);
     dev.country = cfg.locale.substr(3);
-    g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, SDL_WINDOW_VULKAN);
+    SDL_WindowFlags flags = SDL_WINDOW_VULKAN;
+    if (cfg.fixed_render()) flags |= SDL_WINDOW_RESIZABLE;
+    g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, flags);
     if (!g_win) { std::fprintf(stderr, "[sdl] SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     if (cfg.screen != host::WINDOWED) host::set_screen(g_win, cfg), SDL_SyncWindow(g_win);
     update_size();
@@ -191,6 +235,13 @@ int main(int argc, char** argv) {
     for (Uint32 i = 0; i < n; i++) plat.instance_extensions.push_back(ex[i]);
     plat.create_surface = create_surface;
     plat.window_size = window_size;
+    plat.render_size = render_size;
+    plat.render_target = render_target;
+    plat.may_scale_swapchain = cfg.may_scale_swapchain();
+#if defined(__linux__) && !defined(__ANDROID__)
+    plat.device_selector = cfg.gpu_device;
+#endif
+    plat.window_minimized = window_minimized;
     plat.save_png = save_png;
     plat.rewrite_surface = true;
     plat.convert_texture = convert_texture;
@@ -201,6 +252,11 @@ int main(int argc, char** argv) {
     rt::android::set_vk_platform(&plat);
     rt::android::set_host_pump(pump);
     host::input_init(cfg, g_win, out);
+    namespace radio = host::radio;
+    const auto radio_state = cfg.path.empty() ? std::filesystem::path{} : radio::from_utf8(cfg.path).parent_path();
+    const auto radio_cache = radio::from_utf8(env("XDG_CACHE_HOME", home + "/.cache")) / "payback3" / "radio";
+    radio::start(cfg.radio, radio_cache, cfg.path.empty() ? radio_state : radio_state / "radio-posicion");
+    host::photo_init();
     // El juego los vuelve a pedir cuando cambia el tamaño; la tabla de jni.cpp se queda con los del arranque.
     rt::android::set_java_method("ANDROID_getScreenDensity ()F", [](auto&) { return rt::android::JavaResult{rt::android::device().density(), ""}; });
     rt::android::set_java_method("ANDROID_getScreenPPI ()F", [](auto&) { return rt::android::JavaResult{(double)rt::android::device().dpi, ""}; });
@@ -219,7 +275,9 @@ int main(int argc, char** argv) {
     if (cfg.audio) host::audio_init(out);
     std::string exs;
     for (auto& e : plat.instance_extensions) exs += " " + e;
-    std::fprintf(stderr, "[sdl] vídeo %s, ventana %ux%u píxeles, extensiones:%s\n", SDL_GetCurrentVideoDriver(), (unsigned)dev.width, (unsigned)dev.height, exs.c_str());
+    uint32_t window_width, window_height;
+    window_size(&window_width, &window_height);
+    std::fprintf(stderr, "[sdl] vídeo %s, ventana %ux%u píxeles, extensiones:%s\n", SDL_GetCurrentVideoDriver(), window_width, window_height, exs.c_str());
 
     if (!std::getenv("PB3_NOTRACE")) {
         rt::trace_start(out);
@@ -245,6 +303,8 @@ int main(int argc, char** argv) {
     uint64_t r = rt::call(c, rt::g_base + rt::export_addr("JNI_OnLoad"), rt::jni_vm(), 0);
     rt::trace_note("carga: JNI_OnLoad = " + std::to_string((uint32_t)r));
     rt::android::set_before_exit([](const std::string& o) {
+        host::photo_wait();
+        host::radio::stop();
         rt::write_counts((o + "/counts.tsv").c_str());
         std::ofstream(o + "/audio.txt") << host::audio_report();
         std::fprintf(stderr, "[bc7] caché: %s\n", g_tex_cache->report().c_str());

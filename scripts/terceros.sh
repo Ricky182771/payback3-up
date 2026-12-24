@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # terceros.sh [--todo] — baja en $TERCEROS (third_party/) el código de terceros, en las versiones probadas: la conversión ASTC -> BC7 y
-# bionic de AOSP. De cada repo, solo las carpetas que se usan. Lo que ya está no se toca. Licencias: THIRD_PARTY.md. Es lo único que usa la red.
+# bionic de AOSP y los decodificadores dr_libs. De cada repo, solo las carpetas que se usan. Lo que ya está no se toca. Licencias: THIRD_PARTY.md. Es lo único que usa la red.
 #   sin opciones: lo que compila scripts/build.sh.
 #   --todo: además, lo del banco de codificadores (bench_bc7), astcenc para la prueba de ASTC en Vulkan (reproduce.sh, paso 10) y
 #           block_compression, para rehacer los .spv de tools/bc7/gpu (están en el repo; hace falta naga: cargo install naga-cli --version 31.0.1).
@@ -40,6 +40,7 @@ GH=https://github.com AOSP=https://android.googlesource.com/platform
 repo bc7/basis_universal $GH/BinomialLLC/basis_universal c9891ef68870d5e9e46b4ba73a9d7be960e2a019 \
   /LICENSE /NOTICE /transcoder/ /zstd/zstd.h /zstd/zstd_errors.h ${TODO:+"/encoder/basisu_bc7e_scalar.*"}
 repo astc-encoder $GH/ARM-software/astc-encoder 506714d329c53eeb0904fa1cfb41910e184f4a99 /LICENSE.txt "/Source/astcenc*" ${TODO:+/CMakeLists.txt /Source/}
+repo dr_libs $GH/mackron/dr_libs dfbebc36e7a17a0f9511798c1bd77d96f0e74413 /LICENSE /dr_mp3.h /dr_flac.h /dr_wav.h
 # libbionic desde el código fuente de AOSP (tools/libc/build_bionic_aosp.sh), en lugar de la libm.a/libc.a del NDK.
 repo aosp/bionic $AOSP/bionic a63b21091ada240d92f8ceadb1cabbdedaaab81b /libm/ \
   /libc/{async_safe/include,bionic,include,kernel/android/uapi,kernel/uapi/{asm-arm64,asm-generic,linux},private,stdio,upstream-netbsd,upstream-openbsd}/   # ndk-r29

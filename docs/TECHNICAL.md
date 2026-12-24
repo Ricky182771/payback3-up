@@ -62,6 +62,17 @@ gave 0 differences over 2^21 inputs per libm function, and 0 for `rand`, `rand_r
 - The game reads only touches and Back, but still has gamepad logic underneath. The port writes there through **hooks**: named points in `targets/*.toml` where the
   recompiler inserts a call to a port function before one instruction. The instruction word is checked when the code is emitted.
 
+### Vehicle radio
+
+The hooks in `input.cpp` keep the guest's radio eligibility and use its original music input slot for user PCM. The hook replaces that slot
+before the guest adds vehicle, weapon and other effects. The guest still gives pursuit music priority. Returning to the game source restores
+the original radio selector and mixer input.
+
+`tools/run/radio/` owns the library and playback. One worker scans folders and caches duration and tags by path, size and modification time.
+Another worker opens the selected track, seeks and converts small blocks to stereo 48 kHz. The mixer reads a bounded queue using atomic indices.
+Custom stations map elapsed play time to a track and position via their cumulative durations. Switching to a station opens its decoder at that
+position. Source controls and the menu live in `input.cpp` and `hud.inc`. The native OpenSL and SDL device paths carry the resulting mix as usual.
+
 ## 6. Vulkan and textures
 
 - `vulkan.cpp` forwards to the real driver. Changes: the surface extension (SDL picks it), a limit on `vkAllocateMemory` (`PB3_VRAM_MB`) and the texture layer below.
@@ -75,6 +86,26 @@ gave 0 differences over 2^21 inputs per libm function, and 0 for `rand`, `rand_r
   first slow load is repeated.
 - A GPU job over about 2 s makes the kernel reset the GPU. `gpu_bench` never submits more than 4 Mtexels at once.
 - The Vulkan validation layers report two errors that come from the game's own calls: `VUID-vkCmdDraw-None-09600` and a write-after-write hazard between two copies.
+
+### Render resolution
+
+In automatic mode, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
+The preset heights in `resolucion_render` follow the window aspect ratio. For a preset or an explicit non-unit scale, the port allows window
+resizing and disables the graphics profile's cap on the guest's base resolution. Below window height, the preset sets the input to
+`AGAPI_SetDynamicResolution` to the ratio of target to window height. At equal height it fixes the scale at `1.0` and uses the real swapchain directly.
+The game quantizes the viewport size. Its TAA and prepasses run at sizes derived from that viewport, while the final composition and HUD use the full window.
+Some render targets retain their full-size allocations even with a smaller viewport.
+
+Above window height, the guest sees the target height and an aspect-correct width rounded to even pixels. Its scene runs at the full guest size. The port keeps the real swapchain
+at the SDL surface size and supplies equally formatted, optimally tiled device-local render images to the guest. At presentation it waits on the
+game's render semaphores, blits with linear filtering to the acquired swapchain image and presents with a semaphore associated with that image.
+Presentation fences from `VK_EXT_swapchain_maintenance1` allow the port to release that semaphore when the swapchain is retired.
+The real swapchain retains its negotiated color space. The guest's density scales with its height so that HUD controls retain their window size.
+SDL mouse positions are normalized in window coordinates before conversion to guest pixels.
+
+The port checks graphics and presentation support, including presentation fences, the format's blit features, Vulkan extent limits and allocation results when it creates the scaled images.
+The guest receives the real extent and resumes its automatic scene resolution if the scaled images cannot be used. This check covers swapchain creation.
+Later allocations by the game still follow its normal Vulkan error handling.
 
 ## 7. Metadata: no Ghidra on the user's machine
 

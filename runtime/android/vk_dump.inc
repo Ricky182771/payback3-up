@@ -49,15 +49,39 @@ void dump_renderpass(VkRenderPass r, const VkRenderPassCreateInfo& ci) {
     g_drp[r].assign(ci.pAttachments, ci.pAttachments + ci.attachmentCount);
 }
 uint64_t sp_vkCreateFramebuffer(uint64_t* a, void* f) {
-    auto* ci = reinterpret_cast<const VkFramebufferCreateInfo*>(a[1]);
-    VkResult r = FWD(f, PFN_vkCreateFramebuffer)(reinterpret_cast<VkDevice>(a[0]), ci, nullptr, reinterpret_cast<VkFramebuffer*>(a[3]));
+    auto ci = *reinterpret_cast<const VkFramebufferCreateInfo*>(a[1]);
+    VkRenderPass original = ci.renderPass;
+    if (have_scaled_swaps()) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (const auto pass = g_scaled_passes.find(original); pass != g_scaled_passes.end()) {
+            for (uint32_t i = 0; i < ci.attachmentCount; ++i) {
+                if (g_scaled_views.count(ci.pAttachments[i])) {
+                    ci.renderPass = pass->second;
+                    break;
+                }
+            }
+        }
+    }
+    VkResult r = FWD(f, PFN_vkCreateFramebuffer)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkFramebuffer*>(a[3]));
+    if (r == VK_SUCCESS && ci.renderPass != original) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_scaled_framebuffers.insert(*reinterpret_cast<VkFramebuffer*>(a[3]));
+    }
     if (dump_on() && r == VK_SUCCESS) {
         std::lock_guard<std::mutex> l(g_dmu);
         auto& v = g_dfb[*reinterpret_cast<VkFramebuffer*>(a[3])];
         v.clear();
-        for (uint32_t i = 0; i < ci->attachmentCount; i++) v.push_back(g_dview[ci->pAttachments[i]]);
+        for (uint32_t i = 0; i < ci.attachmentCount; i++) v.push_back(g_dview[ci.pAttachments[i]]);
     }
     return RES(r);
+}
+uint64_t sp_vkDestroyFramebuffer(uint64_t* a, void* f) {
+    if (g_scale_present_fences) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_scaled_framebuffers.erase((VkFramebuffer)a[1]);
+    }
+    FWD(f, PFN_vkDestroyFramebuffer)(reinterpret_cast<VkDevice>(a[0]), (VkFramebuffer)a[1], nullptr);
+    return 0;
 }
 uint64_t sp_vkCmdBeginRenderPass(uint64_t* a, void* f) {
     auto* bi = reinterpret_cast<const VkRenderPassBeginInfo*>(a[1]);
@@ -77,6 +101,17 @@ uint64_t sp_vkCmdBeginRenderPass(uint64_t* a, void* f) {
             }
         }
         if (g_dframe) g_dpass[reinterpret_cast<VkCommandBuffer>(a[0])] = {s, 0, s.find("SWAPCHAIN") != s.npos};
+    }
+    VkRenderPassBeginInfo scaled;
+    if (have_scaled_swaps()) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (g_scaled_framebuffers.count(bi->framebuffer)) {
+            if (const auto variant = g_scaled_passes.find(bi->renderPass); variant != g_scaled_passes.end()) {
+                scaled = *bi;
+                scaled.renderPass = variant->second;
+                bi = &scaled;
+            }
+        }
     }
     FWD(f, PFN_vkCmdBeginRenderPass)(reinterpret_cast<VkCommandBuffer>(a[0]), bi, (VkSubpassContents)a[2]);
     return 0;
@@ -181,6 +216,19 @@ uint64_t sp_vkCmdDispatch(uint64_t* a, void* f) {
 }
 uint64_t sp_vkCmdPipelineBarrier(uint64_t* a, void* f) {
     auto* im = reinterpret_cast<const VkImageMemoryBarrier*>(a[9]);
+    std::vector<VkImageMemoryBarrier> scaled;
+    if (a[8] && have_scaled_swaps()) {
+        for (uint32_t i = 0; i < static_cast<uint32_t>(a[8]); ++i) {
+            if (im[i].oldLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR || im[i].newLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
+                std::lock_guard<std::mutex> lock(g_mu);
+                if (!g_scaled_images.count(im[i].image)) continue;
+                if (scaled.empty()) scaled.assign(im, im + a[8]);
+                scaled[i].oldLayout = render_image_layout(im[i].oldLayout);
+                scaled[i].newLayout = render_image_layout(im[i].newLayout);
+            }
+        }
+        if (!scaled.empty()) im = scaled.data();
+    }
     if (dump_on()) {
         std::lock_guard<std::mutex> l(g_dmu);
         for (uint32_t i = 0; i < (uint32_t)a[8]; i++) {

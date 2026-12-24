@@ -22,10 +22,12 @@ mal, adjunta `payback3 --diagnostico` (lleva el final del último registro).
 
 | # | Qué hacer | Qué debe pasar |
 |---|-----------|----------------|
-| 2.1 | Menú > Opciones > Controles. Cambia "disparar" a la tecla F y "saltar" a la tecla J. Sal del menú. | El menú muestra F y J. |
+| 2.1 | Ve a Opciones > Controles > Teclado y ratón > A pie. Cambia "disparar" a F y "saltar" a J. Confirma los cambios. | El aviso muestra las asignaciones que se quitarán. Tras confirmar, el menú muestra F y J. |
 | 2.2 | Juega una misión a pie: pulsa F y J. | F dispara y J salta; el clic izquierdo y la barra espaciadora ya no lo hacen. |
 | 2.3 | Cierra el juego del todo y vuelve a abrirlo. | Las teclas siguen siendo F y J (se guardaron en `~/.config/payback3/port.toml`). |
-| 2.4 | En Opciones > Controles, la fila de restaurar los valores por defecto. | Funcionan otra vez las de antes. |
+| 2.4 | En Opciones > Controles, elige restaurar los valores por defecto y confirma. | Funcionan otra vez las de antes. |
+| 2.5 | Asigna Espacio a Frenar en Vehículo terrestre. Consulta F1 a pie, en un vehículo terrestre y en una aeronave. | Espacio figura en Saltar, Frenar o Subir según el contexto. |
+| 2.6 | Entra en el vehículo con Espacio sostenido. Suelta y vuelve a pulsar Espacio. Sal del vehículo sin soltarlo. | El pedal queda libre al entrar. Al volver a pulsar se aplica el freno. Al salir, la tecla no provoca otro salto hasta pulsarla de nuevo. |
 
 ## 3. Mando real
 
@@ -92,6 +94,41 @@ En una partida, con la pausa abierta (Esc). El botón MAPA de la pausa lleva al 
 | 7.6 | Con mando: Y entra; stick izquierdo, gatillos, stick derecho; A corta en un icono y A mantenida; B. | Mueve, acerca (RT, stick arriba) y aleja (LT); A elige lo del centro y mantenida marca un destino; B vuelve. La línea de abajo cambia a los botones del mando. |
 | 7.7 | Cambia en Opciones > Controles la tecla de "Solo mapa (pausa)" y el tamaño del HUD y de la ayuda. | El botón muestra la tecla nueva y cambia de tamaño con el HUD; la línea de controles, con la ayuda. F1 enseña la tecla nueva. |
 
+## 8. Escala de render
+
+Cierra el juego antes de cambiar `[ventana] escala_render` en `port.toml`. Para comparar, usa la misma escena y conserva `[interfaz]`.
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 8.1 | Compara `0.75` y `1.0` en una persecución. | A `0.75` la escena se renderiza con menos píxeles y el HUD conserva su nitidez. |
+| 8.2 | Abre una ventana de 1366×768 con `1.4`. En la casa inicial revisa los bordes al mover la cámara. | El registro indica el tamaño de render, cerca de 1080p, y el de la ventana. La imagen ocupa toda la ventana. |
+| 8.3 | Con `0.75` y `1.4`, cambia el tamaño de ventana, entra y sal de pantalla completa, minimiza y restaura. | La imagen vuelve a ocupar toda la ventana. Los clics físicos siguen acertando al HUD, al mapa y al menú tras cada cambio. |
+| 8.4 | Prueba `2.0` con una ventana de 640×360 antes de aumentar el tamaño. | Si Vulkan rechaza las imágenes escaladas, el registro indica el motivo y el juego sigue con escala `1.0`. |
+
+## 9. Radio de usuario
+
+Usa un perfil temporal para `HOME` y las cuatro rutas `XDG_*` de la guía de desarrollo. Genera los tonos fuera del árbol de git.
+FFmpeg puede crear seis WAV de frecuencia distinta con este comando:
+
+```sh
+radio_prueba=$(mktemp -d)
+for i in 1 2 3 4 5 6; do
+  ffmpeg -v error -f lavfi -i "sine=frequency=$((400+100*i)):duration=3" \
+    -metadata artist=Prueba -metadata "title=Tono $i" "$radio_prueba/0$i - Tono.wav"
+done
+```
+
+- Configura esa carpeta como Música local. En el camión, comprueba los cambios con R y cruceta abajo, F1, apagar y encender, el punto al
+  que vuelve al salir y al reiniciar, y los efectos del vehículo mientras suena un tono.
+- Repite en modo Continuo. Sal del vehículo, pausa y cambia el foco con `pausa_sin_foco = false`. El tono debe callarse en los tres casos.
+- Crea dos estaciones con al menos cinco tonos y una con tres. Comprueba el ciclo con radio apagada, el estado «3 de 5» y que, al volver a la
+  primera estación, el punto de sintonía corresponda al tiempo transcurrido.
+- En copias de prueba, añade una carpeta vacía, un enlace a un directorio padre y archivos con nombres largos y acentos. Borra o trunca una
+  copia mientras el juego está abierto. Comprueba que las pistas ilegibles se saltan y que una estación con menos de cinco queda desactivada.
+- Compara el tramo `conducir` a `a_pie` de `scripts/guiones/mision1.txt` contra `main` con la misma resolución, caché de texturas y modo de
+  presentación. Cuenta los huecos de SDL con `PB3_AUDIO_REC=1` y usa `tools/py/frame_stats.py` con los tiempos de `marcas.tsv`. Se puede incorporar
+  una carpeta temporal con muchos tonos durante la conducción para medir el siguiente indexado, delimitado por los mensajes `[radio]`.
+
 ## Tabla para apuntar
 
 ```
@@ -140,4 +177,8 @@ Mando (modelo o "ninguno"):
 | 7.5 |           |       |
 | 7.6 |           |       |
 | 7.7 |           |       |
+| 8.1 |           |       |
+| 8.2 |           |       |
+| 8.3 |           |       |
+| 8.4 |           |       |
 ```

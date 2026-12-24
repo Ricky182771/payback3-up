@@ -9,7 +9,7 @@
 //   objetos    0x71000000 + 0x10*i   (instancias, String, byte[]...)
 //   métodos    0x72000000 + 0x10*i   (GetMethodID / GetStaticMethodID)
 //   campos     0x73000000 + 0x10*i   (GetFieldID / GetStaticFieldID)
-//   NewGlobalRef(o) = o | 8; las referencias locales no se cuentan.
+//   NewGlobalRef(o) = o | 8; solo se cuentan referencias de búferes directos prestados.
 // Llamadas a métodos Java (Call<Tipo>Method[V|A], CallStatic..., CallNonvirtual...): se
 // despachan por nombre+firma contra una tabla de respuestas "offline" (values()); un método no
 // listado devuelve el valor neutro de su tipo (false, 0, 0.0, null) y queda registrado.
@@ -115,7 +115,12 @@ std::recursive_mutex g_mu;
 std::vector<std::string> g_log, g_classes;
 std::vector<JniNative> g_natives;
 std::map<std::string, JavaMethod> g_host_methods;
-struct JObj { std::string cls, str; std::vector<uint8_t> bytes; };
+struct JObj {
+    std::string cls, str;
+    std::vector<uint8_t> bytes;
+    JavaBuffer direct{};
+    size_t direct_refs = 0;
+};
 std::vector<JObj> g_objs;
 struct JMember { std::string cls, name, sig; bool is_static; };
 std::vector<JMember> g_methods, g_fields;
@@ -269,6 +274,7 @@ void jni_shim(Ctx* c) {
         r = find_class(n);
         line += "\"" + n + "\"";
     } else if (fn == "NewGlobalRef" || fn == "NewLocalRef" || fn == "NewWeakGlobalRef") {
+        if (JObj* o = obj(c->x[1]); o && o->direct_refs) ++o->direct_refs;
         r = c->x[1] ? c->x[1] | 8 : 0;
         line += hex(c->x[1]);
     } else if (fn == "RegisterNatives") {   // (env, jclass, const JNINativeMethod* m, jint n)
@@ -326,10 +332,18 @@ void jni_shim(Ctx* c) {
                 else std::memcpy(o->bytes.data() + c->x[2], buf, c->x[3]);
             }
         } else if (fn == "NewObject" || fn == "NewObjectV" || fn == "NewObjectA") r = new_obj({class_name(c->x[1]), "", {}});
-        else if (fn == "PushLocalFrame" || fn == "EnsureLocalCapacity") r = 0;
+        else if (fn == "NewDirectByteBuffer") {
+            if (c->x[1] && c->x[2] <= INT32_MAX)
+                r = new_obj({"java/nio/DirectByteBuffer", "", {}, {reinterpret_cast<const uint8_t*>(c->x[1]), (size_t)c->x[2]}, 1});
+        } else if (fn == "GetDirectBufferAddress" || fn == "GetDirectBufferCapacity") {
+            const JavaBuffer buffer = java_buffer(c->x[1]);
+            r = fn == "GetDirectBufferAddress" ? reinterpret_cast<uint64_t>(buffer.data) : buffer.data ? buffer.size : UINT64_MAX;
+        } else if (fn == "DeleteLocalRef" || fn == "DeleteGlobalRef" || fn == "DeleteWeakGlobalRef") {
+            if (JObj* o = obj(c->x[1]); o && o->direct_refs && !--o->direct_refs) o->direct = {};
+        } else if (fn == "PushLocalFrame" || fn == "EnsureLocalCapacity") r = 0;
         else if (fn == "PopLocalFrame") r = c->x[1];
         else if (fn == "ExceptionCheck" || fn == "ExceptionOccurred") r = 0;
-        else if (fn == "DeleteLocalRef" || fn == "DeleteGlobalRef" || fn == "DeleteWeakGlobalRef" || fn == "ExceptionClear" ||
+        else if (fn == "ExceptionClear" ||
                  fn == "ExceptionDescribe" || fn == "ReleaseByteArrayElements" || fn == "ReleasePrimitiveArrayCritical" ||
                  fn == "DetachCurrentThread") r = 0;
         else trace_note("JNI sin implementar: " + fn + " (devuelve 0)");
@@ -369,6 +383,12 @@ std::string java_calls() {
 }
 
 namespace android {
+
+JavaBuffer java_buffer(uint64_t ref) {
+    std::lock_guard<std::recursive_mutex> l(g_mu);
+    const JObj* o = obj(ref);
+    return o ? o->direct : JavaBuffer{};
+}
 Device& device() {
     static Device d;
     return d;

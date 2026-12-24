@@ -52,7 +52,8 @@ An x86-64 CPU with AVX2 and FMA and a GPU with Vulkan and BC7 textures.
 
 ```sh
 sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
-  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools
+  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools \
+  libvorbis-devel opusfile-devel taglib-devel
 ```
 
 **Windows:** the `llvm-mingw` toolchain (clang/clang++, lld and UCRT; tested with clang 23.1.8), CMake 4, Ninja, Python 3,
@@ -137,7 +138,8 @@ interrupt the preparation, it continues where it stopped. The launcher's message
 |---|---|---|
 | Move, drive | W A S D | left stick, RT and LT |
 | Camera | mouse or arrow keys | right stick |
-| Shoot / aim | left click / right click | RB / LT |
+| Next camera viewpoint | V | configurable |
+| Shoot / aim | left click / right click | RB or RT / LT on foot |
 | Jump, or climb in aircraft / descend | Space / left Shift | A / B |
 | Enter or leave a vehicle / interact | E / F | Y / X |
 | Next weapon | Q or mouse wheel | LB |
@@ -147,8 +149,56 @@ interrupt the preparation, it continues where it stopped. The launcher's message
 Keys can be changed in the game (*Options > Controls*) or in `~/.config/payback3/port.toml`, which also sets the resolution, window mode, interface size, language and
 mouse sensitivity. Every option is explained in the file, in Spanish.
 
+Keyboard and gamepad bindings have separate pages for on foot, ground vehicles, and aircraft. A key can serve a different action on each page, and the
+menu asks before removing a binding. On foot, LT aims and either RB or RT shoots by default. F1 shows the bindings for the current situation.
+
+Existing `[teclas]` and `[mando]` settings provide the base bindings. You can override individual actions in `.a_pie`, `.terrestre`, `.aeronave`, `.foto`
+and `.pausa` subsections. For example, `frenar = ["Space"]` in `[teclas.terrestre]` leaves the on-foot jump and aircraft climb bindings available.
+
+In `[ventana]`, `ancho` and `alto` set the window size. Set `resolucion_render = "auto"` for the game's automatic scene resolution or choose
+`"480p"`, `"540p"`, `"720p"`, `"900p"`, `"1080p"`, `"1440p"`, `"1800p"` or `"2160p"` for a fixed target height. The target width follows
+the window aspect ratio. Below window resolution the game scales its scene internally and draws the HUD at window resolution. Above it the port uses
+more GPU memory and scales the finished image to fit the window. The log gives the reason if Vulkan rejects the scaled images and the port uses automatic rendering.
+
+With `resolucion_render = "personalizada"` or without that key, `escala_render` keeps accepting values from `0.5` to `2.0`, with `1.0` for automatic.
+
+On Linux, `[gpu] dispositivo = "auto"` chooses a compatible hardware GPU and prefers a discrete GPU when available. Set it to the exact device name
+or UUID from `vulkaninfo --summary` to choose a specific GPU. Set it to `"software"` to allow a CPU Vulkan driver for testing. The game log lists the
+detected devices, the one selected and any missing capability.
+
 Saved games are in `~/.local/share/payback3/partidas/`. `./payback3 --limpiar` deletes everything that can be generated again and asks before touching saves or
 settings. `./payback3 --ayuda` lists the other options.
+
+### Vehicle radio
+
+Choose the source under *Options > Audio > Radio source*. **Game radio** is the default. **Local music** plays your library as a list and saves your
+position. **Custom stations** uses one folder per station, with at least five playable tracks in each. The *Station status* menu shows track counts
+and why a station is unavailable. Custom stations keep time while you listen to another station. The station clock and playback pause with the game
+or when the window loses focus.
+
+Radio uses **R** or **D-pad down** by default. For custom stations, the last position in the cycle turns the radio off. For local music, a tap plays the
+next song, holding for 0.35 to 1.1 seconds plays the previous song, and holding for at least 1.1 seconds toggles playback when released. **F1** shows these
+controls in a vehicle. The in-game music mode still controls whether music is enabled. The user source plays in vehicles in both Radio and Continuous modes.
+
+Edit the folders and optional station names in `port.toml`, then restart. The local folder defaults to the system Music folder and includes subfolders.
+Use `orden = "aleatorio"` to shuffle the local playlist. Station folders are searched recursively. An empty station name takes the folder name.
+
+```toml
+[radio]
+fuente = "local"                       # "juego", "local", or "estaciones"
+volumen = 80
+carpeta = ""                           # system Music folder
+incluir_subcarpetas = true
+orden = "alfabetico"
+carpetas_estaciones = ["~/Music/Rock", "~/Music/Jazz"]
+nombres_estaciones = ["Rock FM", ""]
+```
+
+Supported files are MP3, Ogg Vorbis, FLAC, Opus and WAV. M4A and AAC are unsupported. The radio displays artist and title from tags when both are
+present. Otherwise it uses the filename with the extension and any leading track number removed. The port caches durations for future scans and
+reads the music folders in read-only mode. The decoder dependencies and versions are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+### Windows
 
 Windows: double-click `jugar_windows.bat` in the repository root (or run `scripts\jugar_windows.bat` /
 `scripts\jugar_windows.ps1`). It starts `build-3.0.5\pb3_m4.exe` with the extracted game data, the recompiled

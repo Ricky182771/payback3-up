@@ -53,6 +53,11 @@ nota = "cuánto reduce la mira el giro de la cámara"
 sig = "0x58:a1515b3a4daeddf7"
 addr = 0x38df10
 
+[functions.fnPhotoExit]
+nota = "salida del modo Foto, vuelve a la pausa"
+sig = "0x1e0:9146675dfe218687"
+addr = 0x1f02d8
+
 [functions.fnMenuUntilt]
 nota = "punto de la pantalla -> punto del menú inclinado (float*, float*)"
 sig = "0x90:d473d9293d7068c5"
@@ -128,6 +133,11 @@ nota = "cierra lo que esté abierto encima de la pausa: lista (AIR DROP, BUY AMM
 sig = "0x6c:4b6dd6690b63c5be"
 addr = 0x312f0c
 
+[functions.fnLaunchSample]
+nota = "la prueba de cohetes lee la velocidad inicial al entrar desde rLaunchSample"
+sig = "0x1d0:fede69358d3439a2"
+addr = 0x28dc8c
+
 [datos.kPlayer]
 nota = "i32: jugador actual"
 refs = ["0x3c:5dcb33473252fe1b#1", "0x40:c68495ced3564c38#0", "0x4c:e704766d5345a752#2"]
@@ -158,15 +168,90 @@ nota = "u8: se puede controlar (1 durante la partida)"
 refs = ["0x4c:a95d929ad96827cf#6", "0x54:f3b1823a8de3942b#5", "0x58:c13ced506c01b6b7#2"]
 addr = 0x5dd6a8
 
+[datos.kViewFoot]
+nota = "i32: perspectiva a pie en Opciones > Cámara"
+refs = ["0xd0:063b31734c22f3b8#4", "0x6248:f8e234e0b6347fe3#112"]
+addr = 0x4273fd4
+
+[datos.kViewVehicle]
+nota = "i32: perspectiva de vehículo en Opciones > Cámara"
+refs = ["0xd0:063b31734c22f3b8#9", "0x6248:f8e234e0b6347fe3#113"]
+addr = 0x4273fd0
+
+[datos.kPhotoActive]
+nota = "u8: modo Foto abierto"
+refs = ["0x1fc:55b42e1d2580c306#0", "0x1e0:9146675dfe218687#0"]
+addr = 0x2f54640
+
+[datos.kPhotoDirty]
+nota = "u8: cambio de ajuste que requiere redibujar la escena"
+refs = ["0x17d4:3a712d9629a88508#14", "0x17d4:3a712d9629a88508#26"]
+addr = 0x2f54643
+
+[datos.kPhotoSettings]
+nota = "u8: panel de ajustes en Foto"
+refs = ["0x17d4:3a712d9629a88508#31", "0x17d4:3a712d9629a88508#32"]
+addr = 0x2f54644
+
+[datos.kPhotoRequest]
+nota = "i32: 0 sin captura, 1 compartir, 2 guardar"
+refs = ["0x1e0:9146675dfe218687#32", "0x17d4:3a712d9629a88508#13"]
+addr = 0x2f54668
+
+[datos.kPhotoStillFrames]
+nota = "i32: frames de cámara quieta antes de leer la foto"
+refs = ["0x1fc:55b42e1d2580c306#11", "0x17d4:3a712d9629a88508#143"]
+addr = 0x2f5466c
+
+[datos.kPhotoYaw]
+nota = "f32: rotación horizontal de Foto"
+refs = ["0x1e0:9146675dfe218687#5", "0x17d4:3a712d9629a88508#71"]
+addr = 0x2f54678
+
+[datos.kPhotoPitch]
+nota = "f32: inclinación vertical de Foto"
+refs = ["0x1e0:9146675dfe218687#3", "0x17d4:3a712d9629a88508#82"]
+addr = 0x2f54680
+
+[datos.kPhotoAdjustments]
+nota = "i32[4]: exposición, zoom, inclinación lateral y viñeta"
+refs = ["0x1fc:55b42e1d2580c306#39", "0x17d4:3a712d9629a88508#8"]
+addr = 0x2f549a0
+
+[datos.kPhotoSliders]
+nota = "cuatro filas de i32: frase, mínimo y máximo de cada ajuste"
+refs = ["0x17d4:3a712d9629a88508#49", "0x17d4:3a712d9629a88508#65"]
+addr = 0x6dd78
+
+[datos.kPhotoSaving]
+nota = "u8: JNI guarda la foto"
+refs = ["0x54:ffaf8cd61053019f/1/2#1", "0x58:02234125f2517083/1/2#1"]
+addr = 0x5f25a4
+
+[datos.kPhotoSharing]
+nota = "u8: JNI comparte la foto"
+refs = ["0x54:ffaf8cd61053019f/0/2#1", "0x58:02234125f2517083/0/2#1"]
+addr = 0x5f25a8
+
 [datos.kRenderScale]
-nota = "f32: escala de la resolución dinámica (1 = la de la ventana)"
+nota = "f32: escala objetivo de la resolución dinámica"
 refs = ["0x68:bcba172bde5675d5#0", "assert:_PreRotateFollow#161", "0xc98:b93e5096234d6673#58"]
 addr = 0x5d7ebc
+
+[datos.kSwapchainExtent]
+nota = "u32 x 2: tamaño elegido al crear la swapchain"
+refs = ["0xb0:53f520d7c52b6734#0", "assert:AGAPI_AndroidWindowRestored#27", "assert:AGAPI_InitSwapChain#9"]
+addr = 0x2597650
 
 [datos.kMenu]
 nota = "u8: hay un menú encima"
 refs = ["0x38:32fbba69357bdd95#0", "0x38:f665a88f77a83b9d#0", "0x38:76e0f07d08507b73#0"]
 addr = 0x3055288
+
+[datos.kRadioWanted]
+nota = "tipo de música pedido por el juego (incluye radio del vehículo)"
+refs = ["0x558:040a148a71aeb69d#46", "0x1714:6b691b5d76607506#0"]
+addr = 0x2d72a4c
 
 [datos.kPaused]
 nota = "i32 > 0: sin control"
@@ -388,6 +473,21 @@ nota = "menú Gráficos, desde el principal: principal > su final > Opciones > G
 refs = ["0x304:21f68121202fa742#98+0x80*+0x50*+0x38*", "0x648:a2cb4601a53308ce#26+0x80*+0x50*+0x38*"]
 addr = 0x5c5fe8
 
+[datos.kAudioMain]
+nota = "menú de audio, desde el principal"
+refs = ["0x304:21f68121202fa742#98+0x80*+0x50*+0x68*", "0x648:a2cb4601a53308ce#26+0x80*+0x50*+0x68*"]
+addr = 0x5c6150
+
+[datos.kAudioPause]
+nota = "menú de audio, desde el final de la tabla de gráficos de la pausa"
+refs = ["0x20:f2691114f9c51881#0+0x158*+0x68*"]
+addr = 0x5c6b40
+
+[datos.kMusicMode]
+nota = "i32: ajuste de música del juego en el menú de audio"
+refs = ["0x34:69d2490d726468df#3", "0x38:d5740da4f5d550c9#1", "0x60:ff438ea2ecfa3b04#1"]
+addr = 0x427400c
+
 [datos.kNoYes]
 nota = "i32[]: frases \"No\" y \"Yes\""
 refs = ["0x20:f2691114f9c51881#0+0x20*"]
@@ -563,6 +663,31 @@ nota = "tamaño de un jugador"
 refs = ["0x1a38:352388f9083c0895@4:d5f4aa0d44862250", "0x5c:d2750ea9a7480fc5@4:2b2f342bc7be8b4e"]
 valor = 0x100
 
+[campos.pCameraPitch]
+nota = "jugador: inclinación de la cámara en dieciseisavos de grado (crece hacia abajo)"
+refs = ["0x2300:5a11234868ff0c81@4:e1e24e704c2e2163", "0x2300:5a11234868ff0c81@4:b17a144fa4d2f14d"]
+valor = 0xf0
+
+[campos.kLevelPitch]
+nota = "inclinación de la cámara en horizontal"
+refs = ["0x2300:5a11234868ff0c81@4:72214f7b5225f3e1"]
+valor = 4320
+
+[campos.oRocketAmmo]
+nota = "persona: i16, munición del lanzacohetes"
+refs = ["0x16c:f6cd72eeeebc25da@6:6755a1638fcba7b4", "0x6fa8:8085da564454648c@4:236519b7bac8ff7a"]
+valor = 0x60a
+
+[campos.oWeaponDelay]
+nota = "objeto: i16, el arma sigue en espera mientras sea negativo"
+refs = ["0x6fa8:8085da564454648c@4:5dc91de67ae468f1", "0x6fa8:8085da564454648c@4:cd61e1209ee36d96"]
+valor = 0x678
+
+[campos.oRocketVelocity]
+nota = "cohete: tres f32, velocidad XYZ"
+refs = ["0x23c:5137fb960269d16e@4:46bb654fd55defe4"]
+valor = 0x210
+
 [campos.kTypeStick]
 nota = "posición en kTypes del vehículo que se lleva con el stick, como a pie"
 refs = ["0x38:01e115394f91779c@4:b6c3012f64104b74"]
@@ -607,6 +732,11 @@ valor = 0x1ef8
 nota = "bloque del terreno: u32, marcas"
 refs = ["0x27c:5a575f2047195b03@4:a6de5021a2c0813f", "0x27c:5a575f2047195b03@12:235af3eab7093ea4", "assert:TERRAIN_GenerateBlock@4:ebf30d2a57cde7d8"]
 valor = 0x1f0c
+
+[campos.radioPcmBuffer]
+nota = "puntero al búfer de música respecto a la base usada por el mezclador"
+refs = ["0x1780:dcc52e7e91c25927@4:05df307bf9df13c5"]
+valor = 0x98
 
 [campos.kPhraseFirst]
 nota = "primera frase"
@@ -657,6 +787,21 @@ valor = 0xe
 nota = "otra, también desde un vehículo"
 refs = ["0x2300:5a11234868ff0c81@4:807a16b55970073f", "0x2300:5a11234868ff0c81@4:d16ac1fbfae0bc64"]
 valor = 0x64
+
+[campos.kControlButtonsReg]
+nota = "registro de la máscara de botones en ctl_look"
+refs = ["0x2300:5a11234868ff0c81@4:c3c12478926e3431.rd"]
+valor = 28
+
+[campos.kTouchIdleReg]
+nota = "registro en ctl_look: cero en la rama de suelta táctil"
+refs = ["0x2300:5a11234868ff0c81@4:a0764f35c4337319.rd", "0x2300:5a11234868ff0c81@4:6ffc0eed47529ca2.rd"]
+valor = 21
+
+[campos.kTouchReleaseSlot]
+nota = "offset en la pila de ctl_look, i32: se soltó el dedo de disparo"
+refs = ["0x2300:5a11234868ff0c81@4:d218da4618fa5780", "0x2300:5a11234868ff0c81@4:46d0dfb02dca1b44"]
+valor = 0x30
 
 [campos.kIconMax]
 nota = "iconos táctiles que caben"
@@ -870,11 +1015,35 @@ tras = true
 ref = "0x5ec:b9e2e132263c9d94@4:2c9d94e7c2345f0a"
 addr = 0x1b0978
 
+[puntos.rLaunchSample]
+nota = "retorno de la llamada que sigue a la inicialización de la velocidad del cohete"
+tras = true
+ref = "0x6fa8:8085da564454648c@4:439be032ebe908f4"
+addr = 0x2cc900
+
 [enganches.ctl_begin]
 nota = "entrada de la función que saca los controles de los toques"
 destino = "-"
 ref = "0x2300:5a11234868ff0c81@4:fdabc1f6800fcf96"
 addr = 0x254388
+
+[enganches.scene_scale]
+nota = "al entrar en el ajuste de resolución interna, recibe el factor en s0"
+destino = "-"
+ref = "assert:AGAPI_SetDynamicResolution@4:4bdacd4e5d55585f"
+addr = 0x16c0d8
+
+[enganches.scene_base]
+nota = "w0 activa el límite de resolución base al aplicar el perfil gráfico"
+destino = "-"
+ref = "0x60:692eedc5566cc34e@4:91153ea7c6349a8a"
+addr = 0x10cd4c
+
+[enganches.swap_extent]
+nota = "tras crear la swapchain, antes de utilizar sus dimensiones"
+destino = "-"
+ref = "assert:AGAPI_InitSwapChain@4:399a9608f3f7ea20"
+addr = 0x1785ec
 
 [enganches.ctl_look]
 nota = "antes de aplicar la cámara"
@@ -888,6 +1057,87 @@ destino = "-"
 ref = "0x2300:5a11234868ff0c81@4:e04ed9adbdf4abb2"
 addr = 0x255cc4
 
+[enganches.view_foot]
+nota = "el selector de cámara va a leer la perspectiva a pie"
+destino = "-"
+ref = "0xd0:063b31734c22f3b8@4:e45225cc2541223b"
+addr = 0x26bd94
+
+[enganches.view_seat]
+nota = "el selector va a leer la perspectiva que corresponde al asiento (x8)"
+destino = "-"
+ref = "0xd0:063b31734c22f3b8@4:34729f5586e754c0"
+addr = 0x26be14
+
+[enganches.view_vehicle]
+nota = "el selector de cámara va a leer la perspectiva de vehículo"
+destino = "-"
+ref = "0xd0:063b31734c22f3b8@4:a8d9bfa616a3a064"
+addr = 0x26be2c
+
+[puntos.rPhotoWidgetsDone]
+nota = "fin del dibujo de los controles de Foto"
+ref = "0x17d4:3a712d9629a88508@4:25a9c2bc86560d3f"
+addr = 0x1f1cfc
+
+[puntos.rPhotoTouchCamera]
+nota = "tras los botones de Foto, antes de procesar los dedos"
+ref = "0x17d4:3a712d9629a88508@4:46872b6a09295782"
+addr = 0x1f0ba0
+
+[enganches.photo_begin]
+nota = "entrada al frame de Foto; true tras ejecutar su salida nativa"
+destino = "ret"
+ref = "0x17d4:3a712d9629a88508@4:fdabc1f6800fcf96"
+addr = 0x1f067c
+
+[enganches.photo_look]
+nota = "tras la rotación táctil; w22 indica que cambió la vista"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:e961de3a48a6464f"
+addr = 0x1f10b8
+
+[enganches.photo_move]
+nota = "s1 avance, s3 lateral, antes de calcular el desplazamiento local"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:5d59193c20dcded4"
+addr = 0x1f1154
+
+[enganches.photo_height]
+nota = "s11 desplazamiento vertical, antes de la prueba de colisión"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:cf7f0225260882f9"
+addr = 0x1f11b0
+
+[enganches.photo_ui]
+nota = "empieza el dibujo de la interfaz de Foto"
+destino = "rPhotoWidgetsDone"
+ref = "0x17d4:3a712d9629a88508@4:cd34779ad38f9ce8"
+addr = 0x1f1798
+
+[enganches.photo_help]
+nota = "tras activar el dibujo de los controles de Foto"
+destino = "-"
+ref = "0x17d4:3a712d9629a88508@4:b675cf1d9bc973b3"
+addr = 0x1f1834
+
+[enganches.photo_capture_tap]
+nota = "botón Guardar o Compartir, antes de solicitar otra captura"
+destino = "rPhotoTouchCamera"
+ref = "0x17d4:3a712d9629a88508@4:560a35bca3a8f803"
+addr = 0x1f1db8
+
+[puntos.rPhotoShareWaitDone]
+nota = "después de esperar a que se cierre el panel de compartir de Android"
+ref = "0x248:ce7353996dfed058@4:4c0d92bb82e18d13"
+addr = 0x32a0bc
+
+[enganches.photo_share_wait]
+nota = "en PC, el PNG de Compartir se escribe en segundo plano sin abrir el panel de Android"
+destino = "rPhotoShareWaitDone"
+ref = "0x248:ce7353996dfed058@4:6eeff67e7b074b3b"
+addr = 0x32a098
+
 [enganches.ctl_walk]
 nota = "movimiento a pie: x13 objeto; destino: w13 - w11 = x, w10 - w12 = y, x8 tipo, x9 tKind, x16"
 destino = "walk_to"
@@ -900,6 +1150,24 @@ destino = "-"
 ref = "0x25c:d217ac86b3ed82bc@4:038978c3a3f5b1d6"
 addr = 0x2601c8
 
+[enganches.radio_mode]
+nota = "w8: modo de música antes de decidir si corresponde la radio del vehículo"
+destino = "-"
+ref = "0x558:040a148a71aeb69d@4:aa1d8f78c1032dbc"
+addr = 0x1c4a84
+
+[enganches.radio_station]
+nota = "w8: índice de emisora después de leerlo del vehículo"
+destino = "-"
+ref = "0x558:040a148a71aeb69d@4:6de8b834d9d5f403"
+addr = 0x1c4bd0
+
+[enganches.radio_pcm]
+nota = "w8: tipo de música; w19: frames; x25: base del búfer de música, antes de mezclarlo con efectos"
+destino = "-"
+ref = "0x1780:dcc52e7e91c25927@4:1ec52aec280dea2a"
+addr = 0x1c9430
+
 [enganches.ctl_tap]
 nota = "¿han tocado este rectángulo? (x, y, ancho, alto)"
 destino = "ret"
@@ -911,6 +1179,18 @@ nota = "¿lo están tocando?"
 destino = "ret"
 ref = "0x1e8:94d43f7302453b73@4:3f9f3194a536eadf"
 addr = 0x205944
+
+[enganches.ctl_siren_a]
+nota = "rama de conmutación de la sirena desde rHorn (w0: botón)"
+destino = "-"
+ref = "0x1a94:370de3f690840bdb@4:82767523fd33e6e1"
+addr = 0x20c704
+
+[enganches.ctl_siren_b]
+nota = "rama de conmutación de la sirena desde rSiren (w0: botón)"
+destino = "-"
+ref = "0x1a94:370de3f690840bdb@4:f3edd81f5543cb39"
+addr = 0x20d368
 
 [enganches.ctl_seat]
 nota = "lo lejos del toque que está un icono del mundo"

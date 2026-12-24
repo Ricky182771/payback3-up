@@ -26,6 +26,7 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>   // también en el PC: el juego usa sus estructuras
 #include <vulkan/vk_enum_string_helper.h>
+#include <vulkan/utility/vk_format_utils.h>
 
 #include <algorithm>
 #include <array>
@@ -39,9 +40,11 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
-#include <thread>
 #include <sstream>
+#include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -57,12 +60,17 @@ namespace {
 // ---------------------------------------------------------------- estado
 void (*g_stop)(const std::string&, const std::string&) = nullptr;
 const VkPlatform* g_plat = nullptr;
+bool g_scale_surface_maintenance = false;
+bool g_scale_present_fences = false;
+bool g_query_device_uuid = false;
 void* g_lib = nullptr;
 PFN_vkGetInstanceProcAddr g_gipa = nullptr;
 PFN_vkGetDeviceProcAddr g_gdpa = nullptr;
 VkInstance g_inst = VK_NULL_HANDLE;
+VkSurfaceKHR g_selection_surface = VK_NULL_HANDLE;
 VkPhysicalDevice g_phys = VK_NULL_HANDLE;
 VkDevice g_dev = VK_NULL_HANDLE;
+VkSurfaceKHR g_surface = VK_NULL_HANDLE;   // la del juego (la necesita el shim para recrear la swapchain real)
 std::string g_out;
 
 bool fake_mode() { static bool f = std::getenv("PB3_VK_HOST") != nullptr; return f; }
@@ -72,11 +80,16 @@ const std::string& stop_name() {
 }
 bool env_on(const char* k) { const char* v = std::getenv(k); return v && *v && std::strcmp(v, "0") != 0; }
 bool rewrite() { return g_plat && g_plat->rewrite_surface; }
+bool may_scale_swapchain() { return g_plat && g_plat->may_scale_swapchain && g_plat->window_size && g_plat->render_target; }
+bool select_physical_device() { return g_plat && !g_plat->device_selector.empty(); }
 
 // ---------------------------------------------------------------- texturas ASTC (M6; el resto, en vk_tex.inc)
 // PB3_TEXTURAS: "bc7" o "rgba8" (las convierte la capa; el driver no sabe nada de ASTC) o "astc_emulado" (RADV con
 // vk_require_astc, M2-M5). Sin la variable, ASTC va al driver tal cual: el teléfono lo tiene en hardware.
 enum TexMode { TEX_DRIVER, TEX_BC7, TEX_RGBA8 };
+constexpr const char* kTextureExtensions[]{
+    VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME,
+};
 TexMode tex_mode() {
     static TexMode m = [] {
         const char* e = std::getenv("PB3_TEXTURAS");
@@ -233,6 +246,7 @@ void* real_of(Entry& e) {
 template <class PFN> PFN R(const char* n) { return reinterpret_cast<PFN>(real_of(g_e[find_entry(n)])); }
 // Funciones que usa solo la capa (capturas, presupuesto de memoria), fuera de la tabla del juego.
 template <class PFN> PFN D(const char* n) { return reinterpret_cast<PFN>(resolve(n)); }
+template <class PFN> PFN instance_proc(const char* n) { return reinterpret_cast<PFN>(g_gipa(g_inst, n)); }
 
 std::atomic<int> g_errors{0};
 template <int I> void sh(Ctx* c) {
@@ -306,6 +320,8 @@ std::vector<VkExtensionProperties> real_instance_exts() {
 bool has_ext(const std::vector<VkExtensionProperties>& v, const char* n) {
     return std::any_of(v.begin(), v.end(), [&](auto& e) { return std::strcmp(e.extensionName, n) == 0; });
 }
+
+#include "vk_gpu.inc"
 uint64_t sp_vkEnumerateInstanceExtensionProperties(uint64_t* a, void* f) {
     std::vector<VkExtensionProperties> v;
     if (fake_mode()) {
@@ -421,7 +437,15 @@ uint64_t sp_vkCreateInstance(uint64_t* a, void* f) {
         ext.erase(std::remove(ext.begin(), ext.end(), "VK_KHR_android_surface"), ext.end());
         for (auto& e : g_plat->instance_extensions) add(e);
     }
-    if (has_ext(avail, "VK_KHR_get_physical_device_properties2")) add("VK_KHR_get_physical_device_properties2");
+    if (has_ext(avail, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) {
+        add(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+        if (select_physical_device() && has_ext(avail, VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME)) {
+            add(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+            g_query_device_uuid = true;
+        }
+    }
+    // La swapchain virtual copia al presentar con sus propios semáforos/fences: no hace falta
+    // VK_EXT_swapchain_maintenance1 (ni sus fences de presentación). El escalado usa scale_supported.
     bool val = env_on("PB3_VK_VALIDATION"), sync = val && env_on("PB3_VK_SYNC");
     VkDebugUtilsMessengerCreateInfoEXT mi = messenger_info();
     VkValidationFeatureEnableEXT feat[] = {VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
@@ -452,6 +476,8 @@ uint64_t sp_vkCreateInstance(uint64_t* a, void* f) {
     vlog(s);
     if (r == VK_SUCCESS) {
         g_inst = *reinterpret_cast<VkInstance*>(a[2]);
+        g_gpu_selection.reset();
+        g_selection_surface = VK_NULL_HANDLE;
         g_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(g_gipa(g_inst, "vkGetDeviceProcAddr"));
         if (val) {
             auto cm = D<PFN_vkCreateDebugUtilsMessengerEXT>("vkCreateDebugUtilsMessengerEXT");
@@ -469,7 +495,21 @@ uint64_t proc_addr(const char* who, uint64_t handle_arg, const std::string& n, b
 uint64_t sp_vkGetInstanceProcAddr(uint64_t* a, void*) { return proc_addr("vkGetInstanceProcAddr", a[0], cstr(a[1]), false); }
 uint64_t sp_vkGetDeviceProcAddr(uint64_t* a, void*) { return proc_addr("vkGetDeviceProcAddr", a[0], cstr(a[1]), true); }
 
+[[noreturn]] void fail_gpu_start(const char* operation, VkResult result) {
+    // La actividad espera al dispositivo indefinidamente si el arranque de Vulkan falla.
+    log(fmt("Vulkan: %s = %s", operation, string_VkResult(result)));
+    std::fflush(nullptr);
+    std::_Exit(EXIT_FAILURE);
+}
+
 uint64_t sp_vkEnumeratePhysicalDevices(uint64_t* a, void* f) {
+    if (select_physical_device()) {
+        if (!g_gpu_selection)
+            g_gpu_selection = choose_gpu(reinterpret_cast<VkInstance>(a[0]), FWD(f, PFN_vkEnumeratePhysicalDevices));
+        const auto& gpu = *g_gpu_selection;
+        if (gpu.result != VK_SUCCESS) fail_gpu_start("vkEnumeratePhysicalDevices", gpu.result);
+        return RES(give(a[1], a[2], gpu.devices));
+    }
     VkResult r = FWD(f, PFN_vkEnumeratePhysicalDevices)(reinterpret_cast<VkInstance>(a[0]), reinterpret_cast<uint32_t*>(a[1]),
                                                        reinterpret_cast<VkPhysicalDevice*>(a[2]));
     if (a[2] && r >= 0) {
@@ -557,6 +597,8 @@ uint64_t sp_vkEnumerateDeviceExtensionProperties(uint64_t* a, void* f) {
 std::vector<VkSurfaceFormatKHR> g_formats;
 std::vector<VkPresentModeKHR> g_modes;
 VkSurfaceCapabilitiesKHR g_caps{};
+VkSurfaceCapabilitiesKHR g_real_caps{};
+VkExtent2D window_extent();
 uint64_t sp_vkCreateAndroidSurfaceKHR(uint64_t* a, void* f) {
     auto* ci = reinterpret_cast<const VkAndroidSurfaceCreateInfoKHR*>(a[1]);
     vlog(fmt("vkCreateAndroidSurfaceKHR: window %s, flags 0x%x, pNext %s", ci->window ? "ANativeWindow" : "NULL", ci->flags, ci->pNext ? "≠NULL" : "NULL"));
@@ -564,12 +606,18 @@ uint64_t sp_vkCreateAndroidSurfaceKHR(uint64_t* a, void* f) {
         uint64_t s = g_plat->create_surface(a[0]);
         vlog(std::string("  -> superficie de la plataforma: ") + (s ? "creada" : "ERROR"));
         if (!s) return RES(VK_ERROR_INITIALIZATION_FAILED);
+        g_surface = (VkSurfaceKHR)s;
         st<uint64_t>(a[3], s);
+        if (select_physical_device()) {
+            g_selection_surface = (VkSurfaceKHR)s;
+            g_gpu_selection.reset();
+        }
         return VK_SUCCESS;
     }
     return RES(FWD(f, PFN_vkCreateAndroidSurfaceKHR)(reinterpret_cast<VkInstance>(a[0]), ci, nullptr, reinterpret_cast<VkSurfaceKHR*>(a[3])));
 }
 uint64_t sp_vkGetPhysicalDeviceSurfaceSupportKHR(uint64_t* a, void* f) {
+    g_surface = (VkSurfaceKHR)a[2];
     VkResult r = FWD(f, PFN_vkGetPhysicalDeviceSurfaceSupportKHR)(reinterpret_cast<VkPhysicalDevice>(a[0]), (uint32_t)a[1], (VkSurfaceKHR)a[2],
                                                                  reinterpret_cast<VkBool32*>(a[3]));
     if (first_time(fmt("support %u", (unsigned)a[1]))) vlog(fmt("vkGetPhysicalDeviceSurfaceSupportKHR(familia %u) = %u", (unsigned)a[1], ld<uint32_t>(a[3])));
@@ -583,6 +631,7 @@ std::string caps_str(const VkSurfaceCapabilitiesKHR& c) {
                string_VkImageUsageFlags(c.supportedUsageFlags).c_str());
 }
 uint64_t sp_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(uint64_t* a, void* f) {
+    g_surface = (VkSurfaceKHR)a[1];
     auto* c = reinterpret_cast<VkSurfaceCapabilitiesKHR*>(a[2]);
     VkResult r = FWD(f, PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)(reinterpret_cast<VkPhysicalDevice>(a[0]), (VkSurfaceKHR)a[1], c);
     if (r != VK_SUCCESS) return RES(r);
@@ -590,7 +639,27 @@ uint64_t sp_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(uint64_t* a, void* f) {
     if (rewrite()) {
         // Wayland no fija el tamaño (0xFFFFFFFF: lo decide el swapchain); el juego de Android espera
         // el de la ventana. Sin rotación: IDENTITY.
-        if (c->currentExtent.width == 0xFFFFFFFFu && g_plat->window_size) g_plat->window_size(&c->currentExtent.width, &c->currentExtent.height);
+        if (may_scale_swapchain()) {
+            g_real_caps = *c;
+            const auto real = window_extent();
+            if (real.width && real.height)
+                g_plat->render_target(real.width, real.height, &c->currentExtent.width, &c->currentExtent.height);
+            // El juego limita su tamaño solicitado con min/max, además de consultar ANativeWindow.
+            c->minImageExtent = c->maxImageExtent = c->currentExtent;
+        } else if (g_plat->window_size) {
+            // El tamaño de la ventana manda: Wayland da 0xFFFFFFFF y en Windows minimizada el
+            // driver informa del tamaño reducido (160x28). El juego no debe ver ese tamaño.
+            uint32_t w = 0, h = 0;
+            g_plat->window_size(&w, &h);
+            if (w && h) {
+                if (c->currentExtent.width == 0xFFFFFFFFu || c->currentExtent.width != w || c->currentExtent.height != h) {
+                    c->currentExtent = {w, h};
+                    c->minImageExtent = c->maxImageExtent = c->currentExtent;
+                }
+            } else if (c->currentExtent.width == 0xFFFFFFFFu) {
+                c->currentExtent = {0, 0};
+            }
+        }
         c->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         c->supportedTransforms |= VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     }
@@ -635,6 +704,7 @@ uint64_t sp_vkGetPhysicalDeviceSurfacePresentModesKHR(uint64_t* a, void* f) {
 // ---------------------------------------------------------------- dispositivo
 std::mutex g_mu;
 std::map<VkQueue, uint32_t> g_queue_family;
+VkQueue g_first_queue = VK_NULL_HANDLE;   // la primera que pide el juego (familia 0: gráficos/present)
 void tex_gpu_warm();   // vk_tex.inc
 uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
     auto* gci = reinterpret_cast<const VkDeviceCreateInfo*>(a[1]);
@@ -662,19 +732,40 @@ uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
     strip_android("vkCreateDevice", &ci);
     VkPhysicalDeviceFeatures feat{};
     std::vector<const char*> exts(ci.ppEnabledExtensionNames, ci.ppEnabledExtensionNames + ci.enabledExtensionCount);
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    if (g_scale_surface_maintenance) {
+        const auto physical = reinterpret_cast<VkPhysicalDevice>(a[0]);
+        const auto features = instance_proc<PFN_vkGetPhysicalDeviceFeatures2KHR>("vkGetPhysicalDeviceFeatures2KHR");
+        const auto extensions = instance_proc<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+        uint32_t count = 0;
+        extensions(physical, nullptr, &count, nullptr);
+        std::vector<VkExtensionProperties> supported(count);
+        if (features && extensions(physical, nullptr, &count, supported.data()) == VK_SUCCESS &&
+            has_ext(supported, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+            VkPhysicalDeviceFeatures2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &maintenance};
+            features(physical, &properties);
+            if (maintenance.swapchainMaintenance1) {
+                maintenance.pNext = const_cast<void*>(ci.pNext);
+                ci.pNext = &maintenance;
+                exts.push_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+            }
+        }
+    }
     if (tex_mode() != TEX_DRIVER) {
         if (ci.pEnabledFeatures) feat = *ci.pEnabledFeatures;
         feat.textureCompressionASTC_LDR = VK_FALSE, feat.textureCompressionBC = VK_TRUE;
         ci.pEnabledFeatures = &feat;   // el juego no encadena VkPhysicalDeviceFeatures2 (pNext NULL)
-        exts.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);   // ruta GPU de vk_tex.inc
-        exts.push_back(VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME);   // sus shaders, con la instancia 1.0 del juego
-        ci.ppEnabledExtensionNames = exts.data(), ci.enabledExtensionCount = (uint32_t)exts.size();
+        for (const char* name : kTextureExtensions)
+            if (std::find(exts.begin(), exts.end(), std::string_view(name)) == exts.end()) exts.push_back(name);
     }
+    ci.ppEnabledExtensionNames = exts.data(), ci.enabledExtensionCount = (uint32_t)exts.size();
     VkResult r = FWD(f, PFN_vkCreateDevice)(reinterpret_cast<VkPhysicalDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkDevice*>(a[3]));
     vlog(std::string("vkCreateDevice = ") + string_VkResult(r));
+    if (select_physical_device() && r != VK_SUCCESS) fail_gpu_start("vkCreateDevice", r);
     if (r == VK_SUCCESS) {
         g_phys = reinterpret_cast<VkPhysicalDevice>(a[0]);
         g_dev = *reinterpret_cast<VkDevice*>(a[3]);
+        g_scale_present_fences = maintenance.swapchainMaintenance1;
         if (tex_mode() != TEX_DRIVER) tex_gpu_warm();
     }
     return RES(r);
@@ -682,15 +773,51 @@ uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
 uint64_t sp_vkGetDeviceQueue(uint64_t* a, void* f) {
     FWD(f, PFN_vkGetDeviceQueue)(reinterpret_cast<VkDevice>(a[0]), (uint32_t)a[1], (uint32_t)a[2], reinterpret_cast<VkQueue*>(a[3]));
     std::lock_guard<std::mutex> l(g_mu);
-    g_queue_family[*reinterpret_cast<VkQueue*>(a[3])] = (uint32_t)a[1];
+    VkQueue q = *reinterpret_cast<VkQueue*>(a[3]);
+    g_queue_family[q] = (uint32_t)a[1];
+    if (!g_first_queue) g_first_queue = q;
     vlog(fmt("vkGetDeviceQueue(familia %u, índice %u)", (unsigned)a[1], (unsigned)a[2]));
     return 0;
 }
 
 // ---------------------------------------------------------------- swapchain
-struct Swap { VkFormat fmt; VkExtent2D ext; std::vector<VkImage> images; };
-std::map<VkSwapchainKHR, Swap> g_swaps;
+// El juego (hecho para Android) nunca recrea la swapchain: si el driver devuelve
+// VK_ERROR_OUT_OF_DATE_KHR (p.ej. al minimizar la ventana en Windows), se queda en un bucle
+// infinito de vkAcquireNextImageKHR. La capa le da una swapchain VIRTUAL con imágenes propias
+// que nunca cambian (así conserva sus image views, render passes y framebuffers) y mantiene
+// aparte la swapchain REAL del driver: en vkQueuePresentKHR copia la imagen virtual en la real
+// y recrea la real cuando hace falta (minimizada, redimensionada o OUT_OF_DATE).
+// Con resolución de render (render_height/render_scale > 1) las imágenes virtuales son las de
+// render (las que ve el juego) y la real la de la ventana: la copia de presentación es un blit.
+// shortcut: una sola swapchain con present; sin transformaciones ni rotación.
+struct Swap {
+    VkFormat fmt = VK_FORMAT_UNDEFINED;
+    VkExtent2D ext{};                         // extensión virtual (la del juego: render si escala)
+    uint32_t layers = 1;                      // capas de las imágenes virtuales
+    std::vector<VkImage> images;              // virtuales: lo que ve el juego
+    std::vector<VkDeviceMemory> vmem;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    VkImageUsageFlags usage = 0;
+    std::vector<uint32_t> qfam;
+    VkSwapchainCreateInfoKHR rci{};           // plantilla de la real (formato ya remapeado)
+    VkSwapchainKHR real = VK_NULL_HANDLE;     // real: la que presenta el driver
+    std::vector<VkImage> rimages;
+    VkExtent2D rext{};
+    VkSemaphore acq_sem = VK_NULL_HANDLE;     // acquire real -> copia virtual->real
+    std::vector<VkSemaphore> copy_sems;       // una por imagen real: copia -> present real
+    VkFence fence = VK_NULL_HANDLE;           // submit de la copia (se espera antes de reutilizarlo)
+    bool pending = false, need_recreate = false, can_blit = false, waiting = false;
+    uint32_t next = 0;                        // rotación de la imagen virtual
+};
+std::map<VkSwapchainKHR, Swap> g_swaps;   // clave: handle SINTÉTICO que ve el juego (no el real del driver)
 std::set<VkImage> g_swap_images;
+// Handles sintéticos de swapchain (nunca se entregan al driver: el driver sólo ve sw.real). El juego
+// puede recrear la swapchain pasando la vieja en oldSwapchain o destruirla después; esos handles
+// deben seguir siendo válidos aunque la swapchain real del driver ya se haya recreado/destruido.
+std::atomic<uint64_t> g_swap_fake{0x5357100000000001ull};
+inline bool is_fake_swap(VkSwapchainKHR h) { uint64_t v = (uint64_t)h; return v >= 0x5357100000000000ull && v < 0x5357200000000000ull; }
+std::mutex g_sw_mu;   // serializa crear/acquire/present/recrear/destruir swapchains (antes que g_mu)
+std::atomic<int> g_sw_recreates{0};
 VkFormat g_remap_from = VK_FORMAT_UNDEFINED, g_remap_to = VK_FORMAT_UNDEFINED;   // formato fijo no soportado -> soportado
 VkFormat swap_rb(VkFormat x) {
     switch (x) {
@@ -701,9 +828,189 @@ VkFormat swap_rb(VkFormat x) {
         default: return x;
     }
 }
+#include "vk_scale.inc"
 #include "vk_dump.inc"
 
+// Semáforos para la swapchain real: uno para el acquire y uno por imagen para la copia->present.
+bool swap_make_sems(uint32_t n, std::vector<VkSemaphore>& copy, VkSemaphore& acq, VkFence& fence) {
+    auto create = D<PFN_vkCreateSemaphore>("vkCreateSemaphore");
+    auto destroy = D<PFN_vkDestroySemaphore>("vkDestroySemaphore");
+    auto cf = D<PFN_vkCreateFence>("vkCreateFence");
+    auto df = D<PFN_vkDestroyFence>("vkDestroyFence");
+    if (!create || !destroy || !cf || !df || !n) return false;
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    std::vector<VkSemaphore> v(n, VK_NULL_HANDLE);
+    VkSemaphore a = VK_NULL_HANDLE;
+    VkFence f = VK_NULL_HANDLE;
+    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    bool ok = create(g_dev, &si, nullptr, &a) == VK_SUCCESS && cf(g_dev, &fi, nullptr, &f) == VK_SUCCESS;
+    for (uint32_t i = 0; ok && i < n; i++) ok = create(g_dev, &si, nullptr, &v[i]) == VK_SUCCESS;
+    if (!ok) {
+        if (a) destroy(g_dev, a, nullptr);
+        if (f) df(g_dev, f, nullptr);
+        for (auto s : v) if (s) destroy(g_dev, s, nullptr);
+        return false;
+    }
+    copy = std::move(v), acq = a, fence = f;
+    return true;
+}
+void swap_free_real(Swap& sw) {   // con el dispositivo ya en reposo
+    auto destroy = D<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR");
+    auto ds = D<PFN_vkDestroySemaphore>("vkDestroySemaphore");
+    auto df = D<PFN_vkDestroyFence>("vkDestroyFence");
+    if (destroy && sw.real) destroy(g_dev, sw.real, nullptr);
+    if (ds) { if (sw.acq_sem) ds(g_dev, sw.acq_sem, nullptr); for (auto s : sw.copy_sems) if (s) ds(g_dev, s, nullptr); }
+    if (df && sw.fence) df(g_dev, sw.fence, nullptr);
+    sw.real = VK_NULL_HANDLE, sw.acq_sem = VK_NULL_HANDLE, sw.fence = VK_NULL_HANDLE;
+    sw.copy_sems.clear(), sw.rimages.clear(), sw.pending = false;
+}
+// Crea las n imágenes virtuales con el formato y tamaño que pidió el juego. Son propias de la
+// capa: no están en g_dimg y dname() las sigue llamando SWAPCHAIN (están en g_swap_images).
+bool swap_virtual_images(Swap& sw, uint32_t n) {
+    auto create = D<PFN_vkCreateImage>("vkCreateImage");
+    auto req = D<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements");
+    auto alloc = D<PFN_vkAllocateMemory>("vkAllocateMemory");
+    auto bind = D<PFN_vkBindImageMemory>("vkBindImageMemory");
+    auto destroy = D<PFN_vkDestroyImage>("vkDestroyImage");
+    auto freemem = D<PFN_vkFreeMemory>("vkFreeMemory");
+    if (!create || !req || !alloc || !bind || !destroy || !freemem || !n) return false;
+    // El juego pide las propiedades con vkGetPhysicalDeviceMemoryProperties2 y el shim de la 1.0 quizá no
+    // se haya llamado nunca: se consultan directamente al driver si g_memprops está vacío.
+    VkPhysicalDeviceMemoryProperties mp{};
+    if (g_memprops.memoryTypeCount) mp = g_memprops;
+    else if (auto gp = D<PFN_vkGetPhysicalDeviceMemoryProperties>("vkGetPhysicalDeviceMemoryProperties"); gp && g_phys) gp(g_phys, &mp);
+    if (!mp.memoryTypeCount) {
+        log("Vulkan: sin tipos de memoria del driver para la swapchain virtual");
+        return false;
+    }
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = sw.fmt;
+    ii.extent = {sw.ext.width, sw.ext.height, 1};
+    ii.mipLevels = 1;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = (sw.usage & ~VK_IMAGE_USAGE_TRANSFER_DST_BIT) | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    ii.sharingMode = sw.rci.imageSharingMode;
+    if (ii.sharingMode == VK_SHARING_MODE_CONCURRENT && !sw.qfam.empty()) {
+        ii.queueFamilyIndexCount = (uint32_t)sw.qfam.size();
+        ii.pQueueFamilyIndices = sw.qfam.data();
+    }
+    ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    sw.images.clear(), sw.vmem.clear();
+    bool ok = true;
+    for (uint32_t i = 0; ok && i < n; i++) {
+        VkImage img = VK_NULL_HANDLE;
+        VkResult cr = create(g_dev, &ii, nullptr, &img);
+        if (cr != VK_SUCCESS) {
+            if (first_time(fmt("vimg create %s", string_VkResult(cr)))) log(fmt("Vulkan: vkCreateImage de la swapchain virtual = %s", string_VkResult(cr)));
+            ok = false;
+            break;
+        }
+        sw.images.push_back(img);
+        VkMemoryRequirements mr{};
+        req(g_dev, img, &mr);
+        uint32_t type = ~0u;
+        for (uint32_t k = 0; k < mp.memoryTypeCount; k++)
+            if ((mr.memoryTypeBits >> k & 1) && (mp.memoryTypes[k].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { type = k; break; }
+        if (type == ~0u)
+            for (uint32_t k = 0; k < mp.memoryTypeCount; k++) if (mr.memoryTypeBits >> k & 1) { type = k; break; }
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, type};
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkResult alr = type == ~0u ? VK_ERROR_OUT_OF_DEVICE_MEMORY : alloc(g_dev, &ai, nullptr, &mem);
+        if (alr != VK_SUCCESS || bind(g_dev, img, mem, 0) != VK_SUCCESS) {
+            if (first_time(fmt("vimg alloc %s", string_VkResult(alr))))
+                log(fmt("Vulkan: asignar %llu bytes (tipo %u de %u, bits %x) para la swapchain virtual = %s",
+                        (unsigned long long)mr.size, type, mp.memoryTypeCount, mr.memoryTypeBits, string_VkResult(alr)));
+            if (mem) freemem(g_dev, mem, nullptr);
+            ok = false;
+            break;
+        }
+        sw.vmem.push_back(mem);
+    }
+    if (!ok) {
+        for (VkImage img : sw.images) destroy(g_dev, img, nullptr);
+        for (VkDeviceMemory mem : sw.vmem) freemem(g_dev, mem, nullptr);
+        sw.images.clear(), sw.vmem.clear();
+        return false;
+    }
+    return true;
+}
+void swap_blit_ok(Swap& sw) {
+    VkFormatProperties fp{};
+    auto gp = D<PFN_vkGetPhysicalDeviceFormatProperties>("vkGetPhysicalDeviceFormatProperties");
+    sw.can_blit = false;
+    if (gp && g_phys) {
+        gp(g_phys, sw.fmt, &fp);
+        sw.can_blit = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
+    }
+}
+// Recrea la swapchain REAL (la virtual y todo lo del juego no se tocan). Devuelve false si la
+// ventana está minimizada o el driver no da un tamaño/swapchain válidos: se reintentará luego.
+bool swap_recreate(Swap& sw) {
+    if (g_plat && g_plat->window_minimized && g_plat->window_minimized()) return false;
+    auto idle = D<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+    auto create = D<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR");
+    auto getimgs = D<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
+    auto capsf = D<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>("vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    if (!idle || !create || !getimgs || !g_dev) return false;
+    VkExtent2D ne = sw.rext;
+    if (capsf && g_phys && sw.surface) {
+        VkSurfaceCapabilitiesKHR c{};
+        if (capsf(g_phys, sw.surface, &c) != VK_SUCCESS) return false;
+        ne = c.currentExtent;
+        if (ne.width == 0xFFFFFFFFu) {   // Wayland: lo decide la ventana
+            if (!g_plat || !g_plat->window_size) return false;
+            g_plat->window_size(&ne.width, &ne.height);
+        }
+        if (!ne.width || !ne.height) return false;
+        if (c.minImageExtent.width) ne.width = std::max(ne.width, c.minImageExtent.width);
+        if (c.minImageExtent.height) ne.height = std::max(ne.height, c.minImageExtent.height);
+        if (c.maxImageExtent.width) ne.width = std::min(ne.width, c.maxImageExtent.width);
+        if (c.maxImageExtent.height) ne.height = std::min(ne.height, c.maxImageExtent.height);
+    }
+    if (!ne.width || !ne.height) return false;
+    idle(g_dev);   // nadie usa ya las imágenes reales viejas
+    VkSwapchainCreateInfoKHR ci = sw.rci;
+    ci.oldSwapchain = sw.real;
+    ci.imageExtent = ne;
+    if (!sw.qfam.empty()) ci.pQueueFamilyIndices = sw.qfam.data();
+    VkSwapchainKHR ns = VK_NULL_HANDLE;
+    VkResult r = create(g_dev, &ci, nullptr, &ns);
+    if (r != VK_SUCCESS) {
+        if (first_time(fmt("recreate falla %s", string_VkResult(r))))
+            vlog(fmt("vkCreateSwapchainKHR (recrear %ux%u) = %s; se reintentará", ne.width, ne.height, string_VkResult(r)));
+        return false;
+    }
+    uint32_t n = 0;
+    r = getimgs(g_dev, ns, &n, nullptr);
+    std::vector<VkImage> imgs;
+    if (r == VK_SUCCESS && n) {
+        imgs.resize(n);
+        r = getimgs(g_dev, ns, &n, imgs.data());
+        imgs.resize(n);
+    }
+    std::vector<VkSemaphore> copy;
+    VkSemaphore acq = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    if (r != VK_SUCCESS || imgs.empty() || !swap_make_sems((uint32_t)imgs.size(), copy, acq, fence)) {
+        auto destroy = D<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR");
+        if (destroy) destroy(g_dev, ns, nullptr);
+        return false;
+    }
+    swap_free_real(sw);   // la anterior ya está retirada por oldSwapchain y la GPU en reposo
+    sw.real = ns, sw.rimages = std::move(imgs), sw.rext = ne;
+    sw.copy_sems = std::move(copy), sw.acq_sem = acq, sw.fence = fence;
+    sw.need_recreate = false;
+    swap_blit_ok(sw);
+    g_sw_recreates.fetch_add(1);
+    vlog(fmt("swapchain real recreada: %ux%u (la virtual sigue %ux%u)", ne.width, ne.height, sw.ext.width, sw.ext.height));
+    return true;
+}
+
 uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
+    std::lock_guard<std::mutex> swl(g_sw_mu);
     VkSwapchainCreateInfoKHR ci = *reinterpret_cast<const VkSwapchainCreateInfoKHR*>(a[1]);
     std::string s = fmt("vkCreateSwapchainKHR (lo que pide el juego): %s / %s, minImageCount %u, %ux%u, usage %s, preTransform %s, compositeAlpha %s, presentMode %s, clipped %u, oldSwapchain %s, sharing %u",
                         string_VkFormat(ci.imageFormat), string_VkColorSpaceKHR(ci.imageColorSpace), ci.minImageCount, ci.imageExtent.width,
@@ -713,6 +1020,7 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
     auto it = std::find_if(g_formats.begin(), g_formats.end(), [&](auto& x) { return x.format == ci.imageFormat && x.colorSpace == ci.imageColorSpace; });
     s += it != g_formats.end() ? fmt("\n  formato: posición %zu de %zu en la lista del driver", (size_t)(it - g_formats.begin()), g_formats.size())
                                : std::string("\n  formato: NO está en la lista del driver");
+    const VkExtent2D want = ci.imageExtent;
     if (rewrite()) {
         std::string ch;
         if (it == g_formats.end() && !g_formats.empty()) {
@@ -744,29 +1052,183 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
             ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
         }
         if (g_caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;   // capturas
-        s += "\n  cambios:" + (ch.empty() ? std::string(" ninguno;") : ch) + " usage += TRANSFER_SRC (capturas)";
+        if (g_caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;   // copia virtual -> real
+        s += "\n  cambios:" + (ch.empty() ? std::string(" ninguno;") : ch) + " usage += TRANSFER_SRC|TRANSFER_DST";
     }
     strip_android("vkCreateSwapchainKHR", &ci);
+    // Resolución de render: la swapchain real es la de la ventana; las imágenes virtuales que ve el
+    // juego son las de render (más grandes; el present las escala con blit) si el driver lo admite.
+    VkExtent2D render = ci.imageExtent;
+    VkExtent2D effective = want;
+    float scene_scale = 0.0f;
+    const char* fallback = nullptr;
+    const bool can_scale = may_scale_swapchain();
+    uint32_t family = 0;
+    t_swap_extent = {};
+    if (can_scale) {
+        const auto real = window_extent();
+        if (!real.width || !real.height) return RES(VK_ERROR_OUT_OF_DATE_KHR);
+        ci.imageExtent = real;
+        scene_scale = g_plat->render_target(real.width, real.height, &render.width, &render.height);
+        if (!same_extent(render, real)) fallback = scale_supported(ci, render, family);
+        effective = fallback ? ci.imageExtent : render;
+    }
+    // oldSwapchain: el juego pasa el handle sintético de la capa; al driver se le da la swapchain
+    // real anterior (o NULL si no hay). Nunca se le pasa el handle sintético.
+    Swap* old_sw = nullptr;
+    if (ci.oldSwapchain) {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto oit = g_swaps.find(ci.oldSwapchain);
+        if (oit != g_swaps.end()) old_sw = &oit->second, ci.oldSwapchain = oit->second.real;
+        else ci.oldSwapchain = VK_NULL_HANDLE;
+    }
     VkResult r = FWD(f, PFN_vkCreateSwapchainKHR)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkSwapchainKHR*>(a[3]));
     s += std::string("\n  = ") + string_VkResult(r);
     vlog(s);
-    if (r == VK_SUCCESS) {
-        std::lock_guard<std::mutex> l(g_mu);
-        g_swaps[*reinterpret_cast<VkSwapchainKHR*>(a[3])] = {ci.imageFormat, ci.imageExtent, {}};
+    if (r != VK_SUCCESS) return RES(r);
+    VkSwapchainKHR sc = *reinterpret_cast<VkSwapchainKHR*>(a[3]);
+    Swap sw;
+    sw.fmt = ci.imageFormat, sw.ext = effective, sw.layers = ci.imageArrayLayers, sw.surface = g_surface, sw.usage = ci.imageUsage;
+    sw.rci = ci, sw.rci.oldSwapchain = VK_NULL_HANDLE;
+    if (ci.queueFamilyIndexCount && ci.pQueueFamilyIndices)
+        sw.qfam.assign(ci.pQueueFamilyIndices, ci.pQueueFamilyIndices + ci.queueFamilyIndexCount);
+    sw.real = sc, sw.rext = ci.imageExtent;
+    auto getimgs = D<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
+    uint32_t n = 0;
+    if (getimgs) getimgs(g_dev, sc, &n, nullptr);
+    if (n) {
+        sw.rimages.resize(n);
+        if (getimgs(g_dev, sc, &n, sw.rimages.data()) != VK_SUCCESS) sw.rimages.clear();
+        else sw.rimages.resize(n);
     }
-    return RES(r);
+    bool ok = !sw.rimages.empty() && swap_virtual_images(sw, (uint32_t)sw.rimages.size());
+    if (!ok && !sw.rimages.empty() && can_scale && !same_extent(effective, ci.imageExtent)) {
+        // El driver no pudo con las imágenes de render: se cae al tamaño de la ventana (Automática).
+        fallback = "no se pudieron crear las imágenes virtuales de render";
+        effective = ci.imageExtent;
+        sw.ext = effective;
+        ok = swap_virtual_images(sw, (uint32_t)sw.rimages.size());
+    }
+    if (ok) {
+        std::vector<VkSemaphore> copy;
+        VkSemaphore acq = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        ok = swap_make_sems((uint32_t)sw.rimages.size(), copy, acq, fence);
+        if (ok) sw.copy_sems = std::move(copy), sw.acq_sem = acq, sw.fence = fence;
+        else log("Vulkan: no se pudieron crear los semáforos de la swapchain real");
+    }
+    if (!ok) {
+        log("Vulkan: no se pudo crear la swapchain virtual; se destruye la real");
+        if (auto di = D<PFN_vkDestroyImage>("vkDestroyImage"); di) for (VkImage i : sw.images) di(g_dev, i, nullptr);
+        if (auto fm = D<PFN_vkFreeMemory>("vkFreeMemory"); fm) for (VkDeviceMemory m : sw.vmem) fm(g_dev, m, nullptr);
+        swap_free_real(sw);
+        *reinterpret_cast<VkSwapchainKHR*>(a[3]) = VK_NULL_HANDLE;
+        return RES(VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+    if (can_scale) {
+        g_fixed_scene_scale = fallback ? 0.0f : scene_scale;
+        if (!same_extent(effective, want)) t_swap_extent = effective;
+        if (g_plat->render_size) g_plat->render_size(effective.width, effective.height);
+        if (fallback) log(fmt("resolucion_render %ux%u: se usa Automática (%s)", render.width, render.height, fallback));
+        else if (!same_extent(effective, ci.imageExtent)) log(fmt("resolucion_render: %ux%u -> %ux%u (blit)", effective.width, effective.height,
+                                                                 ci.imageExtent.width, ci.imageExtent.height));
+        else log(fmt("resolucion_render: escena fija %.6f, composición %ux%u", scene_scale, effective.width, effective.height));
+    }
+    // La swapchain real anterior (si el juego pasó oldSwapchain) queda retirada por el driver:
+    // se liberan sus imágenes reales y semáforos, pero su entrada y sus imágenes virtuales
+    // siguen vivas hasta que el juego destruya su handle sintético.
+    if (old_sw) {
+        if (auto idle = D<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")) idle(g_dev);
+        swap_free_real(*old_sw);
+    }
+    swap_blit_ok(sw);
+    VkSwapchainKHR fake = (VkSwapchainKHR)g_swap_fake.fetch_add(1);
+    *reinterpret_cast<VkSwapchainKHR*>(a[3]) = fake;
+    std::lock_guard<std::mutex> l(g_mu);
+    for (VkImage i : sw.images) g_swap_images.insert(i);
+    g_swaps[fake] = std::move(sw);
+    return RES(VK_SUCCESS);
+}
+uint64_t sp_vkDestroySwapchainKHR(uint64_t* a, void* f) {
+    VkSwapchainKHR sc = (VkSwapchainKHR)a[1];
+    std::lock_guard<std::mutex> swl(g_sw_mu);
+    Swap sw;
+    bool had = false;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (auto it = g_swaps.find(sc); it != g_swaps.end()) { sw = std::move(it->second); g_swaps.erase(it); had = true; }
+    }
+    if (!had) {
+        if (!is_fake_swap(sc)) FWD(f, PFN_vkDestroySwapchainKHR)(reinterpret_cast<VkDevice>(a[0]), sc, nullptr);
+        return 0;
+    }
+    if (auto idle = D<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle")) idle(g_dev);
+    if (auto di = D<PFN_vkDestroyImage>("vkDestroyImage"); di) for (VkImage i : sw.images) di(g_dev, i, nullptr);
+    if (auto fm = D<PFN_vkFreeMemory>("vkFreeMemory"); fm) for (VkDeviceMemory m : sw.vmem) fm(g_dev, m, nullptr);
+    swap_free_real(sw);
+    std::lock_guard<std::mutex> l(g_mu);
+    for (VkImage i : sw.images) g_swap_images.erase(i);
+    return 0;
 }
 uint64_t sp_vkGetSwapchainImagesKHR(uint64_t* a, void* f) {
-    VkResult r = FWD(f, PFN_vkGetSwapchainImagesKHR)(reinterpret_cast<VkDevice>(a[0]), (VkSwapchainKHR)a[1], reinterpret_cast<uint32_t*>(a[2]),
-                                                    reinterpret_cast<VkImage*>(a[3]));
-    if (a[3] && r >= 0) {
-        std::lock_guard<std::mutex> l(g_mu);
-        auto& sw = g_swaps[(VkSwapchainKHR)a[1]];
-        sw.images.assign(reinterpret_cast<VkImage*>(a[3]), reinterpret_cast<VkImage*>(a[3]) + ld<uint32_t>(a[2]));
-        for (VkImage i : sw.images) g_swap_images.insert(i);
-        vlog(fmt("vkGetSwapchainImagesKHR: %u imágenes", ld<uint32_t>(a[2])));
+    std::lock_guard<std::mutex> l(g_mu);
+    auto it = g_swaps.find((VkSwapchainKHR)a[1]);
+    if (it == g_swaps.end()) {
+        if (is_fake_swap((VkSwapchainKHR)a[1])) {
+            if (a[3] && a[2]) st<uint32_t>(a[2], 0);
+            return RES(VK_ERROR_OUT_OF_DATE_KHR);
+        }
+        return RES(FWD(f, PFN_vkGetSwapchainImagesKHR)(reinterpret_cast<VkDevice>(a[0]), (VkSwapchainKHR)a[1], reinterpret_cast<uint32_t*>(a[2]),
+                                                       reinterpret_cast<VkImage*>(a[3])));
     }
-    return RES(r);
+    const auto& v = it->second.images;
+    uint32_t n = ld<uint32_t>(a[2]);
+    if (!a[3]) {
+        st<uint32_t>(a[2], (uint32_t)v.size());
+        return RES(VK_SUCCESS);
+    }
+    uint32_t k = std::min(n, (uint32_t)v.size());
+    if (k) std::memcpy(reinterpret_cast<void*>(a[3]), v.data(), k * sizeof(VkImage));
+    st<uint32_t>(a[2], k);
+    vlog(fmt("vkGetSwapchainImagesKHR: %u imágenes (virtuales)", k));
+    return RES(k < v.size() ? VK_INCOMPLETE : VK_SUCCESS);
+}
+// El juego adquiere una de las imágenes VIRTUALES (rotando); el semáforo/fence que pasa se
+// señala con un submit vacío en su cola. La imagen real se adquiere al presentar.
+uint64_t sp_vkAcquireNextImageKHR(uint64_t* a, void* f) {
+    VkSwapchainKHR sc = (VkSwapchainKHR)a[1];
+    std::lock_guard<std::mutex> swl(g_sw_mu);
+    Swap* swp = nullptr;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto it = g_swaps.find(sc);
+        if (it != g_swaps.end() && !it->second.images.empty()) swp = &it->second;
+    }
+    if (!swp) {
+        if (is_fake_swap(sc)) return RES(VK_ERROR_OUT_OF_DATE_KHR);
+        return RES(FWD(f, PFN_vkAcquireNextImageKHR)(reinterpret_cast<VkDevice>(a[0]), sc, (uint64_t)a[2], (VkSemaphore)a[3], (VkFence)a[4],
+                                                      reinterpret_cast<uint32_t*>(a[5])));
+    }
+    Swap& sw = *swp;
+    uint32_t idx = sw.next;
+    sw.next = (sw.next + 1) % (uint32_t)sw.images.size();
+    st<uint32_t>(a[5], idx);
+    VkSemaphore sem = (VkSemaphore)a[3];
+    VkFence fence = (VkFence)a[4];
+    if (sem || fence) {
+        auto submit = D<PFN_vkQueueSubmit>("vkQueueSubmit");
+        VkQueue q = g_first_queue;
+        if (!q || !submit) return RES(VK_SUCCESS);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.signalSemaphoreCount = sem ? 1 : 0;
+        si.pSignalSemaphores = sem ? &sem : nullptr;
+        VkResult r = submit(q, 1, &si, fence);
+        if (r != VK_SUCCESS) {
+            if (first_time("acquire virtual falla")) log(fmt("Vulkan: señal de vkAcquireNextImageKHR = %s", string_VkResult(r)));
+            return RES(r);
+        }
+    }
+    return RES(VK_SUCCESS);
 }
 uint64_t sp_vkCreateImageView(uint64_t* a, void* f) {
     VkImageViewCreateInfo ci = *reinterpret_cast<const VkImageViewCreateInfo*>(a[1]);
@@ -775,6 +1237,10 @@ uint64_t sp_vkCreateImageView(uint64_t* a, void* f) {
     VkResult r = FWD(f, PFN_vkCreateImageView)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkImageView*>(a[3]));
     if (r == VK_SUCCESS) dump_view(*reinterpret_cast<VkImageView*>(a[3]), ci.image);
     return RES(r);
+}
+uint64_t sp_vkDestroyImageView(uint64_t* a, void* f) {
+    FWD(f, PFN_vkDestroyImageView)(reinterpret_cast<VkDevice>(a[0]), (VkImageView)a[1], nullptr);
+    return 0;
 }
 std::atomic<int> g_rp_logged{0};
 uint64_t sp_vkCreateRenderPass(uint64_t* a, void* f) {
@@ -792,15 +1258,26 @@ uint64_t sp_vkCreateRenderPass(uint64_t* a, void* f) {
     for (auto& d : att)
         if (g_remap_from != VK_FORMAT_UNDEFINED && d.format == g_remap_from && d.finalLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) d.format = g_remap_to;
     ci.pAttachments = att.data();
-    VkResult r = FWD(f, PFN_vkCreateRenderPass)(reinterpret_cast<VkDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkRenderPass*>(a[3]));
-    if (r == VK_SUCCESS) dump_renderpass(*reinterpret_cast<VkRenderPass*>(a[3]), ci);
+    const auto dev = reinterpret_cast<VkDevice>(a[0]);
+    VkResult r = FWD(f, PFN_vkCreateRenderPass)(dev, &ci, nullptr, reinterpret_cast<VkRenderPass*>(a[3]));
+    if (r != VK_SUCCESS) return RES(r);
+    dump_renderpass(*reinterpret_cast<VkRenderPass*>(a[3]), ci);
     return RES(r);
+}
+uint64_t sp_vkDestroyRenderPass(uint64_t* a, void* f) {
+    FWD(f, PFN_vkDestroyRenderPass)(reinterpret_cast<VkDevice>(a[0]), (VkRenderPass)a[1], nullptr);
+    return 0;
 }
 
 // ---------------------------------------------------------------- imágenes y memoria (resumen de decisiones)
 struct MemAgg { uint64_t n = 0, bytes = 0, live = 0, peak = 0, maxone = 0; };
 std::map<uint32_t, MemAgg> g_mem_agg;
 std::map<VkDeviceMemory, std::pair<uint32_t, VkDeviceSize>> g_mem_live;
+VkDeviceSize guest_allocated_bytes() {
+    VkDeviceSize live = 0;
+    for (const auto& [type, memory] : g_mem_agg) live += memory.live;
+    return live;
+}
 #include "vk_mem.inc"
 #include "vk_tex.inc"
 struct ImgAgg { uint64_t n = 0, bytes = 0, maxone = 0; VkImageUsageFlags usage = 0; std::set<std::string> shapes; };
@@ -823,11 +1300,13 @@ uint64_t sp_vkCreateImage(uint64_t* a, void* f) {
     VkResult r = FWD(f, PFN_vkCreateImage)(reinterpret_cast<VkDevice>(a[0]), ci, nullptr, reinterpret_cast<VkImage*>(a[3]));
     if (r == VK_SUCCESS) {   // lo que ocupa de verdad en este driver (con ASTC emulado, mucho más que en el móvil)
         VkMemoryRequirements mr;
-        R<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(reinterpret_cast<VkDevice>(a[0]), *reinterpret_cast<VkImage*>(a[3]), &mr);
+        const auto image = *reinterpret_cast<VkImage*>(a[3]);
+        R<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(reinterpret_cast<VkDevice>(a[0]), image, &mr);
         std::lock_guard<std::mutex> l(g_mu);
         auto& g = g_img_agg[ci->format];
-        dump_image(*reinterpret_cast<VkImage*>(a[3]), *ci);
-        if (AstcFmt af = astc_fmt(asked); af.bw) g_tex[(VkImage)ld<uint64_t>(a[3])] = {*ci, af};
+        dump_image(image, *ci);
+        if (AstcFmt af = astc_fmt(asked); af.bw) g_tex[image] = {*ci, af};
+        if (ci->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) g_copy_sources[image] = {ci->format, ci->arrayLayers};
         g.bytes += mr.size, g.maxone = std::max<uint64_t>(g.maxone, mr.size);
     }
     return RES(r);
@@ -838,11 +1317,9 @@ uint64_t sp_vkAllocateMemory(uint64_t* a, void* f) {
     if (ai->pNext) strip_android("vkAllocateMemory", ai);
     // Tope propio: RADV deja asignar por encima del heap, y al agotarse la GTT amdgpu rechaza las
     // órdenes de TODOS los procesos (cayó la terminal). Mejor un error de memoria solo para el juego.
-    static const uint64_t cap = (std::getenv("PB3_VRAM_MB") ? std::strtoull(std::getenv("PB3_VRAM_MB"), nullptr, 10) : 2600) << 20;
     std::lock_guard<std::mutex> l(g_mu);
-    uint64_t live = 0;
-    for (auto& [t, m] : g_mem_agg) live += m.live;
-    if (live + ai->allocationSize > cap) {
+    const auto live = guest_allocated_bytes() + g_scaled_bytes;
+    if (live + ai->allocationSize > allocation_cap()) {
         vlog(fmt("TOPE: vkAllocateMemory de %llu MB con %llu MB vivos (PB3_VRAM_MB)", (unsigned long long)(ai->allocationSize >> 20), (unsigned long long)(live >> 20)));
         return RES(VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
@@ -882,6 +1359,9 @@ VkCommandPool g_cap_pool = VK_NULL_HANDLE;
 uint32_t g_cap_family = ~0u;
 VkSemaphore g_cap_sem = VK_NULL_HANDLE;
 VkFence g_cap_fence = VK_NULL_HANDLE;
+VkCommandPool g_copy_pool = VK_NULL_HANDLE;   // copia virtual -> real (bajo g_sw_mu)
+VkCommandBuffer g_copy_cb = VK_NULL_HANDLE;
+uint32_t g_copy_family = ~0u;
 
 std::string proc_status() {
 #ifdef _WIN32
@@ -894,22 +1374,25 @@ std::string proc_status() {
     return s;
 #endif
 }
-std::string budget() {
-    auto f = D<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>("vkGetPhysicalDeviceMemoryProperties2KHR");
-    if (!f || !g_phys) return "(sin presupuesto de memoria)";
-    static int has = -1;
-    if (has < 0) {
-        auto e = D<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
+bool query_memory_budget(VkPhysicalDeviceMemoryProperties2& properties) {
+    auto f = instance_proc<PFN_vkGetPhysicalDeviceMemoryProperties2KHR>("vkGetPhysicalDeviceMemoryProperties2KHR");
+    if (!f || !g_phys) return false;
+    static const bool has = [] {
+        auto e = instance_proc<PFN_vkEnumerateDeviceExtensionProperties>("vkEnumerateDeviceExtensionProperties");
         uint32_t n = 0;
         e(g_phys, nullptr, &n, nullptr);
         std::vector<VkExtensionProperties> v(n);
         e(g_phys, nullptr, &n, v.data());
-        has = has_ext(v, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
-    }
-    if (!has) return "(sin VK_EXT_memory_budget)";
+        return has_ext(v, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }();
+    if (!has) return false;
+    f(g_phys, &properties);
+    return true;
+}
+std::string budget() {
     VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 p{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &b};
-    f(g_phys, &p);
+    if (!query_memory_budget(p)) return "(sin presupuesto de memoria)";
     std::string s;
     for (uint32_t i = 0; i < p.memoryProperties.memoryHeapCount; i++)
         s += fmt("heap%u %s: uso %llu MB de %llu  ", i, (p.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) ? "VRAM" : "RAM",
@@ -917,21 +1400,21 @@ std::string budget() {
     return s;
 }
 
-// Copia la imagen del swapchain a un buffer antes de presentarla: el submit espera a los semáforos
-// del present y el present espera al semáforo de la copia. Solo con save_png (el PC).
-void capture(VkQueue q, const VkPresentInfoKHR* pi, VkPresentInfoKHR& out, double t_ms) {
+// Copia la imagen VIRTUAL del swapchain a un buffer antes de presentarla: el submit espera a
+// los semáforos del render del juego y señala g_cap_sem, que esperará el submit de la copia
+// virtual->real. Solo con save_png (el PC). Devuelve true si deja g_cap_sem en vuelo.
+bool capture(VkQueue q, const VkPresentInfoKHR* pi, double t_ms) {
     VkSwapchainKHR sc = pi->pSwapchains[0];
-    Swap sw;
-    uint32_t fam;
+    VkImage img; VkFormat swfmt; uint32_t w, h, fam;
     {
         std::lock_guard<std::mutex> l(g_mu);
-        if (!g_swaps.count(sc) || !g_queue_family.count(q)) return;
-        sw = g_swaps[sc];
-        fam = g_queue_family[q];
+        auto it = g_swaps.find(sc);
+        if (it == g_swaps.end() || !g_queue_family.count(q)) return false;
+        const Swap& sw = it->second;
+        if (pi->pImageIndices[0] >= sw.images.size()) return false;
+        img = sw.images[pi->pImageIndices[0]];
+        swfmt = sw.fmt, w = sw.ext.width, h = sw.ext.height, fam = g_queue_family[q];
     }
-    if (pi->pImageIndices[0] >= sw.images.size()) return;
-    VkImage img = sw.images[pi->pImageIndices[0]];
-    uint32_t w = sw.ext.width, h = sw.ext.height;
 #define DF(n) auto n = D<PFN_##n>(#n)
     DF(vkCreateCommandPool); DF(vkAllocateCommandBuffers); DF(vkBeginCommandBuffer); DF(vkEndCommandBuffer); DF(vkCmdPipelineBarrier);
     DF(vkCmdCopyImageToBuffer); DF(vkQueueSubmit); DF(vkWaitForFences); DF(vkResetFences); DF(vkCreateBuffer); DF(vkGetBufferMemoryRequirements);
@@ -951,7 +1434,7 @@ void capture(VkQueue q, const VkPresentInfoKHR* pi, VkPresentInfoKHR& out, doubl
     bi.size = (VkDeviceSize)w * h * 4;
     bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     VkBuffer buf;
-    if (vkCreateBuffer(g_dev, &bi, nullptr, &buf) != VK_SUCCESS) return;
+    if (vkCreateBuffer(g_dev, &bi, nullptr, &buf) != VK_SUCCESS) return false;
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(g_dev, buf, &mr);
     const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -960,7 +1443,7 @@ void capture(VkQueue q, const VkPresentInfoKHR* pi, VkPresentInfoKHR& out, doubl
         if ((mr.memoryTypeBits >> i & 1) && (g_memprops.memoryTypes[i].propertyFlags & want) == want) type = i;
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, mr.size, type};
     VkDeviceMemory mem;
-    if (type == ~0u || vkAllocateMemory(g_dev, &ai, nullptr, &mem) != VK_SUCCESS) { vkDestroyBuffer(g_dev, buf, nullptr); return; }
+    if (type == ~0u || vkAllocateMemory(g_dev, &ai, nullptr, &mem) != VK_SUCCESS) { vkDestroyBuffer(g_dev, buf, nullptr); return false; }
     vkBindBufferMemory(g_dev, buf, mem, 0);
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, g_cap_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
     VkCommandBuffer cb;
@@ -986,16 +1469,17 @@ void capture(VkQueue q, const VkPresentInfoKHR* pi, VkPresentInfoKHR& out, doubl
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
     vkEndCommandBuffer(cb);
     std::vector<VkPipelineStageFlags> stages(pi->waitSemaphoreCount, VK_PIPELINE_STAGE_TRANSFER_BIT);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, pi->waitSemaphoreCount, pi->pWaitSemaphores, stages.data(), 1, &cb, 1, &g_cap_sem};
+    const VkSemaphore* signal = &g_cap_sem;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO, nullptr, pi->waitSemaphoreCount, pi->pWaitSemaphores, stages.data(), 1, &cb, 1, signal};
     vkResetFences(g_dev, 1, &g_cap_fence);
+    bool taken = false;
     if (vkQueueSubmit(q, 1, &si, g_cap_fence) == VK_SUCCESS) {
-        out.waitSemaphoreCount = 1;
-        out.pWaitSemaphores = &g_cap_sem;
+        taken = true;
         vkWaitForFences(g_dev, 1, &g_cap_fence, VK_TRUE, 5'000'000'000ull);
         void* p = nullptr;
         vkMapMemory(g_dev, mem, 0, VK_WHOLE_SIZE, 0, &p);
         std::vector<uint8_t> rgba(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + (size_t)w * h * 4);
-        bool bgr = sw.fmt == VK_FORMAT_B8G8R8A8_UNORM || sw.fmt == VK_FORMAT_B8G8R8A8_SRGB;
+        bool bgr = swfmt == VK_FORMAT_B8G8R8A8_UNORM || swfmt == VK_FORMAT_B8G8R8A8_SRGB;
         for (size_t i = 0; i < rgba.size(); i += 4) {
             if (bgr) std::swap(rgba[i], rgba[i + 2]);
             rgba[i + 3] = 255;   // la ventana es opaca
@@ -1004,16 +1488,259 @@ void capture(VkQueue q, const VkPresentInfoKHR* pi, VkPresentInfoKHR& out, doubl
         { std::lock_guard<std::mutex> l(g_mu); name.swap(g_shot_name); }
         std::string path = name.empty() ? fmt("%s/captura_%02d_%06.0fms.png", g_out.c_str(), g_shot_n++, t_ms) : g_out + "/foto_" + name + ".png";
         g_plat->save_png(path, w, h, rgba.data());
-        vlog(fmt("captura %s (%s)", path.c_str(), string_VkFormat(sw.fmt)));
+        vlog(fmt("captura %s (%s)", path.c_str(), string_VkFormat(swfmt)));
     }
     vkFreeCommandBuffers(g_dev, g_cap_pool, 1, &cb);
     vkDestroyBuffer(g_dev, buf, nullptr);
     vkFreeMemory(g_dev, mem, nullptr);
+    return taken;
+}
+
+// Presenta un frame del juego con la swapchain VIRTUAL: adquiere una imagen real (recreando la
+// swapchain real si hace falta), copia/escalea la virtual en la real y la presenta. Mientras la
+// ventana está minimizada (o la swapchain real no está disponible) descarta el frame: consume
+// los semáforos del juego y devuelve VK_SUCCESS, nunca OUT_OF_DATE (el juego no sabe recrear la
+// swapchain y se colgaría en bucle). Devuelve false si la swapchain no es de esta capa.
+bool present_virtual(VkQueue q, void* f, const VkPresentInfoKHR* pi, bool cap) {
+    if (!pi || pi->swapchainCount != 1 || !pi->pSwapchains || !pi->pImageIndices) return false;
+    VkSwapchainKHR sc = pi->pSwapchains[0];
+    std::lock_guard<std::mutex> swl(g_sw_mu);
+    Swap* swp = nullptr;
+    uint32_t fam = 0;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        auto it = g_swaps.find(sc);
+        if (it != g_swaps.end()) swp = &it->second;
+        auto qf = g_queue_family.find(q);
+        if (qf != g_queue_family.end()) fam = qf->second;
+    }
+    if (!swp) {
+        if (!is_fake_swap(sc)) return false;
+        // Swapchain ya destruida pero el juego presenta un frame: consumir sus semaforos.
+        if (auto submit = D<PFN_vkQueueSubmit>("vkQueueSubmit")) {
+            VkPipelineStageFlags top = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            if (cap) {
+                si.waitSemaphoreCount = 1;
+                si.pWaitSemaphores = &g_cap_sem;
+                si.pWaitDstStageMask = &top;
+                submit(q, 1, &si, VK_NULL_HANDLE);
+            } else if (pi->waitSemaphoreCount && pi->pWaitSemaphores) {
+                std::vector<VkPipelineStageFlags> stg(pi->waitSemaphoreCount, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+                si.waitSemaphoreCount = pi->waitSemaphoreCount;
+                si.pWaitSemaphores = pi->pWaitSemaphores;
+                si.pWaitDstStageMask = stg.data();
+                submit(q, 1, &si, VK_NULL_HANDLE);
+            }
+        }
+        return true;
+    }
+    Swap& sw = *swp;
+    if (pi->pImageIndices[0] >= sw.images.size()) return false;
+    auto present_real = FWD(f, PFN_vkQueuePresentKHR);
+    auto submit = D<PFN_vkQueueSubmit>("vkQueueSubmit");
+    auto waitf = D<PFN_vkWaitForFences>("vkWaitForFences");
+    auto resetf = D<PFN_vkResetFences>("vkResetFences");
+    auto acquire = D<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR");
+    // Descarta el frame consumiendo los semáforos que el juego pasó al present (o g_cap_sem, si
+    // el submit de captura ya consumió los suyos): así no quedan señalados para el siguiente.
+    auto discard = [&]() {
+        if (!submit) return;
+        VkPipelineStageFlags top = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        if (cap) {
+            si.waitSemaphoreCount = 1;
+            si.pWaitSemaphores = &g_cap_sem;
+            si.pWaitDstStageMask = &top;
+            submit(q, 1, &si, VK_NULL_HANDLE);
+            return;
+        }
+        if (!pi->waitSemaphoreCount) return;
+        std::vector<VkPipelineStageFlags> stg(pi->waitSemaphoreCount, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+        si.waitSemaphoreCount = pi->waitSemaphoreCount;
+        si.pWaitSemaphores = pi->pWaitSemaphores;
+        si.pWaitDstStageMask = stg.data();
+        submit(q, 1, &si, VK_NULL_HANDLE);
+    };
+    auto pause = [&]() {
+        sw.need_recreate = true;
+        if (!sw.waiting) {
+            sw.waiting = true;
+            log("ventana: presentación en espera (minimizada o swapchain real no disponible)");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));   // no girar a miles de frames por segundo
+    };
+
+    const bool minimized = g_plat && g_plat->window_minimized && g_plat->window_minimized();
+    if (minimized || !sw.real || !acquire || !submit) {
+        discard();
+        pause();
+        return true;
+    }
+    // El submit de copia anterior tiene que haber terminado antes de reutilizar sus semáforos.
+    if (sw.pending) {
+        if (waitf && sw.fence) waitf(g_dev, 1, &sw.fence, VK_TRUE, 10'000'000'000ull);
+        if (resetf && sw.fence) resetf(g_dev, 1, &sw.fence);
+        sw.pending = false;
+    }
+    if (sw.need_recreate && !swap_recreate(sw)) {
+        discard();
+        pause();
+        return true;
+    }
+    // Adquirir la imagen real; si el driver dice que la swapchain ya no vale, recrearla y reintentar.
+    uint32_t ri = 0;
+    VkResult ar = VK_ERROR_OUT_OF_DATE_KHR;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        ar = acquire(g_dev, sw.real, UINT64_MAX, sw.acq_sem, VK_NULL_HANDLE, &ri);
+        if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) break;
+        if (ar != VK_ERROR_OUT_OF_DATE_KHR || attempt || !swap_recreate(sw)) break;
+    }
+    if ((ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) || ri >= sw.rimages.size() || ri >= sw.copy_sems.size()) {
+        if (first_time(fmt("acquire real falla %s", string_VkResult(ar))))
+            vlog(fmt("swapchain real: vkAcquireNextImageKHR = %s; se descarta el frame", string_VkResult(ar)));
+        discard();
+        pause();
+        return true;
+    }
+    if (ar == VK_SUBOPTIMAL_KHR) sw.need_recreate = true;
+    #define DF(n) auto n = D<PFN_##n>(#n)
+    DF(vkCreateCommandPool); DF(vkDestroyCommandPool); DF(vkAllocateCommandBuffers); DF(vkResetCommandBuffer);
+    DF(vkBeginCommandBuffer); DF(vkEndCommandBuffer); DF(vkCmdPipelineBarrier); DF(vkCmdCopyImage); DF(vkCmdBlitImage);
+    #undef DF
+    const bool resize = sw.ext.width != sw.rext.width || sw.ext.height != sw.rext.height;
+    if (!vkBeginCommandBuffer || !vkResetCommandBuffer || !vkEndCommandBuffer || !vkCmdPipelineBarrier || !vkCmdCopyImage ||
+        (resize && !vkCmdBlitImage)) {
+        discard();
+        pause();
+        return true;
+    }
+    if (fam != g_copy_family) {
+        if (g_copy_pool) {
+            if (vkDestroyCommandPool) vkDestroyCommandPool(g_dev, g_copy_pool, nullptr);
+            g_copy_pool = VK_NULL_HANDLE, g_copy_cb = VK_NULL_HANDLE, g_copy_family = ~0u;
+        }
+        if (vkCreateCommandPool) {
+            VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, fam};
+            if (vkCreateCommandPool(g_dev, &pci, nullptr, &g_copy_pool) == VK_SUCCESS) {
+                VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, g_copy_pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+                if (vkAllocateCommandBuffers && vkAllocateCommandBuffers(g_dev, &cai, &g_copy_cb) == VK_SUCCESS) g_copy_family = fam;
+            }
+        }
+    }
+    if (!g_copy_pool || !g_copy_cb) {
+        discard();
+        pause();
+        return true;
+    }
+    VkCommandBuffer cb = g_copy_cb;
+    vkResetCommandBuffer(cb, 0);
+    VkCommandBufferBeginInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+    vkBeginCommandBuffer(cb, &cbi);
+    const VkImage vi = sw.images[pi->pImageIndices[0]];
+    const VkImage ri_img = sw.rimages[ri];
+    const VkImageSubresourceRange whole{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageMemoryBarrier vb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    vb.srcAccessMask = 0;
+    vb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vb.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    vb.srcQueueFamilyIndex = vb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    vb.image = vi;
+    vb.subresourceRange = whole;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &vb);
+    VkImageMemoryBarrier rb = vb;
+    rb.srcAccessMask = 0;
+    rb.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    rb.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    rb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    rb.image = ri_img;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &rb);
+    if (!resize) {
+        VkImageCopy rc{};
+        rc.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        rc.dstSubresource = rc.srcSubresource;
+        rc.extent = {sw.ext.width, sw.ext.height, 1};
+        vkCmdCopyImage(cb, vi, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ri_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rc);
+    } else if (sw.can_blit) {
+        VkImageBlit rb2{};
+        rb2.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        rb2.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        rb2.srcOffsets[1] = {(int32_t)sw.ext.width, (int32_t)sw.ext.height, 1};
+        rb2.dstOffsets[1] = {(int32_t)sw.rext.width, (int32_t)sw.rext.height, 1};
+        vkCmdBlitImage(cb, vi, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ri_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rb2, VK_FILTER_LINEAR);
+    } else {
+        VkImageCopy rc{};
+        rc.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        rc.dstSubresource = rc.srcSubresource;
+        rc.extent = {std::min(sw.ext.width, sw.rext.width), std::min(sw.ext.height, sw.rext.height), 1};
+        vkCmdCopyImage(cb, vi, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, ri_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &rc);
+    }
+    vb.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vb.dstAccessMask = 0;
+    vb.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    vb.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &vb);
+    rb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    rb.dstAccessMask = 0;
+    rb.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    rb.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &rb);
+    vkEndCommandBuffer(cb);
+    // Esperas: los semáforos del render del juego (o g_cap_sem si hubo captura) y el acquire real.
+    std::vector<VkSemaphore> waits;
+    std::vector<VkPipelineStageFlags> stg;
+    if (cap) {
+        waits.push_back(g_cap_sem);
+        stg.push_back(VK_PIPELINE_STAGE_TRANSFER_BIT);
+    } else {
+        for (uint32_t i = 0; i < pi->waitSemaphoreCount; i++) {
+            waits.push_back(pi->pWaitSemaphores[i]);
+            stg.push_back(VK_PIPELINE_STAGE_TRANSFER_BIT);   // el present no trae máscara de etapas
+        }
+    }
+    waits.push_back(sw.acq_sem);
+    stg.push_back(VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.waitSemaphoreCount = (uint32_t)waits.size();
+    si.pWaitSemaphores = waits.data();
+    si.pWaitDstStageMask = stg.data();
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    si.signalSemaphoreCount = 1;
+    si.pSignalSemaphores = &sw.copy_sems[ri];
+    VkResult sr = submit(q, 1, &si, sw.fence);
+    if (sr != VK_SUCCESS) {
+        if (auto idle = D<PFN_vkQueueWaitIdle>("vkQueueWaitIdle")) idle(q);
+        if (first_time(fmt("submit copia falla %s", string_VkResult(sr))))
+            log(fmt("Vulkan: submit de la copia virtual->real = %s; se descarta el frame", string_VkResult(sr)));
+        discard();
+        pause();
+        return true;
+    }
+    sw.pending = true;
+    VkPresentInfoKHR rp{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    rp.waitSemaphoreCount = 1;
+    rp.pWaitSemaphores = &sw.copy_sems[ri];
+    rp.swapchainCount = 1;
+    rp.pSwapchains = &sw.real;
+    rp.pImageIndices = &ri;
+    VkResult pr = present_real(q, &rp);
+    if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR || pr == VK_ERROR_SURFACE_LOST_KHR) {
+        sw.need_recreate = true;
+        if (first_time(fmt("present real %s", string_VkResult(pr)))) vlog(fmt("present real = %s; se recreará la swapchain", string_VkResult(pr)));
+    } else if (pr != VK_SUCCESS && first_time(fmt("present real error %s", string_VkResult(pr)))) {
+        vlog(fmt("present real = %s", string_VkResult(pr)));
+    }
+    if (sw.waiting) {
+        sw.waiting = false;
+        log("ventana: presentación reanudada");
+    }
+    return true;
 }
 
 uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
     auto* pi = reinterpret_cast<const VkPresentInfoKHR*>(a[1]);
-    VkPresentInfoKHR info = *pi;
     auto now = Clock::now();
     double t;
     bool shot = false;
@@ -1037,14 +1764,19 @@ uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
     mem_watch_present(t);
     dump_present(reinterpret_cast<VkQueue>(a[0]), t);
     tex_swap_present(reinterpret_cast<VkQueue>(a[0]));
+    bool cap = shot ? capture(reinterpret_cast<VkQueue>(a[0]), pi, t) : false;
+    VkResult r = VK_SUCCESS;
+    if (!present_virtual(reinterpret_cast<VkQueue>(a[0]), f, pi, cap)) {
+        VkPresentInfoKHR info = *pi;
+        if (info.pNext) strip_android("vkQueuePresentKHR", &info);
+        r = FWD(f, PFN_vkQueuePresentKHR)(reinterpret_cast<VkQueue>(a[0]), &info);
+    }
     if (shot) {
-        capture(reinterpret_cast<VkQueue>(a[0]), pi, info, t);
         std::string m = fmt("t=%7.1f s  frame %zu  ", t / 1000, g_present_ms.size()) + proc_status() + budget();
         std::lock_guard<std::mutex> l(g_mu);
         g_mem_samples += m + "\n";
     }
-    if (info.pNext) strip_android("vkQueuePresentKHR", &info);
-    return RES(FWD(f, PFN_vkQueuePresentKHR)(reinterpret_cast<VkQueue>(a[0]), &info));
+    return RES(r);
 }
 
 // ---------------------------------------------------------------- la tabla
@@ -1077,9 +1809,9 @@ uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
     X(vkGetPhysicalDeviceSurfaceFormatsKHR, -1, 1, SP(vkGetPhysicalDeviceSurfaceFormatsKHR))           \
     X(vkGetPhysicalDeviceSurfacePresentModesKHR, -1, 1, SP(vkGetPhysicalDeviceSurfacePresentModesKHR)) \
     X(vkCreateSwapchainKHR, 2, 1, SP(vkCreateSwapchainKHR))                                            \
-    X(vkDestroySwapchainKHR, 2, 0, NO)                                                                 \
+    X(vkDestroySwapchainKHR, 2, 0, SP(vkDestroySwapchainKHR))                                          \
     X(vkGetSwapchainImagesKHR, -1, 1, SP(vkGetSwapchainImagesKHR))                                     \
-    X(vkAcquireNextImageKHR, -1, 1, NO)                                                                \
+    X(vkAcquireNextImageKHR, -1, 1, SP(vkAcquireNextImageKHR))                                         \
     X(vkQueuePresentKHR, -1, 1, SP(vkQueuePresentKHR))                                                 \
     X(vkGetRefreshCycleDurationGOOGLE, -1, 1, NO)                                                      \
     X(vkGetPastPresentationTimingGOOGLE, -1, 1, NO)                                                    \
@@ -1094,13 +1826,13 @@ uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
     X(vkCreateImage, 2, 1, SP(vkCreateImage))                                                          \
     X(vkDestroyImage, 2, 0, SP(vkDestroyImage))                                                        \
     X(vkCreateImageView, 2, 1, SP(vkCreateImageView))                                                  \
-    X(vkDestroyImageView, 2, 0, NO)                                                                    \
+    X(vkDestroyImageView, 2, 0, SP(vkDestroyImageView))                                                                    \
     X(vkCreateSampler, 2, 1, NO)                                                                       \
     X(vkDestroySampler, 2, 0, NO)                                                                      \
     X(vkCreateFramebuffer, 2, 1, SP(vkCreateFramebuffer))                                              \
-    X(vkDestroyFramebuffer, 2, 0, NO)                                                                  \
+    X(vkDestroyFramebuffer, 2, 0, SP(vkDestroyFramebuffer))                                                                  \
     X(vkCreateRenderPass, 2, 1, SP(vkCreateRenderPass))                                                \
-    X(vkDestroyRenderPass, 2, 0, NO)                                                                   \
+    X(vkDestroyRenderPass, 2, 0, SP(vkDestroyRenderPass))                                                                   \
     X(vkCreateShaderModule, 2, 1, SP(vkCreateShaderModule))                                            \
     X(vkDestroyShaderModule, 2, 0, NO)                                                                 \
     X(vkBindBufferMemory, -1, 1, SP(vkBindBufferMemory))                                                             \
@@ -1219,8 +1951,6 @@ void vk_load() {
     // Windows: el cargador de Vulkan del sistema (vulkan-1.dll); sin selector de drivers de Mesa.
     g_lib = dlopen("vulkan-1.dll", RTLD_NOW | RTLD_LOCAL);
 #else
-    // Un Android tiene una sola GPU: se oculta llvmpipe (lavapipe) para que el juego vea lo mismo.
-    setenv("VK_LOADER_DRIVERS_SELECT", "*radeon*", 0);
     g_lib = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
 #endif
     if (!g_lib) { log(std::string("no se pudo cargar libvulkan: ") + dlerror()); return; }
@@ -1229,7 +1959,23 @@ void vk_load() {
 void* vk_real_proc(uint64_t instance, const char* name) {
     return g_gipa ? reinterpret_cast<void*>(g_gipa(reinterpret_cast<VkInstance>(instance), name)) : nullptr;
 }
-void set_vk_platform(const VkPlatform* p) { g_plat = p; }
+void set_vk_platform(const VkPlatform* p) {
+    g_plat = p;
+    if (p && p->window_size && p->render_target) {
+        const auto real = window_extent();
+        VkExtent2D render;
+        if (real.width && real.height)
+            g_fixed_scene_scale = p->render_target(real.width, real.height, &render.width, &render.height);
+    }
+}
+float vk_fixed_scene_scale() { return g_fixed_scene_scale; }
+bool vk_take_swap_extent(uint32_t& w, uint32_t& h) {
+    if (!t_swap_extent.width) return false;
+    w = t_swap_extent.width;
+    h = t_swap_extent.height;
+    t_swap_extent = {};
+    return true;
+}
 void vk_tex_swap() { g_tex_swap = true; }
 void vk_set_out(const std::string& dir) {
     g_out = dir;
@@ -1251,6 +1997,7 @@ void vk_report() {
     std::ofstream o(g_out + "/frames.txt");
     size_t n = g_present_ms.size();
     o << "frames presentados: " << n << "\n";
+    if (int rc = g_sw_recreates.load()) o << "swapchain real recreada " << rc << " veces\n";
     if (n) o << fmt("primer present a los %.1f ms de onCreate\n", g_first_present_since_start);
     if (n > 1) {
         std::vector<double> d;
@@ -1271,6 +2018,7 @@ void vk_report() {
     }
     o << "\n## memoria (en cada captura)\n" << g_mem_samples << "al final: " << proc_status() << budget() << "\n";
     o << "\n## memoria Vulkan por tipo (vkAllocateMemory)\n";
+    if (g_scaled_peak) o << "pico de imágenes de escala (bytes): " << g_scaled_peak << "\n";
     for (auto& [t, m] : g_mem_agg)
         o << fmt("tipo %u (%s): %llu asignaciones, %llu MB en total, pico vivo %llu MB, viva al final %llu MB, la mayor %llu KB\n", t,
                  t < g_memprops.memoryTypeCount ? string_VkMemoryPropertyFlags(g_memprops.memoryTypes[t].propertyFlags).c_str() : "?",

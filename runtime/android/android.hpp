@@ -62,6 +62,9 @@ struct JavaArg { int64_t i = 0; double d = 0; std::string s; };
 struct JavaResult { double num = 0; std::string str; };
 using JavaMethod = std::function<JavaResult(const std::vector<JavaArg>&)>;
 void set_java_method(const std::string& key, JavaMethod f);
+// Vista prestada por el invitado. Cualquier copia debe hacerse durante la llamada Java.
+struct JavaBuffer { const uint8_t* data = nullptr; size_t size = 0; };
+JavaBuffer java_buffer(uint64_t ref);
 
 // ---------------------------------------------------------------- ALooper (looper.cpp)
 // El hilo principal (el "hilo UI" de Android) ya tiene looper antes de onCreate.
@@ -81,6 +84,11 @@ struct VkPlatform {
     std::vector<std::string> instance_extensions;   // sustituyen a VK_KHR_android_surface (vacío: se deja)
     uint64_t (*create_surface)(uint64_t instance) = nullptr;   // VkSurfaceKHR, o 0 si falla
     void (*window_size)(uint32_t* w, uint32_t* h) = nullptr;
+    void (*render_size)(uint32_t w, uint32_t h) = nullptr;
+    float (*render_target)(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) = nullptr;
+    bool may_scale_swapchain = false;
+    std::string device_selector;
+    bool (*window_minimized)() = nullptr;   // la ventana está minimizada: no se presenta ni se recrea la swapchain real
     void (*save_png)(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) = nullptr;
     bool rewrite_surface = false;   // currentExtent/transform/compositeAlpha/presentMode a lo del PC
     // Texturas ASTC en un driver que no las tiene (M6, vk_tex.inc). Pasa una región de w x h píxeles, en bloques ASTC de
@@ -92,6 +100,8 @@ struct VkPlatform {
     size_t tex_decode_bytes = 0, tex_encode_bytes = 0, tex_lut_bytes = 0;
 };
 void set_vk_platform(const VkPlatform* p);
+float vk_fixed_scene_scale();
+bool vk_take_swap_extent(uint32_t& w, uint32_t& h);
 void vk_shot(const std::string& name);   // captura del siguiente frame en OUT/foto_<name>.png
 void vk_tex_swap();   // calidad (PB3_TEXTURAS=rgba8 y PB3_TEX_AB=1): cambia las texturas por su versión BC7, y al revés
 void vk_load();                     // setenv vk_require_astc (según PB3_TEXTURAS) y dlopen de libvulkan (antes que SDL)
@@ -122,7 +132,7 @@ int run_lifecycle(const std::string& out_dir, int timeout_s);
 // Algo más que escribir en out_dir al terminar (el PC: los contadores de recomp --count).
 void set_before_exit(void (*f)(const std::string& out_dir));
 // Eventos de la ventana del anfitrión, que el hilo principal recoge entre vuelta y vuelta del looper.
-enum HostEvent { HOST_NONE = 0, HOST_CLOSE, HOST_FOCUS_ON, HOST_FOCUS_OFF, HOST_PAUSE, HOST_RESUME };
+enum HostEvent { HOST_NONE = 0, HOST_CLOSE, HOST_FOCUS_ON, HOST_FOCUS_OFF, HOST_PAUSE, HOST_RESUME, HOST_RESIZE };
 // La actividad, para llamar desde el hilo principal a sus nativos (entrada, M5). 0 si aún no existe.
 struct Activity { uint64_t env = 0, object = 0, handle = 0; };
 const Activity& activity();
