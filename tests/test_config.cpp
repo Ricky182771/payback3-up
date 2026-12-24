@@ -82,7 +82,38 @@ entrar = ["y",
     rejects("[teclas]\nsaltar = [\n    \"J\",\n] sobra\n");
 }
 
+static void test_control_contexts() {
+    using host::ControlContext;
+    using Keys = std::vector<std::string>;
+    const auto defaults = host::parse_config("");
+    expect(defaults.bindings(ControlContext::foot, false, "disparar") == Keys{"rightshoulder", "righttrigger"} &&
+           defaults.bindings(ControlContext::foot, false, "apuntar") == Keys{"lefttrigger"} &&
+           defaults.bindings(ControlContext::air, true, "subir") == Keys{"Space"}, "gatillos y subida por defecto");
+
+    const std::string legacy = "[teclas]\nsaltar = [\"J\", \"Space\"] # salto\nfrenar = [\"Space\"]\n"
+                               "[mando]\nfrenar = [\"leftshoulder\"]\nacelerar = []\n";
+    const auto old = host::parse_config(legacy);
+    expect(old.bindings(ControlContext::foot, true, "saltar") == Keys{"J", "Space"} &&
+           old.bindings(ControlContext::foot, true, "apuntar") == Keys{"Mouse Right"} &&
+           old.bindings(ControlContext::ground, true, "frenar") == Keys{"Space"} &&
+           old.bindings(ControlContext::air, true, "subir") == Keys{"J", "Space"}, "salto, freno y subida heredados de port.toml");
+    expect(old.bindings(ControlContext::foot, false, "apuntar") == Keys{"leftshoulder"} &&
+           old.bindings(ControlContext::foot, false, "disparar") == Keys{"rightshoulder"}, "hereda los gatillos del mando y sus cambios");
+
+    auto saved = host::set_option(legacy, {"teclas.aeronave", "subir", R"(["K"])"});
+    saved = host::set_option(saved, {"teclas.terrestre", "frenar", R"(["Z"])"});
+    saved = host::set_option(saved, {"mando.a_pie", "apuntar", "[]"});
+    const auto cfg = host::parse_config(saved);
+    expect(saved.starts_with(legacy) && cfg.bindings(ControlContext::foot, true, "saltar") == Keys{"J", "Space"} &&
+           cfg.bindings(ControlContext::ground, true, "frenar") == Keys{"Z"} &&
+           cfg.bindings(ControlContext::air, true, "subir") == Keys{"K"}, "guarda por contexto y conserva las secciones originales");
+    expect(cfg.bindings(ControlContext::foot, false, "apuntar").empty() &&
+           cfg.bindings(ControlContext::ground, false, "frenar") == Keys{"leftshoulder"}, "lista vacía explícita sólo a pie");
+    rejects("[teclas.a_pie]\nfrenar = [\"Space\"]\n");
+}
+
 int main() {
+    test_control_contexts();
     host::Config d = host::parse_config("");
     expect(d.width == 1280 && d.height == 720 && d.audio && d.screen == host::WINDOWED && d.textures == "bc7" && d.keys.at("adelante") == std::vector<std::string>{"W"}, "valores por defecto");
     host::Config c = host::parse_config("[ventana]\nancho = 1920 # nota\nalto = 1080\nmodo = \"sin_bordes\"\n[juego]\nidioma = \"es_MX\"\n"

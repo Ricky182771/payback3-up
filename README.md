@@ -101,7 +101,7 @@ interrupt the preparation, it continues where it stopped. The launcher's message
 | Move, drive | W A S D | left stick, RT and LT |
 | Camera | mouse or arrow keys | right stick |
 | Next camera viewpoint | V | configurable |
-| Shoot / aim | left click / right click | RB / LT |
+| Shoot / aim | left click / right click | RB or RT / LT on foot |
 | Jump, or climb in aircraft / descend | Space / left Shift | A / B |
 | Enter or leave a vehicle / interact | E / F | Y / X |
 | Next weapon | Q or mouse wheel | LB |
@@ -110,6 +110,12 @@ interrupt the preparation, it continues where it stopped. The launcher's message
 
 Keys can be changed in the game (*Options > Controls*) or in `~/.config/payback3/port.toml`, which also sets the resolution, window mode, interface size, language and
 mouse sensitivity. Every option is explained in the file, in Spanish.
+
+Keyboard and gamepad bindings have separate pages for on foot, ground vehicles, and aircraft. A key can serve a different action on each page, and the
+menu asks before removing a binding. On foot, LT aims and either RB or RT shoots by default. F1 shows the bindings for the current situation.
+
+Existing `[teclas]` and `[mando]` settings provide the base bindings. You can override individual actions in `.a_pie`, `.terrestre`, `.aeronave`, `.foto`
+and `.pausa` subsections. For example, `frenar = ["Space"]` in `[teclas.terrestre]` leaves the on-foot jump and aircraft climb bindings available.
 
 In `[ventana]`, `ancho` and `alto` set the window size. Set `resolucion_render = "auto"` for the game's automatic scene resolution or choose
 `"480p"`, `"540p"`, `"720p"`, `"900p"`, `"1080p"`, `"1440p"`, `"1800p"` or `"2160p"` for a fixed target height. The target width follows

@@ -82,12 +82,16 @@ rueda = 40                  # con una lista abierta (AIR DROP, BUY AMMO), lo que
 # Teclas por su posición en un teclado US (nombres de SDL: "W", "Space", "Left Shift", "Up"...), botones del
 # ratón ("Mouse Left", "Mouse Right", "Mouse Middle", "Mouse X1", "Mouse X2") y rueda ("Wheel Up", "Wheel Down").
 # Jugando, el ratón mueve la cámara; en los menús es el puntero.
+# [teclas] y [mando] dan la base. Las secciones .a_pie, .terrestre, .aeronave, .foto y .pausa
+# pueden cambiar una acción en ese contexto. Por ejemplo, [teclas.terrestre] con frenar = ["Space"].
+# En aeronaves, subir hereda saltar. A pie, el mando suma los valores de acelerar a disparar
+# y de frenar a apuntar, salvo que se indique disparar o apuntar en [mando.a_pie].
 [teclas]
 adelante = ["W"]            # a pie, andar; en vehículo, acelerar
 atras = ["S"]               # en vehículo, frenar y marcha atrás
 izquierda = ["A"]
 derecha = ["D"]
-acelerar = []               # como adelante, pero solo en vehículo; a pie dispara (para el gatillo del mando)
+acelerar = []               # acelerar y frenar en vehículos terrestres
 frenar = []
 disparar = ["Mouse Left", "Left Ctrl"]
 apuntar = ["Mouse Right"]   # apunta sin disparar
@@ -148,7 +152,7 @@ atras = ["lefty+"]
 izquierda = ["leftx-"]
 derecha = ["leftx+"]
 acelerar = ["righttrigger"]
-frenar = ["lefttrigger"]    # a pie, apuntar
+frenar = ["lefttrigger"]
 disparar = ["rightshoulder"]
 apuntar = []
 saltar = ["a"]
@@ -348,6 +352,17 @@ RenderPlan render_plan(uint32_t width, uint32_t height, uint32_t fixed_height, f
     return {width, height, scale < 1.0f ? scale : 0.0f, false};
 }
 
+std::string binding_section(ControlContext context, bool key) {
+    return std::string(key ? "teclas." : "mando.") + kContextSections[static_cast<int>(context)];
+}
+
+const std::vector<std::string>& Config::bindings(ControlContext context, bool key, std::string_view action) const {
+    const auto& map = controls[static_cast<int>(context)][key ? 0 : 1];
+    const auto it = map.find(action);
+    static const std::vector<std::string> empty;
+    return it == map.end() ? empty : it->second;
+}
+
 namespace {
 void check_bindings(const std::string& k, const std::vector<std::string>& v, bool keys) {
     for (const std::string& n : v) {
@@ -358,6 +373,45 @@ void check_bindings(const std::string& k, const std::vector<std::string>& v, boo
                          : SDL_GetGamepadButtonFromString(n.c_str()) != SDL_GAMEPAD_BUTTON_INVALID ||
                                SDL_GetGamepadAxisFromString(n.c_str()) != SDL_GAMEPAD_AXIS_INVALID;
         if (!ok) throw std::runtime_error(k + ": no existe \"" + n + "\"");
+    }
+}
+bool apply_controls(Config& c, const std::string& section, const std::string& name, const std::string& k,
+                    const std::vector<std::string>& values, bool defaults) {
+    if ((section == "teclas" || section == "mando") && (defaults || c.keys.contains(name))) {
+        const bool key = section == "teclas";
+        check_bindings(k, values, key);
+        (key ? c.keys : c.pad)[name] = values;
+        return true;
+    }
+    if (!section.starts_with("teclas.") && !section.starts_with("mando.")) return false;
+    const bool key = section.starts_with("teclas.");
+    for (int i = 0; i < kContextCount; ++i) {
+        const auto context = static_cast<ControlContext>(i);
+        if (section != binding_section(context, key)) continue;
+        for (const auto& action : kActions) {
+            if (name != action.name || !(action.when & context_bit(context))) continue;
+            check_bindings(k, values, key);
+            c.controls[i][key ? 0 : 1][name] = values;
+            return true;
+        }
+    }
+    return false;
+}
+void inherit_controls(Config& c) {
+    for (int i = 0; i < kContextCount; ++i) {
+        const auto context = static_cast<ControlContext>(i);
+        for (const auto& action : kActions) {
+            if (!(action.when & context_bit(context))) continue;
+            const std::string_view name = action.name;
+            const char* legacy = name == "subir" ? "saltar" : action.name;
+            c.controls[i][0].try_emplace(action.name, c.keys.at(legacy));
+            auto values = c.pad.at(legacy);
+            if (context == ControlContext::foot && (name == "disparar" || name == "apuntar")) {
+                for (const auto& binding : c.pad.at(name == "disparar" ? "acelerar" : "frenar"))
+                    if (std::ranges::find(values, binding) == values.end()) values.push_back(binding);
+            }
+            c.controls[i][1].try_emplace(action.name, std::move(values));
+        }
     }
 }
 void apply_config(Config& c, const std::string& text, bool defaults) {
@@ -376,7 +430,7 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
     const auto resolution = options.extract("ventana.resolucion_render");
     for (auto& [k, v] : options) {
         const std::string s = v.empty() ? std::string() : v[0];
-        const size_t dot = k.find('.');
+        const size_t dot = k.rfind('.');
         const std::string sec = k.substr(0, dot), name = dot == std::string::npos ? "" : k.substr(dot + 1);
         if (k == "ventana.ancho") c.width = to_int(k, s, 640, 7680);
         else if (k == "ventana.alto") c.height = to_int(k, s, 360, 4320);
@@ -424,10 +478,7 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         }
         else if (k == "radio.carpetas_estaciones") c.radio.station_folders = v;
         else if (k == "radio.nombres_estaciones") c.radio.station_names = v;
-        else if ((sec == "teclas" || sec == "mando") && (defaults || c.keys.count(name))) {
-            check_bindings(k, v, sec == "teclas");
-            (sec == "teclas" ? c.keys : c.pad)[name] = v;
-        } else throw std::runtime_error("opción desconocida: " + k);
+        else if (!apply_controls(c, sec, name, k, v, defaults)) throw std::runtime_error("opción desconocida: " + k);
     }
     if (resolution) {
         const auto& name = resolution.mapped().front();
@@ -445,6 +496,7 @@ Config parse_config(const std::string& text) {
     Config c;
     apply_config(c, kDefault, true);
     apply_config(c, text, false);
+    inherit_controls(c);
     if (c.locale.size() != 5 || c.locale[2] != '_') throw std::runtime_error("juego.idioma: se esperaba algo como \"es_MX\"");
     if (c.quality != "menu" && c.quality != "auto" && c.quality != "alta" && c.quality != "baja") throw std::runtime_error("juego.calidad: \"menu\", \"auto\", \"alta\" o \"baja\"");
     if (c.cached != "0" && c.cached != "read" && c.cached != "all") throw std::runtime_error("gpu.memoria_cpu: \"0\", \"read\" o \"all\"");

@@ -4,12 +4,14 @@
 
 #include <SDL3/SDL.h>
 
+#include "controls.hpp"
 #include "radio/settings.hpp"
 
 #include <array>
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rt { struct Ctx; }
@@ -22,6 +24,7 @@ extern const char* const kScreenNames[3];
 constexpr int kMinScale = 20, kMaxScale = 250;      // [interfaz], en %
 inline constexpr std::array<uint32_t, 8> kRenderHeights{480, 540, 720, 900, 1080, 1440, 1800, 2160};
 struct Config {
+    using Bindings = std::map<std::string, std::vector<std::string>, std::less<>>;
     int width = 1280, height = 720, dpi = 0;   // dpi 0: el del perfil de la resolución
     float render_scale = 1.0f;
     uint32_t render_height = 0;
@@ -40,7 +43,9 @@ struct Config {
     std::string cached = "all";                // PB3_VK_CACHED (vk_mem.inc)
     std::string textures = "bc7";              // PB3_TEXTURAS (vk_tex.inc)
     std::string gpu_device = "auto";
-    std::map<std::string, std::vector<std::string>> keys, pad;   // acción -> teclas (SDL) / botones o ejes
+    Bindings keys, pad;                         // secciones originales de port.toml
+    std::array<std::array<Bindings, 2>, kContextCount> controls;   // por contexto: teclado y ratón, mando
+    const std::vector<std::string>& bindings(ControlContext context, bool key, std::string_view action) const;
     std::string path;                          // de dónde se leyó; vacío: los cambios no se guardan
     bool fixed_render() const { return render_height || render_scale != 1.0f; }
     bool may_scale_swapchain() const { return render_height || render_scale > 1.0f; }
@@ -62,6 +67,7 @@ Config load_config(const std::string& path);
 struct Option { std::string section, key, value; };
 std::string set_option(const std::string& text, const Option& o);
 std::string toml_list(const std::vector<std::string>& v);   // ["a", "b"]
+std::string binding_section(ControlContext context, bool key);
 std::string save_options(const std::string& path, const std::vector<Option>& o);   // devuelve el error, o ""
 int dpi_for(int width, int height);            // perfil coherente: el lado corto son ~360 dp
 

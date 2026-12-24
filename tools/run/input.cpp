@@ -202,6 +202,7 @@ bool kb_visible() { std::lock_guard<std::mutex> l(g_kb.mu); return g_kb.visible;
 void action_event(const Ev& e);
 bool tap_to_continue(const Ev& e);
 bool map_button(float x, float y);
+bool binding_prompt_touch(int down, float x, float y);
 bool photo_touch_allowed(int down);
 
 void apply(const Ev& e) {
@@ -209,6 +210,7 @@ void apply(const Ev& e) {
     switch (e.type) {
         case Ev::TOUCH:
             if (photo_mode() && !photo_touch_allowed(e.down)) break;
+            if (binding_prompt_touch(e.down, e.x, e.y)) break;
             if (e.id == 0 && e.down == 1 && map_button(e.x, e.y)) break;
             touch(e.id, e.down, e.x, e.y);
             break;
@@ -321,10 +323,22 @@ Mode game_mode() {
 }
 std::atomic<Mode> g_mode{NONE};   // el del último frame (ctl_begin)
 Mode last_mode() { return no_control() ? NONE : g_mode.load(); }   // para el hilo principal: no toca los objetos
+ControlContext game_context(Mode mode, uint64_t object) {
+    if (mode == FOOT) {
+        const uint64_t vehicle = rt::ld<uint64_t>(object + g::oVehicle);
+        if (!vehicle) return ControlContext::foot;
+        const uint64_t type = rt::ld<uint64_t>(vehicle + g::oType);
+        const uint8_t cls = type ? rt::ld<uint8_t>(type + g::tClass) : 0;
+        return cls == g::kClassFlyA || cls == g::kClassFlyB ? ControlContext::air : ControlContext::ground;
+    }
+    return mode == FLY ? ControlContext::air : ControlContext::ground;
+}
 
 // Lo pulsado: lo escribe el hilo principal (SDL) y lo lee el del juego (los enganches).
 std::recursive_mutex g_in_mu;
+ControlContext g_context = ControlContext::foot;   // último contexto activo de partida
 std::map<std::string, float> g_src;        // "K:W" y "P:a" = 0/1; "leftx" = -1..1
+std::set<std::string> g_wait_release;      // entradas retenidas al cambiar de contexto
 std::map<std::string, Uint64> g_press;     // acciones recién pulsadas, hasta que el juego las atienda o caduquen
 uint64_t g_claxon_vehicle = 0;             // vehículo del último ctl_begin, para descartar pulsaciones al cambiar de vehículo
 float g_mouse_x = 0, g_mouse_y = 0;        // movimiento del ratón sin gastar
@@ -354,21 +368,15 @@ SDL_FPoint g_map_anchor{-1, -1};           // con g_in_mu: punto fijo de ese zoo
 SDL_FRect g_map_button{};                  // con g_in_mu: el botón "Mapa" de la pausa, donde se dibujó en g_map_button_frame
 size_t g_map_button_frame = 0;
 
-const std::vector<std::string>& binds(bool key, const std::string& action) {
-    static const std::vector<std::string> none;
-    auto& m = key ? g_cfg.keys : g_cfg.pad;
-    auto it = m.find(action);
-    return it == m.end() ? none : it->second;
-}
 bool half_axis(char end) { return end == '+' || end == '-'; }
 float pad_value(float v, char end) {
     if (end == '-') v = -v;
     return v > 0.15f ? std::min(1.0f, half_axis(end) ? (v - 0.15f) / 0.8f : v) : 0.0f;
 }
-float value(const char* action) {   // con g_in_mu
+float value(ControlContext context, const char* action) {   // con g_in_mu
     float v = 0;
-    for (auto& k : binds(true, action)) if (auto it = g_src.find("K:" + k); it != g_src.end()) v = std::max(v, it->second);
-    for (auto& b : binds(false, action)) {
+    for (auto& k : g_cfg.bindings(context, true, action)) if (auto it = g_src.find("K:" + k); it != g_src.end()) v = std::max(v, it->second);
+    for (auto& b : g_cfg.bindings(context, false, action)) {
         char last = b.empty() ? 0 : b.back();
         bool half = half_axis(last);
         auto it = g_src.find(half ? b.substr(0, b.size() - 1) : "P:" + b);
@@ -377,8 +385,26 @@ float value(const char* action) {   // con g_in_mu
     }
     return v;
 }
-bool fire_down(bool foot) {
-    return value("disparar") > 0.3f || (foot && value("acelerar") > 0.3f);
+float value(const char* action) { return value(g_context, action); }
+bool foot_fire_down() { return value(ControlContext::foot, "disparar") > 0.3f; }
+bool ready_source(const std::string& source, float v) {
+    if (auto it = g_wait_release.find(source); it != g_wait_release.end()) {
+        if (std::fabs(v) > 0.15f) return false;
+        g_wait_release.erase(it);
+    }
+    if (g_input_focused) return true;
+    if (std::fabs(v) > 0.15f) g_wait_release.insert(source);
+    return false;
+}
+void clear_context_input() {
+    for (const auto& [source, v] : g_src)
+        if (std::fabs(v) > 0.15f) g_wait_release.insert(source);
+    g_src.clear();
+    g_press.clear();
+    g_weapon_steps = 0;
+    g_view_steps = 0;
+    g_mouse_x = g_mouse_y = 0;
+    g_release = {};
 }
 void cancel_release(bool down) {
     g_release.pending = 0;
@@ -388,7 +414,7 @@ void cancel_release(bool down) {
 }
 void cancel_foot_shot() {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
-    if (g_release.object) cancel_release(fire_down(true));
+    if (g_release.object) cancel_release(foot_fire_down());
 }
 void input_source(const std::string& source, float v) {   // con g_in_mu
     if (auto it = g_release.held_axes.find(source); it != g_release.held_axes.end()) {
@@ -397,10 +423,10 @@ void input_source(const std::string& source, float v) {   // con g_in_mu
     }
     const bool claxon_up = g_claxon_vehicle && !no_control() && value("claxon") == 0;
     const bool track_release = g_release.object || g_release.blocked;
-    const bool was_down = track_release && fire_down(true);
+    const bool was_down = track_release && foot_fire_down();
     g_src[source] = v;
     if (claxon_up && value("claxon") != 0) g_press["claxon"] = SDL_GetTicks() + 250;
-    if (track_release && !fire_down(true)) {
+    if (track_release && !foot_fire_down()) {
         if (g_release.object && was_down && !g_release.blocked && !no_control()) ++g_release.pending;
         g_release.blocked = false;
     } else if (g_release.object && !was_down && no_control()) {
@@ -425,8 +451,8 @@ uint64_t ask(rt::Ctx* c, uint64_t fn, uint64_t arg, uint64_t arg2 = 0) {
 std::map<std::string, SDL_FRect> g_seen;   // dónde espera el juego el toque de cada botón (con g_in_mu), para los guiones
 #include "hud.inc"
 
-bool bound(bool key, const char* action, const std::string& name) {   // con g_in_mu
-    auto& v = binds(key, action);
+bool bound(ControlContext context, bool key, const char* action, const std::string& name) {   // con g_in_mu
+    const auto& v = g_cfg.bindings(context, key, action);
     return std::find(v.begin(), v.end(), name) != v.end();
 }
 bool can_request_view() {
@@ -449,7 +475,7 @@ void map_event(const Ev& e, bool key) {   // con g_in_mu
     const std::string& n = e.name;
     if (!key && n == "a") { touch(kTapFinger, e.down ? 1 : 0, 0.5f, 0.5f); return; }
     if (!e.down) return;
-    if (n == (key ? "Escape" : "b") || bound(key, "solo_mapa", n)) { g_map_req = true; return; }
+    if (n == (key ? "Escape" : "b") || bound(ControlContext::pause, key, "solo_mapa", n)) { g_map_req = true; return; }
     const int k = e.id;   // + y - según la distribución: en un teclado español, "+" está donde el "]" de uno US
     const int z = n == "Wheel Up" || (key && (k == SDLK_PLUS || k == SDLK_EQUALS || k == SDLK_KP_PLUS)) ? 1
                 : n == "Wheel Down" || (key && (k == SDLK_MINUS || k == SDLK_KP_MINUS)) ? -1 : 0;
@@ -477,7 +503,7 @@ void action_event(const Ev& e) {
     if (!g_photo.active && capture_event(e)) return;
     if (e.type != Ev::AXIS || std::fabs(e.x) > 0.5f) g_pad_last = e.type == Ev::PAD || e.type == Ev::AXIS;
     if (e.type == Ev::MOUSE) {
-        if (g_input_focused && (!g_photo.active || !value("foto_cursor")))
+        if (g_input_focused && (!g_photo.active || !photo_value("foto_cursor")))
             g_mouse_x += e.x, g_mouse_y += e.y;
         return;
     }
@@ -498,7 +524,7 @@ void action_event(const Ev& e) {
     if (!e.down) return;
     const bool wheel = key && e.name.rfind("Wheel ", 0) == 0, esc = e.name == (key ? "Escape" : "b");
     if (rd<uint8_t>(g::kMenu)) {   // en los menús, volver y la rueda no dependen de las teclas elegidas
-        if (bound(key, "solo_mapa", e.name)) { g_map_req = true; return; }   // menu_draw lo hace si se ve el mapa
+        if (bound(ControlContext::pause, key, "solo_mapa", e.name)) { g_map_req = true; return; }   // menu_draw lo hace si se ve el mapa
         if (esc && pause_panel()) { g_close_panel = true; return; }   // primero el panel; la pausa, con la siguiente
         if (wheel && list_open()) { g_list_wheel += e.name == "Wheel Up" ? -1 : 1; return; }
         if (esc) { l.unlock(); back(); return; }
@@ -506,13 +532,14 @@ void action_event(const Ev& e) {
     }
     if (g_trade && esc) { g_press["interactuar"] = SDL_GetTicks() + 250; return; }   // cierra el panel de munición, no abre la pausa
     if (wheel && g_trade) { g_trade_scroll += e.name == "Wheel Up" ? -1 : 1; return; }
-    for (auto& [a, v] : key ? g_cfg.keys : g_cfg.pad) {
+    if (bound(g_context, key, "pausa", e.name)) { g_view_steps = 0; l.unlock(); back(); return; }
+    if (no_control()) return;
+    for (const auto& [a, v] : g_cfg.controls[static_cast<int>(g_context)][key ? 0 : 1]) {
         if (std::find(v.begin(), v.end(), e.name) == v.end()) continue;
         if (a == "arma") g_weapon_steps++;
         else if (a == "arma_anterior") g_weapon_steps--;
         else if (a != "claxon" && a != "perspectiva") g_press[a] = SDL_GetTicks() + 250;
     }
-    if (pressed("pausa")) { g_view_steps = 0; l.unlock(); back(); }
 }
 
 // Cada rama lee el mismo ajuste que muestra Opciones > Cámara.
@@ -590,7 +617,15 @@ bool ctl_begin(rt::Ctx* c) {
     sync_photo_mode();
     Controls n;
     g_mode = n.mode = game_mode();
+    const uint64_t o = n.mode != NONE ? player_object() : 0;
+    const auto context = o ? game_context(n.mode, o) : g_context;
+    const bool changed_context = context != g_context;
+    if (changed_context) {
+        clear_context_input();
+        g_context = context;
+    }
     static Uint64 radio_down = 0;
+    if (changed_context) radio_down = 0;
     const auto source = g_cfg.radio.source;
     if (source == radio::Source::game || g_preview || n.mode == NONE || !radio::vehicle_radio_active()) radio_down = 0;
     else if (source == radio::Source::stations) {
@@ -603,13 +638,12 @@ bool ctl_begin(rt::Ctx* c) {
         radio::control(held >= 1100 ? radio::Command::toggle : held >= 350 ? radio::Command::previous : radio::Command::next);
     }
     if (n.mode == NONE) g_view_steps = 0;
-    const uint64_t o = n.mode != NONE ? player_object() : 0;
     const bool foot = n.mode == FOOT;
     const int32_t weapon = foot ? rt::ld<int32_t>(o + g::oWeapon) : -1;
     n.foot_release = foot && foot_release_weapon(weapon) && !rt::ld<uint64_t>(o + g::oVehicle);
     const uint64_t release_object = n.foot_release ? o : 0;
     if (g_release.object != release_object || (release_object && g_release.weapon != weapon)) {
-        cancel_release(fire_down(true));
+        cancel_release(foot_fire_down());
         g_release.object = release_object;
         g_release.weapon = weapon;
     }
@@ -623,18 +657,18 @@ bool ctl_begin(rt::Ctx* c) {
         const float gas = value("acelerar") - value("frenar");
         n.pedal = gas != 0 ? gas : -n.y;
         if (n.mode == STICK && n.y == 0) n.y = -gas;
-        n.up = value("saltar") - value("bajar");
-        n.fire = fire_down(foot) && !g_release.blocked;
+        n.up = value("subir") - value("bajar");
+        n.fire = value("disparar") > 0.3f && !g_release.blocked;
         const float s = 1.0f * g_cfg.mouse_speed, k = 2400 * dt;   // 1/16 de grado por punto del ratón; 150 grados/s
         // El juego resta este giro: en sus unidades, positivo es a la izquierda y hacia arriba.
         n.yaw = -(g_mouse_x * s + (value("camara_derecha") - value("camara_izquierda")) * k);
         n.pitch = -(g_mouse_y * s * (g_cfg.mouse_invert ? -1 : 1) + (value("camara_abajo") - value("camara_arriba")) * k);
         const uint64_t type = rt::ld<uint64_t>(o + g::oType);
-        bool aim = value("apuntar") > 0.3f || (foot && value("frenar") > 0.3f);   // el otro gatillo: freno o apuntar
+        bool aim = value("apuntar") > 0.3f;
         // A pie no se dispara con las manos ocupadas (FUN_0038a2b8); en vehículo se apunta si se puede sacar el arma.
         const bool busy = foot && rt::ld<uint8_t>(o + g::oBusy);
         if (n.foot_release && (busy || g_weapon_steps)) {
-            cancel_release(fire_down(true));
+            cancel_release(foot_fire_down());
             n.fire = false;
         }
         if (busy) n.fire = aim = false;
@@ -657,9 +691,9 @@ bool ctl_look(rt::Ctx* c) {
         const bool active = o && !no_control() && o == g_release.object
             && rt::ld<int32_t>(o + g::oWeapon) == g_release.weapon
             && !rt::ld<uint64_t>(o + g::oVehicle) && !rt::ld<uint8_t>(o + g::oBusy);
-        if (!active || g_weapon_steps) cancel_release(fire_down(true));
-        const bool shot_aim = active && ((!g_release.blocked && fire_down(true)) || g_release.pending);
-        g_c.aim = active && (shot_aim || value("apuntar") > 0.3f || value("frenar") > 0.3f);
+        if (!active || g_weapon_steps) cancel_release(foot_fire_down());
+        const bool shot_aim = active && ((!g_release.blocked && foot_fire_down()) || g_release.pending);
+        g_c.aim = active && (shot_aim || value("apuntar") > 0.3f);
         // Un toque inmediato también necesita tiempo de juego para levantar el arma.
         // Con un solo frame de mira, el juego puede descartar la orden aunque el arma esté cargada.
         constexpr int aim_delay = 22;   // kTicks va en 1/120 s
@@ -843,7 +877,9 @@ uint32_t weapon_button(uint64_t o) {   // con g_in_mu; espera a que salga el arm
 }
 // FUN_003576cc, tras leer los controles: w0 son los botones.
 bool ctl_end(rt::Ctx* c) {
-    static bool was_firing = false, tap_set = false;
+    static uint64_t firing_object = 0;
+    static ControlContext firing_context = ControlContext::foot;
+    static bool tap_set = false;
     static float steer = 0;
     wr<int32_t>(g::kMoveFinger, -1);
     wr<int32_t>(g::kFireFinger, -1);
@@ -852,11 +888,11 @@ bool ctl_end(rt::Ctx* c) {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     if ((int32_t)c->x[20] == -1) {   // lo pide un menú
         g_press.clear();
-        uint32_t b = kb_visible() || g_capture.dev >= 0 || pause_panel() || g_map ? 0 : menu_buttons();   // con un panel, son suyas
+        uint32_t b = kb_visible() || g_capture.dev >= 0 || g_binding_prompt.active() || pause_panel() || g_map ? 0 : menu_buttons();
         if (menu_tick(b & 0x2000 || rd<uint8_t>(g::kMenuTap))) b &= ~0x2000u, wr<uint8_t>(g::kMenuTap, 0);
         c->x[0] |= b;
     }
-    if (g_c.mode == NONE) { was_firing = false, steer = 0, g_weapon_steps = 0; return false; }
+    if (g_c.mode == NONE) { firing_object = 0, steer = 0, g_weapon_steps = 0; return false; }
     const uint64_t o = player_object();
     if (g_c.mode == DRIVE) {
         // Con teclas el giro es todo o nada: el juego también lo suaviza al girar (0,1 s) y lo suelta de golpe.
@@ -871,10 +907,11 @@ bool ctl_end(rt::Ctx* c) {
     if (o && !g_c.foot_release) {
         const bool on_release = g_c.mode == FOOT ? foot_release_weapon(rt::ld<int32_t>(o + g::oWeapon))
                                                   : vehicle_release_weapon(o);
-        if (on_release ? was_firing && !g_c.fire : g_c.fire)
+        if (on_release ? firing_object == o && firing_context == g_context && !g_c.fire : g_c.fire)
             b |= g_c.mode == DRIVE && g_c.aim ? 0x400000 : 0x2000;
     }
-    was_firing = !g_c.foot_release && g_c.fire;
+    firing_object = !g_c.foot_release && g_c.fire ? o : 0;
+    firing_context = g_context;
     b |= weapon_button(o);
     if (g_trade && pressed("interactuar")) wr<uint64_t>(g::kTrade, 0);   // la misma tecla abre y cierra el panel
     if (pressed("mapa")) wr<uint8_t>(g::kOpenMap, 1);
@@ -921,7 +958,8 @@ bool ctl_tap(rt::Ctx* c) {
             break;
         }
     }
-    if (a && game_mode() == NONE) a = nullptr;
+    const Mode mode = a ? game_mode() : NONE;
+    if (mode == NONE) a = nullptr;
     if (a && a[0] == 'd') {   // drop_*: la tecla va encima del panel, que se dibuja después; con el ratón capturado, cómo soltarlo
         const bool ok = a[5] == 'o';
         const float x = (float)(int32_t)c->x[0], y = (float)(int32_t)c->x[1], h = (float)(int32_t)c->x[3];
@@ -932,7 +970,7 @@ bool ctl_tap(rt::Ctx* c) {
         c->x[0] = 0;
         return true;
     }
-    const bool key = a && !g_preview && pressed(a);
+    const bool key = a && !g_preview && (a[0] == 'd' || game_context(mode, player_object()) == g_context) && pressed(a);
     if (!key && !g_hidden_row && !g_preview) return false;   // un botón que no se ve tampoco se puede tocar
     c->x[0] = key;
     return true;
@@ -1022,9 +1060,10 @@ bool ctl_seat(rt::Ctx* c) {
         if (panel) g_caps.back().y += 10 * ui_scale();   // en un botón con texto, más abajo para no taparlo
     }
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    if (game_context(m, player_object()) != g_context) return false;
     if (pressed(p.action)) p.pressed_at = frame;   // la pulsación vale para todos los iconos de un mismo frame
     if (p.pressed_at != frame) return false;
-    if (which == 0 && g_release.object) cancel_release(fire_down(true));
+    if (which == 0 && g_release.object) cancel_release(foot_fire_down());
     c->x[0] = (uint32_t)score;
     return true;
 }
@@ -1402,6 +1441,7 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
 bool input_event(const SDL_Event& e) {
     Ev v{Ev::TOUCH};
     static const char* const kButtons[] = {"", "Mouse Left", "Mouse Middle", "Mouse Right", "Mouse X1", "Mouse X2"};
+    static bool mouse_key[std::size(kButtons)]{};   // el UP sigue la misma ruta que el DOWN
     auto mouse = [&](int down, float x, float y) {
         // Los eventos de ratón van en unidades de la ventana; con escalado fraccional no son píxeles.
         int w, h;
@@ -1409,11 +1449,16 @@ bool input_event(const SDL_Event& e) {
         v.down = down, v.x = x / (float)w, v.y = y / (float)h;
         return true;
     };
+    auto capture_mouse = [] {
+        std::lock_guard<std::recursive_mutex> l(g_in_mu);
+        return g_capture.dev == 0;
+    };
     switch (e.type) {
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP:
             if (e.button.which == SDL_TOUCH_MOUSEID || e.button.button > 5) return true;
-            if (g_captured || g_capture.dev == 0) v.type = Ev::KEY, v.down = e.button.down, v.name = kButtons[e.button.button];
+            if (e.button.down) mouse_key[e.button.button] = g_captured || capture_mouse();
+            if (mouse_key[e.button.button]) v.type = Ev::KEY, v.down = e.button.down, v.name = kButtons[e.button.button];
             else if (e.button.button != SDL_BUTTON_LEFT || !mouse(e.button.down, e.button.x, e.button.y)) return true;
             break;
         case SDL_EVENT_MOUSE_MOTION:
@@ -1473,10 +1518,10 @@ void input_focus(bool on, bool scripted) {
     g_input_focused = on;
     if (on) return;
     sync_photo_mode();
-    if (g_photo.active) clear_photo_input();
+    if (g_photo.active) clear_context_input();
     // Un gatillo retenido puede seguir enviando valores al recuperar el foco.
-    if (g_release.object) for (const char* action : {"disparar", "acelerar"}) {
-        for (const std::string& bind : binds(false, action)) {
+    if (g_release.object) {
+        for (const std::string& bind : g_cfg.bindings(ControlContext::foot, false, "disparar")) {
             if (bind.empty()) continue;
             const char end = bind.back();
             const std::string axis = half_axis(end) ? bind.substr(0, bind.size() - 1) : bind;
@@ -1497,7 +1542,7 @@ static void update_capture() {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
         sync_photo_mode();
         if (!g_playing && g_input_focused && (SDL_GetWindowFlags(g_win) & SDL_WINDOW_INPUT_FOCUS) && activity().handle)
-            want = g_photo.active ? value("foto_cursor") == 0 : last_mode() != NONE && value("cursor") == 0 && !g_trade;
+            want = g_photo.active ? photo_value("foto_cursor") == 0 : last_mode() != NONE && value("cursor") == 0 && !g_trade;
     }
     if (want == g_captured) return;
     if (!SDL_SetWindowRelativeMouseMode(g_win, want)) { log(std::string("ratón capturado: ") + SDL_GetError()); return; }
@@ -1505,7 +1550,7 @@ static void update_capture() {
     touch(0, 0, 0.5f, 0.5f);   // un botón pulsado al cambiar se queda sin su KEY_UP
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     for (auto& [k, v] : g_src) if (k.rfind("K:Mouse", 0) == 0) v = 0;
-    if (g_release.object) cancel_release(fire_down(true));
+    if (g_release.object) cancel_release(foot_fire_down());
 }
 
 void set_screen(SDL_Window* win, const Config& cfg) {

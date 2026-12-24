@@ -3,47 +3,17 @@
 //   * las frases que hablan de tocar la pantalla, con la tecla que toca;
 //   * Opciones > Controles: cambiar teclas y botones. Los menús del juego son tablas; aquí se le da otra.
 
-enum { WALK = 1, RIDE = 2, ANY = WALK | RIDE, MENU = 4, PHOTO = 8 };   // las acciones de contextos distintos pueden compartir tecla
-struct Action { const char* name; int when; const char *en, *es; };
-const Action kActions[] = {
-    {"adelante", ANY, "Forward", "Adelante"}, {"atras", ANY, "Back", "Atrás"},
-    {"izquierda", ANY, "Left", "Izquierda"}, {"derecha", ANY, "Right", "Derecha"},
-    {"disparar", ANY, "Shoot", "Disparar"}, {"apuntar", ANY, "Aim", "Apuntar"}, {"arma", ANY, "Next weapon", "Arma siguiente"},
-    {"arma_anterior", ANY, "Previous weapon", "Arma anterior"}, {"saltar", ANY, "Jump / fly up", "Saltar / subir"},
-    {"bajar", RIDE, "Fly down", "Bajar (volando)"}, {"entrar", ANY, "Get in / out", "Subir o salir del vehículo"},
-    {"interactuar", ANY, "Interact", "Interactuar"}, {"acelerar", RIDE, "Accelerate", "Acelerar"},
-    {"frenar", RIDE, "Brake", "Frenar"}, {"asiento", RIDE, "Change seat", "Cambiar de asiento"},
-    {"claxon", RIDE, "Horn / siren", "Claxon / sirena"}, {"radio", RIDE, "Next station", "Otra emisora"},
-    {"encargo", RIDE, "Vehicle job", "Trabajo del vehículo"}, {"especial", ANY, "Special", "Especial"},
-    {"extra1", RIDE, "Extra 1", "Extra 1"}, {"extra2", RIDE, "Extra 2", "Extra 2"}, {"extra3", RIDE, "Extra 3", "Extra 3"},
-    {"reaparecer", RIDE, "Respawn (races)", "Reaparecer (carreras)"}, {"mapa", ANY, "Map", "Mapa"},
-    {"solo_mapa", MENU, "Map only (pause)", "Solo mapa (pausa)"},
-    {"pausa", ANY, "Pause", "Pausa"}, {"ayuda", ANY | PHOTO, "Show controls", "Ver los controles"},
-    {"cursor", ANY, "Free the mouse", "Soltar el ratón"},
-    {"perspectiva", ANY, "Change viewpoint", "Cambiar perspectiva"},
-    {"camara_izquierda", ANY, "Look left", "Mirar a la izquierda"}, {"camara_derecha", ANY, "Look right", "Mirar a la derecha"},
-    {"camara_arriba", ANY, "Look up", "Mirar arriba"}, {"camara_abajo", ANY, "Look down", "Mirar abajo"},
-    {"foto_adelante", PHOTO, "Photo: forward", "Foto: adelante"}, {"foto_atras", PHOTO, "Photo: back", "Foto: atrás"},
-    {"foto_izquierda", PHOTO, "Photo: move left", "Foto: mover a la izquierda"},
-    {"foto_derecha", PHOTO, "Photo: move right", "Foto: mover a la derecha"},
-    {"foto_bajar", PHOTO, "Photo: descend", "Foto: bajar"}, {"foto_subir", PHOTO, "Photo: ascend", "Foto: subir"},
-    {"foto_rapido", PHOTO, "Photo: move faster", "Foto: movimiento rápido"}, {"foto_lento", PHOTO, "Photo: move slower", "Foto: movimiento lento"},
-    {"foto_mirar_izquierda", PHOTO, "Photo: look left", "Foto: mirar a la izquierda"},
-    {"foto_mirar_derecha", PHOTO, "Photo: look right", "Foto: mirar a la derecha"},
-    {"foto_mirar_arriba", PHOTO, "Photo: look up", "Foto: mirar arriba"}, {"foto_mirar_abajo", PHOTO, "Photo: look down", "Foto: mirar abajo"},
-    {"foto_zoom_mas", PHOTO, "Photo: zoom in", "Foto: acercar"}, {"foto_zoom_menos", PHOTO, "Photo: zoom out", "Foto: alejar"},
-    {"foto_ajuste_siguiente", PHOTO, "Photo: next adjustment", "Foto: ajuste siguiente"},
-    {"foto_ajuste_anterior", PHOTO, "Photo: previous adjustment", "Foto: ajuste anterior"},
-    {"foto_ajuste_mas", PHOTO, "Photo: increase adjustment", "Foto: aumentar ajuste"},
-    {"foto_ajuste_menos", PHOTO, "Photo: decrease adjustment", "Foto: reducir ajuste"},
-    {"foto_interfaz", PHOTO, "Photo: toggle interface", "Foto: mostrar u ocultar interfaz"},
-    {"foto_guardar", PHOTO, "Photo: save", "Foto: guardar"}, {"foto_salir", PHOTO, "Photo: exit", "Foto: salir"},
-    {"foto_cursor", PHOTO, "Photo: free the mouse", "Foto: soltar el ratón"},
-};
-constexpr int kN = (int)std::size(kActions);
-
 bool g_pad_last = false;                            // lo último que se usó fue el mando: se enseñan sus botones
-struct { int dev = -1, action = 0; } g_capture;     // acción que espera tecla; dev: 0 teclado y ratón, 1 mando
+struct Capture { int dev = -1; ControlContext context{}; int action = 0; } g_capture;
+using BindingChanges = std::map<int, std::vector<std::string>>;
+struct {
+    Capture capture;
+    BindingChanges changes;
+    bool reset = false;
+    SDL_FRect buttons[2]{};
+    bool active() const { return reset || !changes.empty(); }
+} g_binding_prompt;
+std::map<std::pair<int, std::string>, std::vector<std::string>> g_binding_changes;
 std::atomic<bool> g_dirty{false};                   // hay cambios que guardar en port.toml
 std::atomic<bool> g_screen_dirty{false};            // ha cambiado el modo de ventana
 std::atomic<int> g_wheel{0};                        // rueda del ratón sobre un menú
@@ -52,6 +22,12 @@ enum { kRowKeys = 1, kRowPad, kRowSpeed, kRowInvert, kRowHudSize, kRowHelpSize, 
 
 bool spanish() { return g_cfg.locale.compare(0, 2, "es") == 0; }
 const char* tr(const char* en, const char* es) { return spanish() ? es : en; }
+const char* context_label(ControlContext context) {
+    static constexpr const char* names[][2] = {{"On foot", "A pie"}, {"Ground vehicle", "Vehículo terrestre"},
+        {"Aircraft", "Aeronave"}, {"Photo mode", "Modo Foto"}, {"Pause map", "Mapa en pausa"}};
+    const auto& n = names[static_cast<int>(context)];
+    return tr(n[0], n[1]);
+}
 
 // Nombre corto de una tecla o un botón. Los que faltan se enseñan con su nombre de SDL.
 std::string key_label(const std::string& k) {
@@ -75,17 +51,24 @@ std::string key_label(const std::string& k) {
     for (auto& n : names) if (k == n.k) return tr(n.en, n.es);
     return k;
 }
-std::string action_key(const char* action) {   // con g_in_mu
-    auto& b = binds(!g_pad_last, action);
-    return b.empty() ? "-" : key_label(b[0]);
+std::string binding_labels(const std::vector<std::string>& bindings, const char* separator) {
+    std::string text;
+    for (const auto& b : bindings) text += (text.empty() ? "" : separator) + key_label(b);
+    return text;
 }
+std::string action_key(const char* action, ControlContext context) {   // con g_in_mu
+    const auto& b = g_cfg.bindings(context, !g_pad_last, action);
+    return b.empty() ? "-" : key_label(b.front());
+}
+std::string action_key(const char* action) { return action_key(action, g_context); }
 
 // ---- frases. Las del port empiezan en kOwn; las del juego que hablan de tocar se cambian (solo inglés y español).
-enum : uint32_t { kOwn = 0x9000, kLabel = kOwn, kKeyText = kOwn + 0x100, kPadText = kOwn + 0x200,
-                  kTxKeyboard = kOwn + 0x300, kTxPad, kTxMouseSpeed, kTxReset, kTxScreen, kTxWindowed, kTxFullscreen, kTxBorderless,
+constexpr int kBindingRows = kN * kContextCount;
+enum : uint32_t { kOwn = 0x9000, kLabel = kOwn, kKeyText = kLabel + kBindingRows, kPadText = kKeyText + kBindingRows,
+                  kTxKeyboard = kPadText + kBindingRows, kTxPad, kTxMouseSpeed, kTxReset, kTxScreen, kTxWindowed, kTxFullscreen, kTxBorderless,
                   kTxHudSize, kTxHelpSize, kTxMapSize, kTxMinimal, kTxResetHud,
                   kTxMusicSource, kTxGameRadio, kTxLocalMusic, kTxStations, kTxMusicVolume, kTxStationStatus, kTxStationBlank,
-                  kTxStationEntry = kOwn + 0x400 };
+                  kTxContext, kTxStationEntry = kTxContext + kContextCount };
 std::vector<std::string> g_station_text;
 // Escritas para el port (M8): no copian el texto del juego; scripts/auditar_paquete.sh lo comprueba.
 const struct { uint32_t id; const char *en, *es; } kTouchPhrases[] = {   // {acción} = su tecla
@@ -128,12 +111,25 @@ const char* port_phrase(uint32_t id) {
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     std::string s;
     if (id == g::txDriveB || id == g::txDriveC) id = g::txDrive;    // variantes por esquema táctil
-    if (id >= kLabel && id < kLabel + kN) s = tr(kActions[id - kLabel].en, kActions[id - kLabel].es);
-    else if ((id >= kKeyText && id < kKeyText + kN) || (id >= kPadText && id < kPadText + kN)) {
-        const int dev = id >= kPadText, i = (int)(id - (dev ? kPadText : kKeyText));
-        if (g_capture.dev == dev && g_capture.action == i) s = dev ? tr("Press a button...", "Pulsa un botón...") : tr("Press a key...", "Pulsa una tecla...");
-        else for (auto& k : binds(!dev, kActions[i].name)) s += (s.empty() ? "" : ", ") + key_label(k);
+    if (id >= kLabel && id < kKeyText) {
+        const int row = id - kLabel;
+        const auto context = static_cast<ControlContext>(row / kN);
+        const auto& action = kActions[row % kN];
+        const std::string_view name = action.name;
+        if (context == ControlContext::ground && name == "adelante") s = tr("Forward / accelerate", "Adelante / acelerar");
+        else if (context == ControlContext::ground && name == "atras") s = tr("Back / brake", "Atrás / frenar");
+        else s = tr(action.en, action.es);
+    }
+    else if (id >= kKeyText && id < kTxKeyboard) {
+        const int dev = id >= kPadText, row = (int)(id - (dev ? kPadText : kKeyText));
+        const auto context = static_cast<ControlContext>(row / kN);
+        const int i = row % kN;
+        if (g_capture.dev == dev && g_capture.context == context && g_capture.action == i)
+            s = dev ? tr("Press a button...", "Pulsa un botón...") : tr("Press a key...", "Pulsa una tecla...");
+        else s = binding_labels(g_cfg.bindings(context, !dev, kActions[i].name), ", ");
         if (s.empty()) s = "-";
+    } else if (id >= kTxContext && id < kTxStationEntry) {
+        s = context_label(static_cast<ControlContext>(id - kTxContext));
     } else if (id >= kTxStationEntry && id - kTxStationEntry < g_station_text.size()) {
         s = g_station_text[id - kTxStationEntry];
     } else if (id == kTxStationBlank) {
@@ -311,7 +307,7 @@ void draw_key(rt::Ctx* c, float cx, float y, const char* action, const char* lab
 
 using HelpLines = std::vector<std::pair<std::string, std::string>>;
 
-void draw_help_lines(rt::Ctx* c, const HelpLines& lines, float fade, bool photo = false) {
+void draw_help_lines(rt::Ctx* c, const HelpLines& lines, float fade, bool photo = false, SDL_FRect* buttons = nullptr) {
     const Scaled scaled(c, factor(&Config::help_scale));
     const float n_rows = (float)lines.size();
     const uint32_t alpha = (uint32_t)(fade * 255) << 24;
@@ -319,20 +315,44 @@ void draw_help_lines(rt::Ctx* c, const HelpLines& lines, float fade, bool photo 
     float name = 0, key = 0, u = ui_scale();
     for (auto& [n, k] : lines) name = std::max(name, text_width(c, n.c_str())), key = std::max(key, text_width(c, k.c_str()));
     // En partida, queda a la derecha del minimapa y debajo de las armas y los botones del vehículo.
-    const float dp = u / g_factor, free_w = width - (photo ? 0 : kMapWidth * dp * g_now.map);
-    const float free_h = height - (photo ? 0 : 110 * dp * g_now.hud);
+    const float dp = u / g_factor, free_w = width - (photo || buttons ? 0 : kMapWidth * dp * g_now.map);
+    const float free_h = height - (photo || buttons ? 0 : 110 * dp * g_now.hud);
     const float fit = std::min({1.0f, free_w / (name + key + 54 * u), free_h / (15 * u * n_rows + 34 * u)});
     const Scaled fitted(c, g_factor * fit);
     u *= fit;
-    const float row = 15 * u, w = (name + key) * fit + 30 * u, x1 = photo || g_preview ? 12 * u + w : width - 12 * u;
-    const float x0 = x1 - w, y1 = height - 12 * u, y0 = y1 - row * n_rows - 10 * u;
+    const float row = 15 * u, w = (name + key) * fit + 30 * u, h = row * n_rows + 10 * u;
+    const float x1 = buttons ? (width + w) / 2 : photo || g_preview ? 12 * u + w : width - 12 * u;
+    const float x0 = x1 - w, y1 = buttons ? (height + h) / 2 : height - 12 * u, y0 = y1 - h;
     draw_box(c, x0, y0, x1, y1, (uint32_t)(fade * 160) << 24, (uint32_t)(fade * 160) << 24);
     float y = y0 + 4 * u;
-    for (auto& [n, k] : lines) {
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const auto& [n, k] = lines[i];
+        if (buttons && i + 2 >= lines.size()) {
+            buttons[i + 2 - lines.size()] = {x0 + 4 * u, y, w - 8 * u, row};
+            draw_box(c, x0 + 4 * u, y, x1 - 4 * u, y + row, 0x50307090, 0x50307090);
+        }
         draw_text(c, x0 + 8 * u, y, n.c_str(), alpha | 0xffffff, 0);
         draw_text(c, x1 - 8 * u, y, k.c_str(), alpha | 0x40cfff, 2);
         y += row;
     }
+}
+
+void draw_binding_prompt(rt::Ctx* c) {
+    HelpLines lines{{tr("Change controls?", "¿Cambiar controles?"), ""}};
+    if (g_binding_prompt.reset) lines.emplace_back(tr("Remove custom bindings in every context", "Quitar las asignaciones personalizadas de todos los contextos"), "");
+    else {
+        const auto& captured = g_binding_prompt.capture;
+        for (const auto& [i, next] : g_binding_prompt.changes) {
+            const auto& action = kActions[i];
+            auto removed = g_cfg.bindings(captured.context, !captured.dev, action.name);
+            std::erase_if(removed, [&](const auto& k) { return std::ranges::find(next, k) != next.end(); });
+            if (!removed.empty()) lines.emplace_back(tr(action.en, action.es), tr("Remove ", "Quitar ") + binding_labels(removed, ", "));
+        }
+    }
+    lines.emplace_back(tr("Confirm", "Confirmar"), tr("Enter / A", "Intro / A"));
+    lines.emplace_back(tr("Cancel", "Cancelar"), "Esc / B");
+    rt::call(c, rt::g_base + g::fnFlat, 1);
+    draw_help_lines(c, lines, 1, false, g_binding_prompt.buttons);
 }
 
 // ---- panel de controles: la primera vez que se entra en cada modo, y con la acción "ayuda"
@@ -342,27 +362,39 @@ void draw_help(rt::Ctx* c) {
         {F | S, "Move", "Moverse", {"adelante", "izquierda", "atras", "derecha"}},
         {D, "Drive", "Conducir", {"adelante", "izquierda", "atras", "derecha"}},
         {A, "Fly", "Volar", {"adelante", "izquierda", "atras", "derecha"}},
-        {A, "Up / down", "Subir / bajar", {"saltar", "bajar"}},
-        {ALL, "Look and aim", "Mirar y apuntar", {}},
+        {A, "Climb", "Subir", {"subir"}},
+        {A, "Descend", "Bajar", {"bajar"}},
+        {S | D, "Accelerate", "Acelerar", {"acelerar"}},
+        {S | D, "Brake", "Frenar", {"frenar"}},
+        {ALL, "Look", "Mirar", {"camara_arriba", "camara_izquierda", "camara_abajo", "camara_derecha"}},
         {ALL, "Change viewpoint", "Cambiar perspectiva", {"perspectiva"}},
         {ALL, "Shoot", "Disparar", {"disparar"}},
         {ALL, "Aim", "Apuntar", {"apuntar"}},
-        {ALL, "Change weapon", "Cambiar de arma", {"arma"}},
+        {ALL, "Next weapon", "Arma siguiente", {"arma"}},
+        {ALL, "Previous weapon", "Arma anterior", {"arma_anterior"}},
         {F, "Jump", "Saltar", {"saltar"}},
         {F, "Get in a vehicle", "Subir a un vehículo", {"entrar"}},
         {S | A | D | P, "Get out", "Bajar", {"entrar"}},
         {P, "Change seat", "Cambiar de asiento", {"asiento"}},
         {F, "Interact", "Interactuar", {"interactuar"}},
-        {D, "Horn", "Claxon", {"claxon"}},
+        {S | A | D, "Horn / siren", "Claxon / sirena", {"claxon"}},
+        {S | A | D, "Vehicle job", "Trabajo del vehículo", {"encargo"}},
+        {ALL, "Special", "Especial", {"especial"}},
+        {S | A | D, "Extra 1", "Extra 1", {"extra1"}},
+        {S | A | D, "Extra 2", "Extra 2", {"extra2"}},
+        {S | A | D, "Extra 3", "Extra 3", {"extra3"}},
+        {S | A | D, "Respawn (races)", "Reaparecer (carreras)", {"reaparecer"}},
         {ALL, "Map", "Mapa", {"mapa"}},
         {ALL, "Map only (in pause)", "Solo mapa (en la pausa)", {"solo_mapa"}},
         {ALL, "Pause", "Pausa", {"pausa"}},
+        {ALL, "Free the mouse", "Soltar el ratón", {"cursor"}},
         {ALL, "This help", "Esta ayuda", {"ayuda"}},
     };
     static Uint64 shown = 0;
     static int seen = 0;
     const Mode mode = game_mode();
-    const int m = mode == FOOT && rt::ld<uint64_t>(player_object() + g::oVehicle) ? DRIVE + 1 : mode;
+    const auto context = mode == NONE ? ControlContext::foot : game_context(mode, player_object());
+    const int m = mode == FOOT && context != ControlContext::foot ? DRIVE + 1 : mode;
     const Uint64 now = SDL_GetTicks();
     Uint64 until;
     HelpLines lines;
@@ -375,9 +407,16 @@ void draw_help(rt::Ctx* c) {
             until = shown;
         }
         if (m == NONE || now >= until) return;
+        lines.emplace_back(context_label(context), "");
+        auto both = [&](const char* a, ControlContext ctx) {
+            auto k = binding_labels(g_cfg.bindings(ctx, true, a), " / ");
+            auto p = binding_labels(g_cfg.bindings(ctx, false, a), " / ");
+            if (!p.empty()) k += (k.empty() ? "" : " / ") + p;
+            return k;
+        };
         if ((S | A | D | P) >> m & 1) {
-            const auto key = action_key("radio");
-            if (key != "-") {
+            const auto key = both("radio", context);
+            if (!key.empty()) {
                 if (g_cfg.radio.source == radio::Source::local) {
                     lines.emplace_back(tr("Next song", "Canción siguiente"), key);
                     lines.emplace_back(tr("Previous song", "Canción anterior"), key + " (0.35-1.1 s)");
@@ -388,10 +427,17 @@ void draw_help(rt::Ctx* c) {
         for (auto& r : rows) {
             if (!(r.modes >> m & 1)) continue;
             std::string k;
-            for (auto* a : r.keys) k += (k.empty() ? "" : " ") + action_key(a);
-            if (r.keys.empty()) k = g_pad_last ? "RS" : tr("Mouse", "Ratón");
-            else if (r.keys.size() == 4 && g_pad_last) k = "LS";
-            if (k != "-") lines.emplace_back(tr(r.en, r.es), k);
+            if (r.keys.size() == 4) {
+                if (std::string_view(r.keys.front()) == "camara_arriba") k = tr("Mouse", "Ratón");
+                for (auto* a : r.keys) {
+                    const auto bindings = both(a, context);
+                    if (!bindings.empty()) k += (k.empty() ? "" : "  ") + bindings;
+                }
+            } else {
+                const char* a = r.keys.front();
+                k = both(a, std::string_view(a) == "solo_mapa" ? ControlContext::pause : context);
+            }
+            if (!k.empty()) lines.emplace_back(tr(r.en, r.es), k);
         }
     }
     draw_help_lines(c, lines, std::min(1.0f, (float)(until - now) / 500));
@@ -444,8 +490,10 @@ MenuRow g_controls[] = {{0, g::txControls, 0, 0}, {2, kTxKeyboard, 0, 0}, {2, kT
                         {0x27, kTxMouseSpeed, 0x0a011e01, 0},   // deslizador: bytes inicial, mínimo, máximo, paso
                         {0x23, g::txInvertY, 0, 0}, {0x27, kTxHudSize, kSizeSlider, 0}, {0x27, kTxHelpSize, kSizeSlider, 0},
                         {0x27, kTxMapSize, kSizeSlider, 0}, {0x23, kTxMinimal, 0, 0}, {2, kTxResetHud, 0, 0}, {2, kTxReset, 0, 0}, {1, 0, 0, 0}};
-MenuRow g_pages[2][kN + 2];
-int32_t g_page_values[2][kN][2], g_first = 0, g_speed = 10, g_invert = 0, g_sizes[3], g_minimal = 0;
+MenuRow g_devices[2][kContextCount + 2];
+std::vector<MenuRow> g_pages[2][kContextCount];
+std::vector<int> g_page_actions[kContextCount];
+int32_t g_page_values[2][kBindingRows][2], g_first = 0, g_speed = 10, g_invert = 0, g_sizes[3], g_minimal = 0;
 constexpr int Config::* kSizes[3] = {&Config::hud_scale, &Config::help_scale, &Config::minimap_scale};   // en el orden del menú
 bool g_from_pause = false;                          // se ha llegado a Controles desde la pausa, no desde el menú principal
 constexpr uint64_t kGraphics[2] = {g::kGraphicsMain, g::kGraphicsPause};
@@ -483,14 +531,27 @@ void install_menu() {
     }
     g_screen = g_cfg.screen;
     g_source = int(g_cfg.radio.source), g_music_volume = g_cfg.radio.volume;
+    for (int m = 0; m < kContextCount; ++m)
+        for (int i = 0; i < kN; ++i)
+            if (kActions[i].when & (1 << m)) g_page_actions[m].push_back(i);
     for (int d = 0; d < 2; d++) {
-        g_pages[d][0] = {0, (int32_t)(d ? kTxPad : kTxKeyboard), 0, 0};
-        for (int i = 0; i < kN; i++) {
-            g_page_values[d][i][0] = (int32_t)(d ? kPadText : kKeyText) + i, g_page_values[d][i][1] = -1;
-            g_pages[d][i + 1] = {0x23, (int32_t)kLabel + i, p(g_page_values[d][i]), p(&g_first)};
+        g_devices[d][0] = {0, (int32_t)(d ? kTxPad : kTxKeyboard), 0, 0};
+        for (int m = 0; m < kContextCount; ++m) {
+            auto& page = g_pages[d][m];
+            const int32_t label = kTxContext + m;
+            page.push_back({0, label, 0, 0});
+            for (int i : g_page_actions[m]) {
+                const int row = m * kN + i;
+                auto& values = g_page_values[d][row];
+                values[0] = (int32_t)(d ? kPadText : kKeyText) + row;
+                values[1] = -1;
+                page.push_back({0x23, (int32_t)kLabel + row, p(values), p(&g_first)});
+            }
+            page.push_back({1, 0, p(g_devices[d]), 0});
+            g_devices[d][m + 1] = {2, label, p(page.data()), 0};
         }
-        g_pages[d][kN + 1] = {1, 0, p(g_controls), 0};
-        g_controls[1 + d].a = p(g_pages[d]);
+        g_devices[d][kContextCount + 1] = {1, 0, p(g_controls), 0};
+        g_controls[1 + d].a = p(g_devices[d]);
     }
     g_controls[kRowSpeed].b = p(&g_speed);
     g_controls[kRowInvert].a = g_controls[kRowMinimal].a = rt::g_base + g::kNoYes;
@@ -553,12 +614,12 @@ void map_move() {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
         auto keys = [](const char* a) {   // solo el teclado: el stick derecho es el zoom
             float v = 0;
-            for (auto& k : binds(true, a)) if (auto it = g_src.find("K:" + k); it != g_src.end()) v = std::max(v, it->second);
+            for (auto& k : g_cfg.bindings(ControlContext::pause, true, a)) if (auto it = g_src.find("K:" + k); it != g_src.end()) v = std::max(v, it->second);
             return v;
         };
         auto axis = [](const char* n) { auto it = g_src.find(n); return it == g_src.end() ? 0.0f : it->second; };
-        dx = std::clamp(value("derecha") - value("izquierda") + keys("camara_derecha") - keys("camara_izquierda"), -1.0f, 1.0f);
-        dy = std::clamp(value("atras") - value("adelante") + keys("camara_abajo") - keys("camara_arriba"), -1.0f, 1.0f);
+        dx = std::clamp(value(ControlContext::pause, "derecha") - value(ControlContext::pause, "izquierda") + keys("camara_derecha") - keys("camara_izquierda"), -1.0f, 1.0f);
+        dy = std::clamp(value(ControlContext::pause, "atras") - value(ControlContext::pause, "adelante") + keys("camara_abajo") - keys("camara_arriba"), -1.0f, 1.0f);
         const float rs = -axis("righty"), z = axis("righttrigger") - axis("lefttrigger") + (std::fabs(rs) > 0.2f ? rs : 0);
         if (z) g_map_zoom += z * 1.5f * dt, g_map_anchor = {-1, -1};
     }
@@ -574,7 +635,8 @@ void draw_map_button(rt::Ctx* c) {   // abajo a la derecha, con su tecla; con la
     const char* t = tr("MAP", "MAPA");
     const float x0 = x1 - text_width(c, t) - 58 * u, y0 = y1 - 24 * u;
     draw_box(c, x0, y0, x1, y1, 0xf0000000, 0xf0000000);
-    draw_key(c, x0 + 23 * u, y0 + 4 * u, "solo_mapa");
+    const auto back = [&] { std::lock_guard<std::recursive_mutex> l(g_in_mu); return action_key("solo_mapa", ControlContext::pause); }();
+    draw_key(c, x0 + 23 * u, y0 + 4 * u, "solo_mapa", back.c_str());
     draw_text(c, x1 - 8 * u, y0 + 4 * u, t, 0xffffffff, 2);
     std::lock_guard<std::recursive_mutex> l(g_in_mu);
     const SDL_FRect r{x0, y0, x1 - x0, y1 - y0};
@@ -586,7 +648,7 @@ void draw_map_line(rt::Ctx* c) {   // los controles del modo, abajo; con la esca
     std::string s;
     {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
-        const std::string back = action_key("solo_mapa");
+        const std::string back = action_key("solo_mapa", ControlContext::pause);
         s = g_pad_last ? tr("LS: move   LT RT, RS: zoom   A: tap (hold: pin)   B, ", "LS: mover   LT RT, RS: zoom   A: tocar (mantener: marcar)   B, ") + back + tr(": back", ": volver")
                        : tr("Drag, WASD, arrows: move   Ctrl + wheel, + -: zoom   Click: choose   Hold: pin   Esc, ",
                             "Arrastrar, WASD, flechas: mover   Ctrl + rueda, + -: zoom   Clic: elegir   Mantener: marcar   Esc, ") + back + tr(": back", ": volver");
@@ -600,6 +662,19 @@ void draw_map_line(rt::Ctx* c) {   // los controles del modo, abajo; con la esca
 }
 // Vista previa: en las opciones del HUD de Controles, abierto desde la pausa, el HUD se dibuja detrás del menú, parado y sin atender clics ni teclas.
 bool menu_draw(rt::Ctx* c) {
+    {
+        std::lock_guard<std::recursive_mutex> l(g_in_mu);
+        if (g_binding_prompt.active()) {
+            {
+                Keep k(c);
+                const uint64_t flat = rd<int32_t>(g::kFlat);
+                draw_binding_prompt(c);
+                rt::call(c, rt::g_base + g::fnFlat, flat);
+            }
+            c->x[0] = 0;
+            return true;
+        }
+    }
     if (g_close_panel.exchange(false)) ask(c, g::fnClosePanels, 1);   // Escape con un panel de la pausa (pause_panel)
     const bool map = vk_frames() - g_map_seen < 3;   // se ve el mapa de la pausa
     if (g_map_req.exchange(false) && (map || g_map)) set_map(!g_map);
@@ -629,29 +704,87 @@ bool menu_draw(rt::Ctx* c) {
     for (int i = 0; i < 3; i++) wr<int32_t>(still[i], was[i]);
     return false;
 }
-// La tecla nueva sustituye a las que hubiera y se quita de las acciones con las que coincidiría.
-void bind_key(Config& cfg, int dev, int action, const std::string& name) {
-    auto& m = dev ? cfg.pad : cfg.keys;
-    for (int j = 0; j < kN; j++)
-        if (j != action && (kActions[j].when & kActions[action].when)) std::erase(m[kActions[j].name], name);
-    m[kActions[action].name] = name.empty() ? std::vector<std::string>{} : std::vector<std::string>{name};
+void set_binding(ControlContext ctx, int dev, const std::string& name, const std::vector<std::string>& values) {
+    if (g_cfg.bindings(ctx, !dev, name) == values) return;
+    const int m = static_cast<int>(ctx);
+    g_cfg.controls[m][dev][name] = values;
+    g_binding_changes[{m * 2 + dev, name}] = values;
+    g_dirty = true;
+}
+void finish_binding_prompt(bool confirm) {
+    if (confirm && g_binding_prompt.reset) {
+        const Config defaults = parse_config("");
+        for (int m = 0; m < kContextCount; ++m)
+            for (int d = 0; d < 2; ++d)
+                for (const auto& [name, values] : defaults.controls[m][d])
+                    set_binding(static_cast<ControlContext>(m), d, name, values);
+        g_speed = 10, g_cfg.mouse_speed = defaults.mouse_speed;
+        g_invert = g_cfg.mouse_invert = defaults.mouse_invert;
+        g_dirty = true;
+    } else if (confirm) {
+        const auto& capture = g_binding_prompt.capture;
+        for (const auto& [i, values] : g_binding_prompt.changes)
+            set_binding(capture.context, capture.dev, kActions[i].name, values);
+    }
+    g_binding_prompt = {};
+}
+void propose_binding(const Capture& capture, const std::string& name) {
+    bool removes = false;
+    BindingChanges changes;
+    for (int i : g_page_actions[static_cast<int>(capture.context)]) {
+        const auto& current = g_cfg.bindings(capture.context, !capture.dev, kActions[i].name);
+        auto next = current;
+        if (i == capture.action) next = name.empty() ? std::vector<std::string>{} : std::vector<std::string>{name};
+        else if (!name.empty()) std::erase(next, name);
+        if (next == current) continue;
+        removes |= std::ranges::any_of(current, [&](const auto& k) { return std::ranges::find(next, k) == next.end(); });
+        changes.emplace(i, std::move(next));
+    }
+    g_binding_prompt.capture = capture;
+    g_binding_prompt.changes = std::move(changes);
+    if (!removes) finish_binding_prompt(true);
+}
+bool binding_prompt_touch(int down, float x, float y) {
+    std::lock_guard<std::recursive_mutex> l(g_in_mu);
+    if (!g_binding_prompt.active()) return false;
+    if (down == 1) {
+        const SDL_FPoint point{x * (float)device().width, y * (float)device().height};
+        for (int i = 0; i < 2; ++i) {
+            if (!SDL_PointInRectFloat(&point, &g_binding_prompt.buttons[i])) continue;
+            finish_binding_prompt(i == 0);
+            break;
+        }
+    }
+    return down != 0;   // deja llegar el UP de un toque anterior
 }
 bool capture_event(const Ev& e) {   // con g_in_mu. true: el evento era para la captura
-    if (g_capture.dev < 0) return false;
+    if ((!g_binding_prompt.active() && g_capture.dev < 0) || (e.type != Ev::KEY && e.type != Ev::PAD && e.type != Ev::AXIS)) return false;
+    const bool axis = e.type == Ev::AXIS;
+    if (axis ? std::fabs(e.x) <= 0.15f : !e.down) return false;
+    const std::string source = axis ? e.name : (e.type == Ev::KEY ? "K:" : "P:") + e.name;
+    if (g_wait_release.contains(source)) return true;
+    if (axis && std::fabs(e.x) <= 0.6f) return true;
+    g_wait_release.insert(source);
+    g_src.erase(source);
+    if (g_binding_prompt.active()) {
+        if (e.type == Ev::KEY && (e.name == "Return" || e.name == "Keypad Enter")) finish_binding_prompt(true);
+        else if (e.type == Ev::PAD && e.name == "a") finish_binding_prompt(true);
+        else if ((e.type == Ev::KEY && e.name == "Escape") || (e.type == Ev::PAD && e.name == "b")) finish_binding_prompt(false);
+        return true;
+    }
     std::string name;
-    if (e.type == Ev::KEY && e.down) {
+    if (e.type == Ev::KEY) {
         if (e.name == "Escape") { g_capture.dev = -1; return true; }
-        if (g_capture.dev == 0) name = e.name;
         if (e.name == "Delete" && std::strcmp(kActions[g_capture.action].name, "pausa")) {
-            bind_key(g_cfg, g_capture.dev, g_capture.action, ""), g_capture.dev = -1, g_dirty = true;
+            propose_binding(g_capture, ""), g_capture.dev = -1;
             return true;
         }
-    } else if (g_capture.dev == 1 && e.type == Ev::PAD && e.down) name = e.name;
-    else if (g_capture.dev == 1 && e.type == Ev::AXIS && std::fabs(e.x) > 0.6f)
-        name = e.name.find("trigger") != std::string::npos ? e.name : e.name + (e.x > 0 ? "+" : "-");
-    if (name.empty()) return e.down != 0;   // las sueltas pasan, para no dejar nada pulsado
-    bind_key(g_cfg, g_capture.dev, g_capture.action, name);
-    g_capture.dev = -1, g_dirty = true;
+        if (g_capture.dev == 0) name = e.name;
+    } else if (g_capture.dev == 1) {
+        name = e.name;
+        if (axis && !name.ends_with("trigger")) name += e.x > 0 ? '+' : '-';
+    }
+    if (!name.empty()) propose_binding(g_capture, name), g_capture.dev = -1;
     return true;
 }
 // juego.calidad de port.toml: los mismos valores que escribe el menú Gráficos.
@@ -676,6 +809,7 @@ void scroll_menu(float px) { wr<int32_t>(g::kMenuScroll, rd<int32_t>(g::kMenuScr
 bool menu_tick(bool accept) {   // con g_in_mu
     static bool installed = false;
     if (!installed) installed = true, install_menu(), apply_quality(g_cfg.quality);
+    if (g_binding_prompt.active() || g_capture.dev >= 0) return true;
     g_first = 0;
     const int sel = rd<int32_t>(g::kMenuItem);
     if (int w = g_wheel.exchange(0)) scroll_menu((float)w * 80 * ui_scale());
@@ -703,8 +837,12 @@ bool menu_tick(bool accept) {   // con g_in_mu
     if (!accept) return false;
     if ((t == (uint64_t)g_station_menu[0].data() || t == (uint64_t)g_station_menu[1].data()) && sel > 0 &&
         size_t(sel) <= std::max<size_t>(1, g_cfg.radio.station_folders.size())) return true;
-    for (int d = 0; d < 2; d++)
-        if (t == (uint64_t)g_pages[d] && sel >= 1 && sel <= kN) { g_capture = {d, sel - 1}; return true; }
+    for (int d = 0; d < 2; ++d)
+        for (int m = 0; m < kContextCount; ++m)
+            if (t == (uint64_t)g_pages[d][m].data() && sel >= 1 && sel <= (int)g_page_actions[m].size()) {
+                g_capture = {d, static_cast<ControlContext>(m), g_page_actions[m][sel - 1]};
+                return true;
+            }
     if (t == (uint64_t)g_controls && sel == kRowResetHud) {
         const Config def;
         for (int i = 0; i < 3; i++) g_sizes[i] = def.*kSizes[i];
@@ -712,9 +850,7 @@ bool menu_tick(bool accept) {   // con g_in_mu
         return true;
     }
     if (t == (uint64_t)g_controls && sel == kRowReset) {
-        const Config def = parse_config("");
-        g_cfg.keys = def.keys, g_cfg.pad = def.pad, g_cfg.mouse_speed = def.mouse_speed, g_cfg.mouse_invert = def.mouse_invert;
-        g_speed = 10, g_invert = 0, g_dirty = true;
+        g_binding_prompt.reset = true;
         return true;
     }
     return false;
@@ -723,6 +859,7 @@ bool menu_tick(bool accept) {   // con g_in_mu
 void save_options_menu() {
     if (!g_dirty.exchange(false)) return;
     std::vector<Option> o;
+    decltype(g_binding_changes) pending;
     {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
         char b[16];
@@ -735,8 +872,15 @@ void save_options_menu() {
         for (int i = 0; i < 3; i++) o.push_back({"interfaz", sizes[i], std::to_string(g_cfg.*kSizes[i])});
         o.push_back({"interfaz", "hud_minimo", g_cfg.minimal_hud ? "true" : "false"});
         o.push_back({"raton", "invertir_y", g_cfg.mouse_invert ? "true" : "false"});
-        for (int d = 0; d < 2; d++)
-            for (auto& a : kActions) o.push_back({d ? "mando" : "teclas", a.name, toml_list((d ? g_cfg.pad : g_cfg.keys)[a.name])});
+        pending.swap(g_binding_changes);
     }
-    if (std::string err = save_options(g_cfg.path, o); !err.empty()) log("port.toml: " + err);
+    for (const auto& [binding, values] : pending) {
+        const auto& [scope, name] = binding;
+        o.push_back({binding_section(static_cast<ControlContext>(scope / 2), scope % 2 == 0), name, toml_list(values)});
+    }
+    if (std::string err = save_options(g_cfg.path, o); !err.empty()) {
+        std::lock_guard<std::recursive_mutex> l(g_in_mu);
+        g_binding_changes.merge(pending);
+        log("port.toml: " + err);
+    }
 }
