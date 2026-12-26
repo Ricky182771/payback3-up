@@ -23,6 +23,7 @@ import json
 import os
 import re
 import select
+import shlex
 import shutil
 import signal
 import struct
@@ -539,41 +540,121 @@ def recuperar_extraccion():
 
 
 # ---------------------------------------------------------------- recompilar
-def clave_lib(sha):
-    return f"{sha[:16]}-{VERSION_PORT}"
+ORDEN_META = [sys.executable, "-I", "{meta}", "generar", "{datos}", "{so}", "{gen}"]
+ORDEN_RECOMP = ["{recomp}", "--hooks={gen}/hooks.tsv", "--hot={gen}/target_hot.txt", "{so}", "{gen}", "emit", "all", "ALL"]
+ORDEN_C = ["{clang}", "-I{inc}", "-O2", "-g", "-DNDEBUG", "-std=gnu++20", "-fPIC", "-ffp-contract=off", "-g0", "-ffile-compilation-dir=.",
+           "{opt}", "-mfma", "-fno-strict-aliasing", "-fwrapv", "-Wno-unused-label", "-w"]
+OPT_NORMAL, OPT_HOT = "-O1", "-O2"
+ORDEN_L = ["-fPIC", "-shared", "-fuse-ld=lld", "-Wl,-soname,libpb3.so"]
+LIBS_L = ["-Wl,--whole-archive", "{runtime}", "-Wl,--no-whole-archive", "-ldl", "-lpthread"]
 
 
-def ruta_lib(sha):
-    return os.path.join(CACHE, "lib", clave_lib(sha), "libpb3.so")
+def orden_enlace(clang, lib, objetos, runtime):
+    return [clang, *ORDEN_L, "-o", lib, *objetos, *(a.format(runtime=runtime) for a in LIBS_L)]
 
 
-ORDEN_C = ["clang++", "-I{inc}", "-O2", "-g", "-DNDEBUG", "-std=gnu++20", "-fPIC", "-ffp-contract=off", "-g0", "{opt}", "-mfma",
-           "-fno-strict-aliasing", "-fwrapv", "-Wno-unused-label", "-w"]   # las mismas que CMake da a libpb3 (CMakeLists.txt)
+def huella(*entradas):
+    return hashlib.sha256(json.dumps(entradas, sort_keys=True).encode()).hexdigest()
 
 
-def recompilar(ui, version, juego, forzar=False):
-    """Genera el C++ desde los metadatos, lo compila y enlaza libpb3.so. Devuelve su ruta."""
-    so = os.path.join(juego, "libpayback3.so")
-    sha = leer_json(os.path.join(juego, "completo.json"))["so_sha256"]
-    lib = ruta_lib(sha)
-    if os.path.exists(lib) and not forzar:
-        return lib
-    obra = os.path.join(CACHE, "obra", clave_lib(sha))   # se borra al terminar
-    if forzar:
-        shutil.rmtree(obra, ignore_errors=True)
+def huella_archivo(ruta):
+    with open(ruta, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def bibliotecas_herramienta(programa):
+    # En Fedora los ejecutables de clang y lld cargan su implementación desde .so.
+    salida = subprocess.run(["ldd", programa], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    return sorted(m[1] for linea in salida.stdout.splitlines()
+                  if (m := re.fullmatch(r"\s*(?:\S+ => )?(/.+) \(0x[0-9a-f]+\)", linea)))
+
+
+def consultar_clang(orden, entrada=None):
+    resultado = subprocess.run(orden, input=entrada, capture_output=True)
+    if resultado.returncode:
+        raise Fallo("No se pudo consultar clang:\n" + resultado.stderr.decode(errors="replace")[-1500:])
+    return resultado
+
+
+def ordenes_clang(salida):
+    return [shlex.split(l) for l in salida.decode(errors="replace").splitlines() if l.startswith(' "')]
+
+
+def entradas_enlace(orden):
+    rutas = [Path(a[2:]) for a in orden if a.startswith("-L")]
+    entradas = [Path(a) for a in orden if os.path.isabs(a) and a != os.devnull and os.path.isfile(a)]
+    for a in orden:
+        if a.startswith("-l"):
+            nombre = a[2:]
+            nombres = [nombre[1:]] if nombre.startswith(":") else [f"lib{nombre}.so", f"lib{nombre}.a"]
+            if fichero := next((d / n for d in rutas for n in nombres if (d / n).is_file()), None):
+                entradas.append(fichero)
+    return sorted(set(entradas))
+
+
+def rutas_recompilacion(version, sha):
+    clang = shutil.which("clang++")
+    if not clang:
+        raise Fallo("Falta clang++. Instala clang para recompilar el juego.")
+    clang = os.path.abspath(clang)
+    recomp = os.path.join(LIBEXEC, "recomp")
+    runtime = os.path.join(LIB, "libpb3_rt.a")
+    inc = Path(SHARE, "include")
+    datos = versiones_admitidas()[version][0]
+    contenido = cache(huella_archivo)
+
+    def herramienta(ruta):
+        return [(p, contenido(os.path.realpath(p))) for p in [ruta, *bibliotecas_herramienta(ruta)]]
+
+    # La salida del preprocesador incluye las cabeceras y macros del compilador anfitrión.
+    preprocesado = []
+    compiladores = {clang}
+    for opt in (OPT_NORMAL, OPT_HOT):
+        opciones = [a.format(clang=clang, inc=inc, opt=opt) for a in ORDEN_C]
+        p = consultar_clang(opciones + ["-E", "-dD", "-v", "-x", "c++", "-"],
+                            b"#include <recomp_rt.hpp>\n#include <cmath>\n#include <cstring>\n")
+        preprocesado.append((hashlib.sha256(p.stdout).hexdigest(), hashlib.sha256(p.stderr).hexdigest()))
+        compiladores.update(o[0] for o in ordenes_clang(p.stderr) if "-cc1" in o and os.path.isfile(o[0]))
+    objetos = huella(sha, contenido(datos), contenido(meta.__file__), herramienta(sys.executable), herramienta(recomp),
+                    [(str(p.relative_to(inc)), contenido(str(p))) for p in sorted(inc.rglob("*")) if p.is_file()],
+                    ORDEN_META, ORDEN_RECOMP, ORDEN_C, OPT_NORMAL, OPT_HOT,
+                    [herramienta(p) for p in sorted(compiladores)], preprocesado)
+
+    plan = consultar_clang(orden_enlace(clang, os.devnull, [os.devnull], runtime) + ["-###"])
+    ordenes = ordenes_clang(plan.stderr)
+    if not ordenes or not os.path.isfile(ordenes[-1][0]):
+        raise Fallo("clang no encontró el enlazador lld.")
+    orden = ordenes[-1]
+    enlace = huella(objetos, ORDEN_L, LIBS_L, orden, herramienta(orden[0]), contenido(runtime),
+                   [(str(p), contenido(os.path.realpath(p))) for p in entradas_enlace(orden[1:])])
+    obra = os.path.join(CACHE, "obra", f"{sha}-{objetos}")
+    lib = os.path.join(CACHE, "lib", f"{sha}-{enlace}", "libpb3.so")
+    return clang, obra, lib
+
+
+def ruta_lib(version, sha):
+    return rutas_recompilacion(version, sha)[2]
+
+
+def compilar_objetos(ui, version, so, clang, obra):
+    # obj.tmp guarda el progreso; obj solo existe cuando el conjunto está completo.
+    objetos = Path(obra, "obj")
+    if objetos.is_dir():
+        return sorted(str(o) for o in objetos.glob("*.o"))
     gen = os.path.join(obra, "gen")
+    objs = os.path.join(obra, "obj.tmp")
     shutil.rmtree(gen + ".tmp", ignore_errors=True)
-    for parcial in Path(obra, "obj").glob("*.o.tmp"):
+    for parcial in Path(objs).glob("*.o.tmp"):
         parcial.unlink()
-    Path(lib + ".tmp").unlink(missing_ok=True)
     comprobar_espacio(CACHE, max(90, ESPACIO_MB["compilar"] - bytes_en_disco(obra) // MB), "recompilar el juego")
     if not os.path.isdir(gen):   # 1. C++ (unos 15 s): entero en gen.tmp y luego se renombra
         ui.etapa("generar", "Generando el C++ del juego a partir de tu .so…")
-        r, salida = ui.control.ejecutar([sys.executable, "-I", meta.__file__, "generar", versiones_admitidas()[version][0], so, gen + ".tmp"])
+        opciones = dict(meta=meta.__file__, datos=versiones_admitidas()[version][0], so=so, gen=gen + ".tmp",
+                        recomp=os.path.join(LIBEXEC, "recomp"))
+        r, salida = ui.control.ejecutar([a.format(**opciones) for a in ORDEN_META])
         if r:
             raise Fallo("No se pudieron generar los metadatos del juego:\n" + salida[-1500:])
-        r, salida = ui.control.ejecutar([os.path.join(LIBEXEC, "recomp"), f"--hooks={gen}.tmp/hooks.tsv", f"--hot={gen}.tmp/target_hot.txt",
-                                        so, gen + ".tmp", "emit", "all", "ALL"])
+        r, salida = ui.control.ejecutar([a.format(**opciones) for a in ORDEN_RECOMP])
         ui.registro(salida[-2000:])
         if r:
             raise Fallo("El recompilador ha fallado:\n" + salida[-1500:])
@@ -582,7 +663,6 @@ def recompilar(ui, version, juego, forzar=False):
         os.rename(gen + ".tmp", gen)
         sincronizar_carpeta(obra)
     src = os.path.join(gen, "recomp", "all")
-    objs = os.path.join(obra, "obj")
     os.makedirs(objs, exist_ok=True)
     fuentes = sorted(f for f in os.listdir(src) if f.endswith(".cpp"))
     pendientes = [f for f in fuentes if not os.path.exists(os.path.join(objs, f[:-4] + ".o"))]
@@ -595,7 +675,7 @@ def recompilar(ui, version, juego, forzar=False):
 
     def compila(f):
         o = os.path.join(objs, f[:-4] + ".o")
-        orden = [a.format(inc=inc, opt="-O2" if f.startswith("hot_") else "-O1") for a in ORDEN_C]
+        orden = [a.format(clang=clang, inc=inc, opt=OPT_HOT if f.startswith("hot_") else OPT_NORMAL) for a in ORDEN_C]
         r, salida = ui.control.ejecutar(orden + ["-c", os.path.join(src, f), "-o", o + ".tmp"])
         if r:
             raise Fallo(f"clang no ha podido compilar {f}:\n{salida[-1500:]}")
@@ -623,12 +703,28 @@ def recompilar(ui, version, juego, forzar=False):
             ui.control.cancelada.set()
             raise
     sincronizar_carpeta(objs)
+    os.rename(objs, objetos)
+    sincronizar_carpeta(obra)
     pr.fin("objetos compilados")
+    return [str(objetos / (f[:-4] + ".o")) for f in fuentes]
+
+
+def recompilar(ui, version, juego, forzar=False):
+    """Genera el C++ desde los metadatos, lo compila y enlaza libpb3.so. Devuelve su ruta."""
+    so = os.path.join(juego, "libpayback3.so")
+    sha = leer_json(os.path.join(juego, "completo.json"))["so_sha256"]
+    clang, obra, lib = rutas_recompilacion(version, sha)
+    if os.path.isfile(lib) and not forzar:
+        return lib
+    if forzar:
+        shutil.rmtree(obra, ignore_errors=True)
+    Path(lib + ".tmp").unlink(missing_ok=True)
+    objetos = compilar_objetos(ui, version, so, clang, obra)
+    shutil.rmtree(os.path.join(obra, "gen"), ignore_errors=True)
+    comprobar_espacio(CACHE, 90, "enlazar el juego")
     ui.etapa("enlazar", "Enlazando el juego recompilado…")
     os.makedirs(os.path.dirname(lib), exist_ok=True)
-    orden = ["clang++", "-fPIC", "-shared", "-fuse-ld=lld", "-Wl,-soname,libpb3.so", "-o", lib + ".tmp"]
-    orden += [os.path.join(objs, f[:-4] + ".o") for f in fuentes]
-    orden += ["-Wl,--whole-archive", os.path.join(LIB, "libpb3_rt.a"), "-Wl,--no-whole-archive", "-ldl", "-lpthread"]
+    orden = orden_enlace(clang, lib + ".tmp", objetos, os.path.join(LIB, "libpb3_rt.a"))
     r, salida = ui.control.ejecutar(orden)
     if r:
         raise Fallo("No se ha podido enlazar libpb3.so:\n" + salida[-1500:])
@@ -636,10 +732,10 @@ def recompilar(ui, version, juego, forzar=False):
     ui.control.comprobar()
     os.replace(lib + ".tmp", lib)
     sincronizar_carpeta(os.path.dirname(lib))
-    shutil.rmtree(obra, ignore_errors=True)   # el C++ y los objetos ya no hacen falta
-    for vieja in os.listdir(os.path.dirname(os.path.dirname(lib))):   # libpb3 de otras versiones del port
-        if vieja != clave_lib(sha) and vieja.startswith(sha[:16]):
-            shutil.rmtree(os.path.join(CACHE, "lib", vieja), ignore_errors=True)
+    for vigente in (Path(obra), Path(lib).parent):
+        for anterior in vigente.parent.iterdir():
+            if anterior != vigente and anterior.name.startswith((sha + "-", sha[:16] + "-")):
+                shutil.rmtree(anterior, ignore_errors=True)
     ui.info(f"Juego recompilado ({os.path.getsize(lib) // MB} MB).")
     return lib
 
@@ -836,7 +932,13 @@ def estado_instalacion():
     if not juego:
         return ("pendiente" if pendiente else "sin_apk"), version
     sha = leer_json(os.path.join(juego, "completo.json")).get("so_sha256")
-    if not sha or pendiente or not os.path.isfile(ruta_lib(sha)) or not os.path.isfile(marca_texturas(sha)):
+    if not sha or pendiente or not os.path.isfile(marca_texturas(sha)):
+        return "pendiente", version
+    try:
+        lista = os.path.isfile(ruta_lib(version, sha))
+    except (Fallo, OSError):
+        lista = False
+    if not lista:
         return "pendiente", version
     return "lista", version
 
@@ -893,9 +995,15 @@ def diagnostico():
     out.append(f"juego: {version or 'sin preparar'} en {juego or os.path.join(DATOS, 'juego')}")
     if juego:
         sha = leer_json(os.path.join(juego, "completo.json")).get("so_sha256", "")
-        out += [f"  .so sha256 {sha}", f"  libpb3: {ruta_lib(sha)} ({tam_mb(ruta_lib(sha))})"]
+        out.append(f"  .so sha256 {sha}")
+        try:
+            lib = ruta_lib(version, sha)
+            out.append(f"  libpb3: {lib} ({tam_mb(lib)})")
+        except (Fallo, OSError) as e:
+            out.append(f"  libpb3: {e}")
     for nombre, r in (("partidas", PARTIDAS), ("caché de texturas", os.path.join(CACHE, "bc7")), ("caché del juego (mips)",
-                      os.path.join(CACHE, "juego")), ("a medias", os.path.join(CACHE, "obra")), ("configuración", PORT_TOML)):
+                      os.path.join(CACHE, "juego")), ("objetos de compilación", os.path.join(CACHE, "obra")),
+                      ("configuración", PORT_TOML)):
         out.append(f"{nombre}: {r} ({tam_mb(r)})")
     regs = os.path.join(ESTADO, "registros")
     if os.path.isdir(regs) and os.listdir(regs):

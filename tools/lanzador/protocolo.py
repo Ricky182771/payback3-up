@@ -153,7 +153,7 @@ def ejecutar(motor, ui, accion, ruta):
         version, juego = motor.juego_preparado()
         sha = motor.leer_json(os.path.join(juego, "completo.json"))["so_sha256"]
         motor.crear_port_toml(version)
-        motor.jugar(ui, version, juego, motor.ruta_lib(sha))
+        motor.jugar(ui, version, juego, motor.ruta_lib(version, sha))
 
 
 def abrir_registro(motor, escribir):

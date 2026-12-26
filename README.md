@@ -49,6 +49,10 @@ sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capsto
   libvorbis-devel opusfile-devel taglib-devel
 ```
 
+The vehicle radio build uses the system `pkg-config` modules. Fedora provides `vorbisfile` in `libvorbis-devel`,
+`opusfile` in `opusfile-devel`, and `taglib` in `taglib-devel`. Install the packages listed above and build with the default
+`pkg-config` search paths.
+
 Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs:
 
 | Step | Time | Disk |
@@ -118,6 +122,9 @@ The terminal launcher still prepares the game and starts it in one command:
 
 **The first start is slow.** After the recompilation, the first load takes about 75 s while the game and the driver fill their caches. Later loads take about 26 s. If you
 interrupt the preparation, it continues where it stopped. The launcher's messages are in Spanish.
+
+After an update, the launcher checks the build inputs and refreshes the cached game library as needed. It keeps the compiled game objects
+so that a runtime-only update needs just a relink.
 
 | Action | Keyboard and mouse | Gamepad |
 |---|---|---|
@@ -198,6 +205,8 @@ reads the music folders in read-only mode. The decoder dependencies and versions
 - **The game closes with an error**: open an issue with the output of `./payback3 --diagnostico`. Remove personal paths first.
 
 ## Contributing
+
+Run the launcher cache regression test with `python3 tests/test_cache_lanzador.py`. It uses Clang, lld and llvm-ar to link a small test library.
 
 To run the window tests, configure its build with `-DBUILD_TESTING=ON`, then run `cmake --build build-lanzador --parallel 3` and
 `ctest --test-dir build-lanzador --output-on-failure`. The tests use a simulated engine and run offscreen.
