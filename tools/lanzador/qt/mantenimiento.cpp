@@ -1,4 +1,5 @@
 #include "mantenimiento.hpp"
+#include "accesos.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -18,7 +19,7 @@
 #include <utility>
 
 Mantenimiento::Mantenimiento(ComandoMotor comando, bool espanol, QWidget *padre)
-    : QDialog(padre), motor(std::move(comando)), espanol(espanol)
+    : QDialog(padre), motor(comando), espanol(espanol)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setWindowTitle(texto("Mantenimiento", "Maintenance"));
@@ -91,7 +92,18 @@ Mantenimiento::Mantenimiento(ComandoMotor comando, bool espanol, QWidget *padre)
     grupos->addWidget(carpetas);
     auto *diagnostico = new QPushButton(texto("Copiar diagnóstico", "Copy diagnostics"));
     diagnostico->setObjectName("copiarDiagnostico");
-    grupos->addWidget(diagnostico, 0, Qt::AlignLeft);
+    auto *herramientas = new QHBoxLayout;
+    herramientas->addWidget(diagnostico);
+    auto *accesosDirectos = new QPushButton(texto("Accesos directos…", "Shortcuts…"));
+    accesosDirectos->setObjectName("abrirAccesos");
+    herramientas->addWidget(accesosDirectos);
+    herramientas->addStretch();
+    grupos->addLayout(herramientas);
+    connect(accesosDirectos, &QPushButton::clicked, this, [this, comando = std::move(comando)] {
+        auto *dialogo = new Accesos(comando, this->espanol, this);
+        dialogo->open();
+        dialogo->consultar();
+    });
     connect(diagnostico, &QPushButton::clicked, this, [this] { iniciar("mantenimiento-diagnostico"); });
     grupos->addStretch();
 

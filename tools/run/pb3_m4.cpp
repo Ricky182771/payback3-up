@@ -273,6 +273,7 @@ int main(int argc, char** argv) {
     rt::android::vk_load();
 #ifndef _WIN32
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    SDL_SetAppMetadata("Payback 3 UP", nullptr, "payback3-up");
 #endif
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "[sdl] SDL_Init: %s\n", SDL_GetError()); return 1; }

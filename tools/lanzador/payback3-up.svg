@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Payback 3 UP launcher -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#193251"/>
+  <path d="M15 19v28l23-14z" fill="#f2f6ff"/>
+  <path d="m37 23 10-10 10 10h-7v10h-6V23z" fill="#65d7c4"/>
+</svg>

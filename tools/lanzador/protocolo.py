@@ -258,8 +258,10 @@ def mantener(motor, ui, accion, pedido):
 
 MANTENIMIENTO = ("mantenimiento-listar", "mantenimiento-carpeta", "mantenimiento-diagnostico",
                  "mantenimiento-respaldar", "mantenimiento-restaurar", "mantenimiento-plan", "mantenimiento-aplicar")
-MANTENIMIENTO_CON_PETICION = ("mantenimiento-carpeta", "mantenimiento-restaurar",
-                             "mantenimiento-plan", "mantenimiento-aplicar")
+ACCESOS = ("accesos-estado", "accesos-crear", "accesos-quitar")
+CON_PETICION = ("mantenimiento-carpeta", "mantenimiento-restaurar", "mantenimiento-plan", "mantenimiento-aplicar",
+                "accesos-crear", "accesos-quitar")
+GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS)
 
 
 def ejecutar(motor, ui, accion, ruta, pedido):
@@ -271,6 +273,9 @@ def ejecutar(motor, ui, accion, ruta, pedido):
         ruta_config = Path(os.environ.get("PB3_CONFIG") or motor.PORT_TOML)
         with configuracion.bloqueo(ruta_config):
             mantener(motor, ui, accion, pedido)
+    elif accion in ACCESOS:
+        import accesos
+        emitir("accesos", **accesos.gestionar(motor, accion, pedido.get("destino", "")))
     elif accion == "requisitos":
         emitir("estado", **estado(motor))
         requisitos(motor, ui, ruta)
@@ -315,14 +320,14 @@ def error_config_archivo(exc):
 def iniciar(motor, accion, ruta):
     ui = interfaz(motor)
     escribir = accion in ("preparar", "jugar")
-    bloquear = escribir or accion in MANTENIMIENTO or (accion == "config-guardar" and os.name != "nt")
+    bloquear = escribir or accion in GESTION_LOCAL or (accion == "config-guardar" and os.name != "nt")
     codigo = 0
     try:
         with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=bloquear):
             if padre := os.environ.get("PB3_LANZADOR_PADRE"):
                 motor.vigilar_padre(int(padre))
             try:
-                pedido = leer_peticion() if accion in MANTENIMIENTO_CON_PETICION else {}
+                pedido = leer_peticion() if accion in CON_PETICION else {}
                 if os.environ.get("PB3_LANZADOR_STDIN") == "1" and accion not in ("config-guardar", "radio-analizar"):
                     Thread(target=vigilar_stdin, args=(ui.control,), daemon=True).start()
                 ui.control.comprobar()
@@ -337,7 +342,7 @@ def iniciar(motor, accion, ruta):
                 ui.registro(str(e))
                 codigo = 130
             except OSError as e:
-                if accion.startswith("config-") or accion == "radio-analizar" or accion in MANTENIMIENTO:
+                if accion.startswith("config-") or accion == "radio-analizar" or accion in GESTION_LOCAL:
                     error_config_archivo(e)
                 else:
                     registrar_fallo(motor, ui, motor.error_de_disco(e))
@@ -351,7 +356,7 @@ def iniciar(motor, accion, ruta):
                 codigo = 1
     except (motor.Fallo, OSError) as e:
         ui.log = None
-        if accion == "config-guardar" or accion in MANTENIMIENTO:
+        if accion == "config-guardar" or accion in GESTION_LOCAL:
             if isinstance(e, OSError):
                 error_config_archivo(e)
             else:
@@ -365,7 +370,7 @@ def iniciar(motor, accion, ruta):
 
 def main(motor, args):
     acciones = ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar",
-                "radio-analizar", *MANTENIMIENTO)
+                "radio-analizar", *GESTION_LOCAL)
     if not args or args[0] not in acciones or len(args) > (2 if args[0] in ("preparar", "requisitos") else 1):
         emitir("error", detalle="Operación desconocida del lanzador.", registro=None)
         emitir("fin", codigo=2, **estado(motor))

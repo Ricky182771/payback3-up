@@ -25,10 +25,11 @@ pon 644 "$BIONIC_SO" usr/lib64/payback3/libbionic.so    # AArch64: la imagen de 
 pon 644 runtime/recomp_rt.hpp usr/share/payback3/include/recomp_rt.hpp
 pon 644 "targets/$TARGET.meta" "usr/share/payback3/targets/$TARGET.meta"
 for f in apk meta; do pon 644 "tools/py/$f.py" "usr/share/payback3/py/$f.py"; done
-for f in protocolo configuracion mantenimiento; do pon 644 "tools/lanzador/$f.py" "usr/share/payback3/py/$f.py"; done
+for f in protocolo configuracion mantenimiento accesos; do pon 644 "tools/lanzador/$f.py" "usr/share/payback3/py/$f.py"; done
 qt=()
 if [ -x build-lanzador/pb3_lanzador ]; then
     qt=(--with qt)
+    pon 644 tools/lanzador/payback3-up.svg usr/share/payback3/payback3-up.svg
     pon 755 build-lanzador/pb3_lanzador usr/libexec/payback3/pb3_lanzador
     pon 644 paquete/payback3.desktop usr/share/applications/payback3.desktop
     pon 644 paquete/payback3.svg usr/share/icons/hicolor/scalable/apps/payback3.svg

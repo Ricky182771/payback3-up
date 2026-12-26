@@ -70,7 +70,11 @@ import configuracion  # noqa: E402
 import meta            # noqa: E402  (tools/py/meta.py: metadatos de recompilación)
 
 HOME = os.path.expanduser("~")
-xdg = lambda var, defecto: os.path.join(os.environ.get(var) or os.path.join(HOME, defecto), "payback3")
+def xdg(var, defecto):
+    ruta = os.environ.get(var, "")
+    return os.path.join(ruta if os.path.isabs(ruta) else os.path.join(HOME, defecto), "payback3")
+
+
 DATOS, CACHE = xdg("XDG_DATA_HOME", ".local/share"), xdg("XDG_CACHE_HOME", ".cache")
 CONFIG, ESTADO = xdg("XDG_CONFIG_HOME", ".config"), xdg("XDG_STATE_HOME", ".local/state")
 PORT_TOML = os.path.join(CONFIG, "port.toml")

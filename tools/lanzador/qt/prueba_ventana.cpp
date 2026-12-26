@@ -1,5 +1,6 @@
 #include "ventana.hpp"
 #include "mantenimiento.hpp"
+#include "accesos.hpp"
 #include "configuracion.hpp"
 
 #include <QApplication>
@@ -644,6 +645,41 @@ private slots:
         responder(QMessageBox::Yes);
         QCOMPARE(estado->text(), "Cachés limpiadas.");
         QVERIFY(!QFile::exists(fichero.fileName()));
+    }
+
+    void accesosMotorReal()
+    {
+        const auto motor = qEnvironmentVariable("PB3_PRUEBA_CONFIG_MOTOR");
+        if (motor.isEmpty())
+            QSKIP("La prueba requiere el motor empaquetado.");
+        for (const auto &nombre : {"CONFIG", "DATA", "CACHE", "STATE"})
+            qputenv(QByteArray("XDG_") + nombre + "_HOME", home->filePath(QByteArray(nombre).toLower()).toUtf8());
+
+        Accesos dialogo({motor, {}}, true, nullptr);
+        dialogo.setAttribute(Qt::WA_DeleteOnClose, false);
+        dialogo.show();
+        dialogo.consultar();
+        auto *crear = dialogo.findChild<QPushButton *>("crearAcceso-menu");
+        auto *quitar = dialogo.findChild<QPushButton *>("quitarAcceso-menu");
+        QTRY_VERIFY(crear->isEnabled());
+        QVERIFY(!quitar->isEnabled());
+        crear->click();
+        QTRY_VERIFY(quitar->isEnabled());
+        const auto ruta = home->filePath("data/applications/payback3-up.desktop");
+        QVERIFY(QFile::exists(ruta));
+        QVERIFY(QFile::setPermissions(ruta, QFile::ReadOwner | QFile::WriteOwner));
+        dialogo.consultar();
+        QTRY_COMPARE(crear->text(), "Reparar");
+        const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        if (!capturas.isEmpty())
+            QVERIFY(dialogo.grab().save(QDir(capturas).filePath("accesos-directos.png")));
+        crear->click();
+        QTRY_VERIFY(quitar->isEnabled());
+        QCOMPARE(crear->text(), "Crear");
+        quitar->click();
+        QTRY_VERIFY(crear->isEnabled());
+        QVERIFY(!QFile::exists(ruta));
+        dialogo.hide();
     }
 
     void radioInterfaz()

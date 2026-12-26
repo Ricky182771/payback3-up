@@ -8,7 +8,7 @@ int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
     app.setApplicationName("Payback 3 UP");
-    app.setDesktopFileName("payback3");
+    app.setDesktopFileName("payback3-up");
     app.setStyle("Fusion");
     app.setQuitOnLastWindowClosed(false);
 

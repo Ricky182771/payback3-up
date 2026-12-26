@@ -23,6 +23,8 @@ bool valido(const QJsonObject &datos)
     const auto tipo = datos.value("tipo");
     if (tipo == "estado" || tipo == "fin")
         return esEstado(datos) && (tipo == "estado" || datos.value("codigo").toInt(-1) >= 0);
+    if (tipo == "accesos")
+        return datos.value("menu").isString() && datos.value("escritorio").isString();
     if (tipo == "mantenimiento")
         return true;
     if (tipo == "configuracion")
