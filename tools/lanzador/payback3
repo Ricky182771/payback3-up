@@ -66,6 +66,7 @@ LIBEXEC = os.path.join(PREFIX, "libexec/payback3")
 LIB = os.path.join(PREFIX, "lib64/payback3")
 sys.path.insert(0, os.path.join(SHARE, "py"))
 import apk as apkmod   # noqa: E402  (tools/py/apk.py: lectura del AndroidManifest)
+import configuracion  # noqa: E402
 import meta            # noqa: E402  (tools/py/meta.py: metadatos de recompilación)
 
 HOME = os.path.expanduser("~")
@@ -777,38 +778,62 @@ def idioma_sistema():
 
 
 def version_toml(nueva=None):
-    """juego.version de port.toml ("auto" si no hay); con nueva, la cambia (pb3_m4 no arranca si no es la suya)."""
+    """Versión seleccionada o auto. La migración solo modifica esa clave."""
+    import tomllib
+
     try:
-        lineas = open(PORT_TOML).read().split("\n")
+        actual = configuracion.leer(PORT_TOML)
     except OSError:
+        if nueva:
+            raise
         return "auto"
-    seccion, actual = "", "auto"
-    for i, l in enumerate(lineas):
-        t = l.strip()
-        if t.startswith("["):
-            seccion = t.strip("[]").strip()
-        elif seccion == "juego" and re.match(r"version\s*=", t):
-            m = re.match(r'(\s*version\s*=\s*)"([^"]*)"(.*)', l)
-            if not m:
-                continue
-            actual = m[2]
-            if nueva and actual not in ("auto", nueva):
-                lineas[i] = f'{m[1]}"{nueva}"{m[3]}'
-                with open(PORT_TOML + ".tmp", "w") as f:
-                    f.write("\n".join(lineas))
-                os.replace(PORT_TOML + ".tmp", PORT_TOML)
-    return actual
+    if actual is None:
+        return "auto"
+    try:
+        juego = tomllib.loads(actual.decode("utf-8-sig")).get("juego")
+        version = juego.get("version") if isinstance(juego, dict) else None
+        if not isinstance(version, str):
+            return "auto"
+    except (ValueError, UnicodeError):
+        return "auto"
+    if nueva and version not in ("auto", nueva):
+        ruta = Path(PORT_TOML)
+        with configuracion.bloqueo(ruta):
+            if configuracion.leer(ruta) != actual:
+                raise Fallo("port.toml cambió fuera del lanzador. Vuelve a abrir el juego.")
+            # Solo se admite una versión por paquete. El cambio permite migrar un archivo anterior.
+            patch = f'[juego]\nversion = "{nueva}"\n'.encode()
+            herramienta = Path(LIBEXEC, "pb3_config")
+            nuevo = configuracion.invocar(herramienta, "editar", actual + b"\0" + patch)
+
+            def comprobar():
+                if configuracion.leer(ruta) != actual:
+                    raise Fallo("port.toml cambió fuera del lanzador. Vuelve a abrir el juego.")
+
+            configuracion.reemplazar(ruta, actual, nuevo, comprobar)
+    return version
+
+
+def port_toml_inicial(version=None):
+    version = version or max(versiones_admitidas(), key=clave_version)
+    return (Path(SHARE, "port.toml").read_bytes().replace(b"@IDIOMA@", idioma_sistema().encode("utf-8"))
+            .replace(b"@VERSION@", version.encode("utf-8")))
 
 
 def crear_port_toml(version):
-    """port.toml con los valores por defecto del paquete, si aún no existe (los cambios del usuario no se tocan)."""
-    if os.path.exists(PORT_TOML):
+    """Crea el perfil del lanzador si aún no existe."""
+    ruta = Path(PORT_TOML)
+    if ruta.exists():
         return
-    texto = open(os.path.join(SHARE, "port.toml")).read().replace("@IDIOMA@", idioma_sistema()).replace("@VERSION@", version)
-    os.makedirs(CONFIG, exist_ok=True)
-    with open(PORT_TOML + ".tmp", "w") as f:
-        f.write(texto)
-    os.replace(PORT_TOML + ".tmp", PORT_TOML)
+    with configuracion.bloqueo(ruta):
+        if ruta.exists():
+            return
+
+        def comprobar():
+            if ruta.exists():
+                raise Fallo("port.toml apareció mientras se creaba. Vuelve a abrir el juego.")
+
+        configuracion.reemplazar(ruta, None, port_toml_inicial(version), comprobar)
 
 
 def jugar(ui, version, juego, lib):
@@ -1063,9 +1088,9 @@ def main(args):
                 if os.environ.get("PB3_SOLO_PREPARAR"):
                     return 0
                 return jugar(ui, version, juego, lib)
-            except (Fallo, OSError, KeyboardInterrupt) as e:
+            except (Fallo, OSError, KeyboardInterrupt, configuracion.ErrorConfig) as e:
                 return error_terminal(ui, e)
-    except (Fallo, OSError, KeyboardInterrupt) as e:
+    except (Fallo, OSError, KeyboardInterrupt, configuracion.ErrorConfig) as e:
         ui.log = None
         return error_terminal(ui, e)
 

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -63,6 +64,18 @@ Config parse_config(const std::string& text);
 std::string config_defaults();
 std::string config_model(const std::string& text);   // JSON: esquema y valores efectivos
 std::string config_edit(const std::string& text, const std::string& patch);   // cambios TOML, validados
+class ConfigLock {
+public:
+    explicit ConfigLock(const std::string& path);
+    ~ConfigLock();
+    ConfigLock(const ConfigLock&) = delete;
+    ConfigLock& operator=(const ConfigLock&) = delete;
+
+private:
+    struct File;
+    std::unique_ptr<File> file;
+};
+
 // Lee el fichero (lo crea con los valores por defecto, comentados, si no existe) y pone las variables
 // PB3_* que correspondan sin pisar las que ya estén en el entorno. path vacío o /dev/null: valores por defecto.
 Config load_config(const std::string& path);

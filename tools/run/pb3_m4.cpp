@@ -21,6 +21,7 @@
 //   PB3_INPUT_PLAY / PB3_INPUT_REC (input.cpp), PB3_AUDIO_REC=1 (audio.cpp).
 // En OUT: vulkan.txt (consultas y decisiones), frames.txt + frame_ms.tsv, captura_*.png,
 // validacion*.txt, tiempo.txt, las trazas por hilo y, con recomp --count, counts.tsv.
+#include <optional>
 #include <vulkan/vulkan.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -255,8 +256,11 @@ int main(int argc, char** argv) {
     setenv("PB3_STOP", "-", 0);   // sin parada salvo que se pida ("-": Windows no admite variables vacías)
     // memoria_mb y limite_mb: sus valores por defecto y el porqué, en config.cpp.
     host::Config cfg;
+    std::optional<host::ConfigLock> config_lock;
     try {
-        cfg = host::load_config(env("PB3_CONFIG", home + "/.config/payback3/port.toml"));
+        const auto path = env("PB3_CONFIG", home + "/.config/payback3/port.toml");
+        config_lock.emplace(path);
+        cfg = host::load_config(path);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "[config] port.toml: %s\n", e.what());
         return 1;

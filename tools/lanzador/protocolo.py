@@ -4,7 +4,13 @@ estado no escribe. requisitos publica estado y comprobaciones. preparar acepta u
 opcional y conserva la selección hasta extraerla. jugar exige una instalación lista.
 SIGTERM cancela la preparación. Con PB3_LANZADOR_STDIN=1, cerrar stdin también cancela
 la operación. fin cierra la operación con el estado actual.
+
+config-leer publica configuracion con el esquema, los valores y su revisión.
+config-guardar acepta una línea JSON por stdin con v, revision y cambios (id: valor).
+Publica configuracion al guardar o error con id, seguido de fin.
+
 """
+import errno
 import json
 import os
 import shutil
@@ -14,6 +20,8 @@ import traceback
 from contextlib import nullcontext
 from pathlib import Path
 from threading import Thread
+
+import configuracion
 
 
 def emitir(tipo, **datos):
@@ -38,7 +46,7 @@ def requisitos(motor, ui):
             flags = next((l.split(":", 1)[1].split() for l in f if l.startswith("flags")), [])
         cpu = {"avx2", "fma"}.issubset(flags)
     emitir("requisito", id="cpu", ok=cpu,
-           detalle="x86-64 con AVX2 y FMA." if cpu else "Hace falta una CPU x86-64 con AVX2 y FMA.")
+           detalle="x86-64 con AVX2 y FMA." if cpu else "Procesador no compatible. Se requiere x86-64 con AVX2 y FMA.")
 
     faltan = [p for p in ("clang++", "ld.lld") if not shutil.which(p)]
     if faltan:
@@ -140,8 +148,30 @@ def registrar_fallo(motor, ui, mensaje, registro=None):
     emitir("error", detalle=mensaje, registro=registro)
 
 
+def ajustes(motor, accion):
+    archivo = Path(motor.PORT_TOML)
+    herramienta = Path(motor.LIBEXEC, "pb3_config.exe" if os.name == "nt" else "pb3_config")
+    inicial = motor.port_toml_inicial()
+    if accion == "config-leer":
+        datos = configuracion.modelo(archivo, herramienta, inicial)
+    else:
+        linea = sys.stdin.buffer.readline(256 * 1024 + 1)
+        try:
+            if not linea.endswith(b"\n") or len(linea) > 256 * 1024:
+                raise ValueError()
+            pedido = json.loads(linea)
+            if not isinstance(pedido, dict) or pedido.get("v") != 1 or not isinstance(pedido.get("revision"), str):
+                raise ValueError()
+        except (ValueError, UnicodeError) as exc:
+            raise configuracion.ErrorConfig("invalida", "Petición de configuración inválida.") from exc
+        datos = configuracion.guardar(archivo, herramienta, inicial, pedido["revision"], pedido.get("cambios"))
+    emitir("configuracion", **datos)
+
+
 def ejecutar(motor, ui, accion, ruta):
-    if accion == "requisitos":
+    if accion in ("config-leer", "config-guardar"):
+        ajustes(motor, accion)
+    elif accion == "requisitos":
         emitir("estado", **estado(motor))
         requisitos(motor, ui)
     elif accion == "preparar":
@@ -173,27 +203,42 @@ def vigilar_stdin(control):
     control.cancelada.set()
 
 
+def error_config_archivo(exc):
+    sin_espacio = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+    emitir("error", id="espacio" if exc.errno in sin_espacio else "archivo", detalle=str(exc), registro=None)
+
+
 def iniciar(motor, accion, ruta):
     ui = interfaz(motor)
     escribir = accion in ("preparar", "jugar")
+    bloquear = escribir or (accion == "config-guardar" and os.name != "nt")
     codigo = 0
     try:
-        with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=escribir):
+        with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=bloquear):
             if padre := os.environ.get("PB3_LANZADOR_PADRE"):
                 motor.vigilar_padre(int(padre))
-            if os.environ.get("PB3_LANZADOR_STDIN") == "1":
+            if os.environ.get("PB3_LANZADOR_STDIN") == "1" and accion != "config-guardar":
                 Thread(target=vigilar_stdin, args=(ui.control,), daemon=True).start()
             try:
                 ui.control.comprobar()
                 ejecutar(motor, ui, accion, ruta)
+            except configuracion.ErrorConfig as e:
+                emitir("error", id=e.codigo, detalle=str(e), registro=None)
+                codigo = 1
             except motor.FalloJuego as e:
                 registrar_fallo(motor, ui, str(e), e.registro)
                 codigo = 1
             except motor.Cancelado as e:
                 ui.registro(str(e))
                 codigo = 130
-            except (motor.Fallo, OSError) as e:
-                registrar_fallo(motor, ui, motor.error_de_disco(e) if isinstance(e, OSError) else str(e))
+            except OSError as e:
+                if accion.startswith("config-"):
+                    error_config_archivo(e)
+                else:
+                    registrar_fallo(motor, ui, motor.error_de_disco(e))
+                codigo = 1
+            except motor.Fallo as e:
+                registrar_fallo(motor, ui, str(e))
                 codigo = 1
             except Exception:
                 ui.registro(traceback.format_exc())
@@ -201,14 +246,20 @@ def iniciar(motor, accion, ruta):
                 codigo = 1
     except (motor.Fallo, OSError) as e:
         ui.log = None
-        registrar_fallo(motor, ui, motor.error_de_disco(e) if isinstance(e, OSError) else str(e))
+        if accion == "config-guardar":
+            if isinstance(e, OSError):
+                error_config_archivo(e)
+            else:
+                emitir("error", id="ocupada", detalle=str(e), registro=None)
+        else:
+            registrar_fallo(motor, ui, motor.error_de_disco(e) if isinstance(e, OSError) else str(e))
         codigo = 1
     emitir("fin", codigo=codigo, **estado(motor))
     return codigo
 
 
 def main(motor, args):
-    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar") or len(args) > (2 if args[0] == "preparar" else 1):
+    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar") or len(args) > (2 if args[0] == "preparar" else 1):
         emitir("error", detalle="Operación desconocida del lanzador.", registro=None)
         emitir("fin", codigo=2, **estado(motor))
         return 2

@@ -36,7 +36,8 @@ class CacheLanzador(unittest.TestCase):
             (share / d).mkdir(parents=True)
         for modulo in ("apk.py", "meta.py"):
             shutil.copyfile(ROOT / "tools/py" / modulo, share / "py" / modulo)
-        shutil.copyfile(ROOT / "tools/lanzador/protocolo.py", share / "py/protocolo.py")
+        for modulo in ("protocolo.py", "configuracion.py"):
+            shutil.copyfile(ROOT / "tools/lanzador" / modulo, share / "py" / modulo)
         (share / "VERSION").write_text("0.8.3-11\n")
         (share / "include/recomp_rt.hpp").write_text("#define SUMANDO 10\n")
 

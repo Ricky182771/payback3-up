@@ -1,10 +1,14 @@
 // Configuración del port y modelo que publica el motor del lanzador.
-#include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -29,7 +33,6 @@ struct Value {
     size_t begin, end;
     Form form = Form::bare;
     std::vector<std::string> items;
-    std::vector<std::string_view> comments;
     double number = 0;
 };
 
@@ -56,16 +59,10 @@ struct Parser {
         pos = end == std::string_view::npos ? text.size() : end + 1;
         line++;
     }
-    void array_ws(Value& value) {
+    void array_ws() {
         ws();
         while (peek() == '#' || peek() == '\n') {
-            size_t start = pos;
             next_line();
-            if (text[start] == '#') {
-                size_t end = pos;
-                while (text[end - 1] == '\n' || text[end - 1] == '\r') end--;
-                value.comments.push_back(text.substr(start, end - start));
-            }
             ws();
         }
     }
@@ -140,15 +137,15 @@ struct Parser {
         if (peek() == '[') {
             value.form = Form::list;
             pos++;
-            array_ws(value);
+            array_ws();
             while (peek() != ']') {
                 if (peek() != '"' && peek() != '\'') fail("se esperaba texto entre comillas en la lista");
                 value.items.push_back(string());
-                array_ws(value);
+                array_ws();
                 if (peek() == ']') break;
                 if (peek() != ',') fail("se esperaba , o ]");
                 pos++;
-                array_ws(value);
+                array_ws();
             }
             pos++;
         } else if (peek() == '"' || peek() == '\'') {
@@ -166,7 +163,7 @@ struct Parser {
         return value;
     }
     // Localiza los límites sin interpretar valores de opciones que este port no conoce.
-    std::pair<size_t, size_t> raw_value() {
+    std::pair<size_t, size_t> raw_value(std::vector<std::string_view>* comments = nullptr) {
         ws();
         const size_t start = pos;
         std::string closes;
@@ -174,7 +171,13 @@ struct Parser {
             const char c = peek();
             if (c == '#' || c == '\n') {
                 if (closes.empty()) break;
+                const auto start = pos;
                 next_line();
+                if (comments && c == '#') {
+                    auto end = pos;
+                    while (text[end - 1] == '\n' || text[end - 1] == '\r') end--;
+                    comments->push_back(text.substr(start, end - start));
+                }
                 continue;
             }
             if (c == '"' || c == '\'') {
@@ -709,6 +712,38 @@ std::string config_edit(const std::string& text, const std::string& patch) {
     return updated;
 }
 
+struct ConfigLock::File {
+#ifdef _WIN32
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ~File() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+#else
+    int fd = -1;
+    ~File() { if (fd >= 0) close(fd); }
+#endif
+};
+
+ConfigLock::ConfigLock(const std::string& path) {
+    if (path.empty() || path == "/dev/null") return;
+    auto lock = std::filesystem::path(std::u8string(path.begin(), path.end()));
+    if (lock.has_parent_path()) std::filesystem::create_directories(lock.parent_path());
+    lock += ".lock";
+    file = std::make_unique<File>();
+#ifdef _WIN32
+    file->handle = CreateFileW(lock.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file->handle == INVALID_HANDLE_VALUE) throw std::runtime_error("no se puede abrir el bloqueo de " + path);
+    OVERLAPPED range{};
+    const bool acquired = LockFileEx(file->handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &range);
+#else
+    file->fd = open(lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (file->fd < 0) throw std::runtime_error("no se puede abrir el bloqueo de " + path);
+    const bool acquired = flock(file->fd, LOCK_EX | LOCK_NB) == 0;
+#endif
+    if (!acquired) throw std::runtime_error("otro proceso usa la configuración de " + path);
+}
+
+ConfigLock::~ConfigLock() = default;
+
 Config load_config(const std::string& path) {
     std::string text;   // vacío: los valores por defecto
     if (!path.empty() && path != "/dev/null") {
@@ -777,12 +812,17 @@ std::string set_option(const std::string& text, const Option& o) {
         if (previous == o.value) return out;
         std::string replacement = o.value;
         if (previous.front() == '[' && updated.form == Form::list) {
-            const auto list = Parser(previous).read_value();
-            // El menú vuelve a enviar incluso las asignaciones que no cambiaron.
-            if (list.items == updated.items) return out;
+            try {
+                // El menú vuelve a enviar incluso las asignaciones que no cambiaron.
+                if (Parser(previous).read_value().items == updated.items) return out;
+            } catch (const std::runtime_error&) {
+                // También se puede reemplazar una lista TOML con elementos de tipo inválido.
+            }
             if (previous.find('\n') != std::string_view::npos) {
+                std::vector<std::string_view> comments;
+                Parser(previous).raw_value(&comments);
                 replacement = "[" + newline;
-                for (std::string_view comment : list.comments) {
+                for (std::string_view comment : comments) {
                     replacement += "    ";
                     replacement += comment;
                     replacement += newline;
