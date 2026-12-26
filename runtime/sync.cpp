@@ -36,6 +36,7 @@
 
 #include "rt_host.hpp"
 
+#ifndef _WIN32
 static_assert(sizeof(pthread_mutex_t) == 40 && sizeof(pthread_cond_t) == 48 && sizeof(pthread_rwlock_t) == 56,
               "glibc x86-64: los tamaños de bionic arm64");
 
@@ -173,3 +174,379 @@ Shim find_sync_shim(const std::string& name) {
 }
 
 }  // namespace rt
+
+#else   // _WIN32
+// ---------------------------------------------------------------- Windows
+// winpthreads no usa el mismo formato que bionic y sus tipos no caben en la memoria del invitado
+// (40/48/56 bytes). Se mantienen tablas propias dirección -> objeto del anfitrión; los
+// inicializadores estáticos de bionic (0, 1<<14, 2<<14) se reconocen al primer uso.
+#include <atomic>
+#include <condition_variable>
+#include <chrono>
+#include <ctime>
+#include <memory>
+#include <shared_mutex>
+#include <vector>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <pthread_time.h>
+
+namespace rt {
+
+namespace {
+
+constexpr int kKindNormal = 0, kKindRecursive = 1, kKindErrorcheck = 2;
+constexpr int kEBusy = 16, kEDeadlk = 35, kEPerm = 1, kEInval = 22, kETimedout = 110;
+
+std::mutex g_objs_mu;
+std::map<uint64_t, uint32_t> g_objs;
+void note(uint64_t a, uint32_t size) {
+    std::lock_guard<std::mutex> l(g_objs_mu);
+    g_objs[a] = size;
+}
+
+uint64_t cur_tid() { return (uint64_t)GetCurrentThreadId(); }
+
+struct GMutex {
+    std::mutex mu;
+    std::condition_variable cv;
+    int kind = kKindNormal;
+    int count = 0;
+    uint64_t owner = 0;
+    bool locked = false;
+};
+
+std::mutex g_tab_mu;
+std::map<uint64_t, std::shared_ptr<GMutex>> g_mutexes;
+std::map<uint64_t, std::shared_ptr<std::shared_mutex>> g_rwlocks;
+
+std::shared_ptr<GMutex> mutex_obj(uint64_t a) {
+    note(a, 40);
+    std::lock_guard<std::mutex> l(g_tab_mu);
+    auto it = g_mutexes.find(a);
+    if (it != g_mutexes.end()) return it->second;
+    auto m = std::make_shared<GMutex>();
+    // Inicializador estático de bionic: primera palabra 0 / 1<<14 / 2<<14.
+    uint32_t w0 = ld<uint32_t>(a);
+    if (w0 == 0x4000) { m->kind = kKindRecursive; st<uint32_t>(a, 0); }
+    else if (w0 == 0x8000) { m->kind = kKindErrorcheck; st<uint32_t>(a, 0); }
+    // Como glibc: __kind en +16 para que las comparaciones con el oráculo cuadren.
+    st<int32_t>(a + 16, m->kind);
+    g_mutexes[a] = m;
+    return m;
+}
+
+int mutex_lock(uint64_t a) {
+    auto m = mutex_obj(a);
+    uint64_t tid = cur_tid();
+    std::unique_lock<std::mutex> l(m->mu);
+    if (m->locked && m->owner == tid) {
+        if (m->kind == kKindRecursive) { m->count++; return 0; }
+        if (m->kind == kKindErrorcheck) return kEDeadlk;
+    }
+    m->cv.wait(l, [&] { return !m->locked; });
+    m->locked = true;
+    m->owner = tid;
+    m->count = 1;
+    return 0;
+}
+
+int mutex_trylock(uint64_t a) {
+    auto m = mutex_obj(a);
+    uint64_t tid = cur_tid();
+    std::lock_guard<std::mutex> l(m->mu);
+    if (!m->locked) { m->locked = true; m->owner = tid; m->count = 1; return 0; }
+    if (m->owner == tid) {
+        if (m->kind == kKindRecursive) { m->count++; return 0; }
+        if (m->kind == kKindErrorcheck) return kEDeadlk;
+    }
+    return kEBusy;
+}
+
+int mutex_unlock(uint64_t a) {
+    auto m = mutex_obj(a);
+    uint64_t tid = cur_tid();
+    std::lock_guard<std::mutex> l(m->mu);
+    if (!m->locked) return kEPerm;
+    if (m->kind != kKindNormal && m->owner != tid) return kEPerm;
+    if (m->kind == kKindRecursive && m->count > 1) { m->count--; return 0; }
+    if (m->kind == kKindErrorcheck) m->count = 0;
+    m->locked = false;
+    m->owner = 0;
+    m->cv.notify_one();
+    return 0;
+}
+
+int mutex_destroy(uint64_t a) {
+    note(a, 40);
+    std::lock_guard<std::mutex> l(g_tab_mu);
+    auto it = g_mutexes.find(a);
+    if (it == g_mutexes.end()) return 0;
+    {
+        std::lock_guard<std::mutex> ml(it->second->mu);
+        if (it->second->locked) return kEBusy;
+    }
+    g_mutexes.erase(it);
+    return 0;
+}
+
+struct GCond {
+    std::mutex mu;
+    std::condition_variable cv;
+    unsigned seq = 0;
+    int clock = 0;   // 0 REALTIME, 1 MONOTONIC
+};
+
+std::map<uint64_t, std::shared_ptr<GCond>> g_conds;
+std::shared_ptr<GCond> cond_obj(uint64_t a, bool create) {
+    if (create) note(a, 48);
+    std::lock_guard<std::mutex> l(g_tab_mu);
+    auto it = g_conds.find(a);
+    if (it != g_conds.end()) return it->second;
+    if (!create) return nullptr;
+    auto c = std::make_shared<GCond>();
+    g_conds[a] = c;
+    return c;
+}
+
+uint64_t X(Ctx* c, int i) { return c->x[i]; }
+void ret(Ctx* c, uint64_t v) { c->x[0] = v; }
+
+// ---------------------------------------------------------------- mutex shims
+void sh_pthread_mutexattr_init(Ctx* c) { st<int64_t>(X(c, 0), 0); ret(c, 0); }
+void sh_pthread_mutexattr_destroy(Ctx* c) { st<int64_t>(X(c, 0), -1); ret(c, 0); }
+void sh_pthread_mutexattr_settype(Ctx* c) {
+    int64_t t = (int32_t)X(c, 1);
+    if (t < 0 || t > 2) { ret(c, kEInval); return; }
+    st<int64_t>(X(c, 0), (ld<int64_t>(X(c, 0)) & ~0xfll) | t);
+    ret(c, 0);
+}
+void sh_pthread_mutexattr_gettype(Ctx* c) { st<int32_t>(X(c, 1), (int32_t)(ld<int64_t>(X(c, 0)) & 0xf)); ret(c, 0); }
+void sh_pthread_mutex_init(Ctx* c) {
+    uint64_t a = X(c, 0);
+    int kind = X(c, 1) ? (int)(ld<int64_t>(X(c, 1)) & 0xf) : kKindNormal;
+    if (kind < 0 || kind > 2) kind = kKindNormal;
+    auto m = std::make_shared<GMutex>();
+    m->kind = kind;
+    {
+        std::lock_guard<std::mutex> l(g_tab_mu);
+        g_mutexes[a] = m;
+    }
+    for (int i = 0; i < 40; i += 4) st<uint32_t>(a + i, 0);
+    st<int32_t>(a + 16, kind);
+    note(a, 40);
+    ret(c, 0);
+}
+void sh_pthread_mutex_destroy(Ctx* c) { ret(c, (uint32_t)mutex_destroy(X(c, 0))); }
+void sh_pthread_mutex_lock(Ctx* c) { ret(c, (uint32_t)mutex_lock(X(c, 0))); }
+void sh_pthread_mutex_unlock(Ctx* c) { ret(c, (uint32_t)mutex_unlock(X(c, 0))); }
+void sh_pthread_mutex_trylock(Ctx* c) { ret(c, (uint32_t)mutex_trylock(X(c, 0))); }
+
+// ---------------------------------------------------------------- condvar shims
+void sh_pthread_condattr_init(Ctx* c) { st<int64_t>(X(c, 0), 0); ret(c, 0); }
+void sh_pthread_condattr_destroy(Ctx* c) { st<int64_t>(X(c, 0), 0xdead); ret(c, 0); }
+void sh_pthread_condattr_setclock(Ctx* c) {
+    int64_t clk = (int32_t)X(c, 1);
+    if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC) { ret(c, kEInval); return; }
+    st<int64_t>(X(c, 0), (ld<int64_t>(X(c, 0)) & ~2ll) | (clk << 1));
+    ret(c, 0);
+}
+void sh_pthread_cond_init(Ctx* c) {
+    auto cond = std::make_shared<GCond>();
+    if (X(c, 1)) cond->clock = (int)((ld<int64_t>(X(c, 1)) >> 1) & 1);
+    {
+        std::lock_guard<std::mutex> l(g_tab_mu);
+        g_conds[X(c, 0)] = cond;
+    }
+    note(X(c, 0), 48);
+    ret(c, 0);
+}
+void sh_pthread_cond_destroy(Ctx* c) {
+    note(X(c, 0), 48);
+    std::lock_guard<std::mutex> l(g_tab_mu);
+    g_conds.erase(X(c, 0));
+    ret(c, 0);
+}
+void sh_pthread_cond_signal(Ctx* c) {
+    auto cond = cond_obj(X(c, 0), false);
+    if (!cond) { ret(c, 0); return; }
+    { std::lock_guard<std::mutex> l(cond->mu); cond->seq++; }
+    cond->cv.notify_one();
+    ret(c, 0);
+}
+void sh_pthread_cond_broadcast(Ctx* c) {
+    auto cond = cond_obj(X(c, 0), false);
+    if (!cond) { ret(c, 0); return; }
+    { std::lock_guard<std::mutex> l(cond->mu); cond->seq++; }
+    cond->cv.notify_all();
+    ret(c, 0);
+}
+void sh_pthread_cond_wait(Ctx* c) {
+    auto cond = cond_obj(X(c, 0), true);
+    auto m = mutex_obj(X(c, 1));
+    uint64_t tid = cur_tid();
+    unsigned s;
+    { std::lock_guard<std::mutex> l(cond->mu); s = cond->seq; }
+    // Suelta el mutex del invitado entero (aunque sea recursivo), como pthread_cond_wait.
+    {
+        std::lock_guard<std::mutex> l(m->mu);
+        if (m->locked) { m->locked = false; m->owner = 0; m->count = 0; m->cv.notify_one(); }
+    }
+    std::unique_lock<std::mutex> lk(cond->mu);
+    cond->cv.wait(lk, [&] { return cond->seq != s; });
+    lk.unlock();
+    // Readquiere.
+    std::unique_lock<std::mutex> ml(m->mu);
+    m->cv.wait(ml, [&] { return !m->locked; });
+    m->locked = true;
+    m->owner = tid;
+    m->count = 1;
+    ret(c, 0);
+}
+void sh_pthread_cond_timedwait(Ctx* c) {
+    auto cond = cond_obj(X(c, 0), true);
+    auto m = mutex_obj(X(c, 1));
+    // El invitado es arm64 (timespec con dos enteros de 64 bits); en Windows el long de mingw
+    // es de 32, as�� que se lee a mano en vez de reinterpretar como el timespec del anfitri��n.
+    uint64_t tsp = X(c, 2);
+    const int64_t gsec = ld<int64_t>(tsp), gnsec = ld<int64_t>(tsp + 8);
+    uint64_t tid = cur_tid();
+    unsigned s;
+    { std::lock_guard<std::mutex> l(cond->mu); s = cond->seq; }
+    {
+        std::lock_guard<std::mutex> l(m->mu);
+        if (m->locked) { m->locked = false; m->owner = 0; m->count = 0; m->cv.notify_one(); }
+    }
+    int r = 0;
+    {
+        std::unique_lock<std::mutex> lk(cond->mu);
+        // Espera relativa a partir del reloj que use la condvar (el invitado da tiempo absoluto).
+        timespec now{};
+        if (cond->clock == 0) {
+            auto tp = std::chrono::system_clock::now();
+            auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
+            now.tv_sec = (time_t)(ns / 1000000000LL);
+            now.tv_nsec = (long)(ns % 1000000000LL);
+        } else {
+            auto tp = std::chrono::steady_clock::now();
+            auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
+            now.tv_sec = (time_t)(ns / 1000000000LL);
+            now.tv_nsec = (long)(ns % 1000000000LL);
+        }
+        // Con CLOCK_MONOTONIC el invitado usa clock_gettime(CLOCK_MONOTONIC) de winpthreads, que
+        // no tiene por qué coincidir con steady_clock: se calcula el plazo con el mismo reloj.
+        long long sec = (long long)gsec, nsec = (long long)gnsec;
+        if (cond->clock != 0) {
+            timespec wp{};
+            ::clock_gettime(CLOCK_MONOTONIC, &wp);
+            sec -= wp.tv_sec;
+            nsec -= wp.tv_nsec;
+        } else {
+            sec -= (long long)now.tv_sec;
+            nsec -= (long long)now.tv_nsec;
+        }
+        long long total = sec * 1000000000LL + nsec;
+        if (total <= 0) {
+            r = cond->seq != s ? 0 : kETimedout;
+        } else {
+            auto dl = std::chrono::steady_clock::now() + std::chrono::nanoseconds(total);
+            if (cond->cv.wait_until(lk, dl, [&] { return cond->seq != s; })) r = 0;
+            else r = kETimedout;
+        }
+    }
+    std::unique_lock<std::mutex> ml(m->mu);
+    m->cv.wait(ml, [&] { return !m->locked; });
+    m->locked = true;
+    m->owner = tid;
+    m->count = 1;
+    ret(c, (uint32_t)r);
+}
+
+// ---------------------------------------------------------------- rwlock shims
+std::shared_ptr<std::shared_mutex> rw_obj(uint64_t a) {
+    note(a, 56);
+    std::lock_guard<std::mutex> l(g_tab_mu);
+    auto it = g_rwlocks.find(a);
+    if (it != g_rwlocks.end()) return it->second;
+    auto rw = std::make_shared<std::shared_mutex>();
+    g_rwlocks[a] = rw;
+    return rw;
+}
+void sh_pthread_rwlock_rdlock(Ctx* c) { rw_obj(X(c, 0))->lock_shared(); ret(c, 0); }
+void sh_pthread_rwlock_wrlock(Ctx* c) { rw_obj(X(c, 0))->lock(); ret(c, 0); }
+void sh_pthread_rwlock_unlock(Ctx* c) {
+    auto rw = rw_obj(X(c, 0));
+    // shared_mutex no dice si se tiene compartido o exclusivo: se intenta exclusivo primero.
+    if (rw->try_lock()) rw->unlock();
+    else rw->unlock_shared();
+    ret(c, 0);
+}
+
+// ---------------------------------------------------------------- semáforos
+struct GSem {
+    std::mutex mu;
+    std::condition_variable cv;
+    unsigned count = 0;
+};
+std::map<uint64_t, std::shared_ptr<GSem>> g_sems;
+void sh_sem_init(Ctx* c) {
+    auto s = std::make_shared<GSem>();
+    {
+        std::lock_guard<std::mutex> l(g_tab_mu);
+        g_sems[X(c, 0)] = s;
+    }
+    std::lock_guard<std::mutex> l(s->mu);
+    s->count = (unsigned)X(c, 2);
+    ret(c, 0);
+}
+void sh_sem_post(Ctx* c) {
+    std::shared_ptr<GSem> s;
+    {
+        std::lock_guard<std::mutex> l(g_tab_mu);
+        auto it = g_sems.find(X(c, 0));
+        if (it != g_sems.end()) s = it->second;
+    }
+    if (!s) { ret(c, (uint32_t)-1); return; }
+    { std::lock_guard<std::mutex> l(s->mu); s->count++; }
+    s->cv.notify_one();
+    ret(c, 0);
+}
+void sh_sem_wait(Ctx* c) {
+    std::shared_ptr<GSem> s;
+    {
+        std::lock_guard<std::mutex> l(g_tab_mu);
+        auto it = g_sems.find(X(c, 0));
+        if (it != g_sems.end()) s = it->second;
+    }
+    if (!s) { ret(c, (uint32_t)-1); return; }
+    std::unique_lock<std::mutex> l(s->mu);
+    s->cv.wait(l, [&] { return s->count > 0; });
+    s->count--;
+    ret(c, 0);
+}
+
+}  // namespace
+
+std::vector<std::pair<uint64_t, uint32_t>> sync_objects() {
+    std::lock_guard<std::mutex> l(g_objs_mu);
+    return {g_objs.begin(), g_objs.end()};
+}
+
+Shim find_sync_shim(const std::string& name) {
+#define E(n) if (name == #n) return sh_##n
+    E(pthread_mutexattr_init); E(pthread_mutexattr_destroy); E(pthread_mutexattr_settype); E(pthread_mutexattr_gettype);
+    E(pthread_mutex_init); E(pthread_mutex_destroy); E(pthread_mutex_lock); E(pthread_mutex_unlock); E(pthread_mutex_trylock);
+    E(pthread_condattr_init); E(pthread_condattr_destroy); E(pthread_condattr_setclock); E(pthread_cond_init);
+    E(pthread_cond_destroy); E(pthread_cond_signal); E(pthread_cond_broadcast); E(pthread_cond_wait); E(pthread_cond_timedwait);
+    E(pthread_rwlock_rdlock); E(pthread_rwlock_wrlock); E(pthread_rwlock_unlock); E(sem_init); E(sem_post); E(sem_wait);
+#undef E
+    return nullptr;
+}
+
+}  // namespace rt
+#endif

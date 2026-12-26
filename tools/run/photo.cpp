@@ -8,6 +8,7 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <mutex>
@@ -140,6 +141,20 @@ fs::path save_photo(Photo& photo) {
     photo.pixels.resize(rgb);
     const auto stamp = photo_stamp();
     const auto fallback = path_from_utf8(paths().internal_data) / "fotos";
+#ifdef _WIN32
+    // Se lee como UTF-16 para conservar rutas Unicode; el valor lo fija la prueba o el usuario.
+    if (const DWORD n = GetEnvironmentVariableW(L"PB3_FOTO_DIR", nullptr, 0); n > 1) {
+        std::wstring dir(n, L'\0');
+        if (const DWORD got = GetEnvironmentVariableW(L"PB3_FOTO_DIR", dir.data(), n); got > 0 && got < n) {
+            dir.resize(got);
+            return write_png(fs::path(dir), stamp, photo);
+        }
+    }
+#else
+    // PB3_FOTO_DIR permite fijar la carpeta de capturas (pruebas o instalaciones sin Imágenes).
+    if (const char* dir = std::getenv("PB3_FOTO_DIR"); dir && *dir)
+        return write_png(path_from_utf8(dir), stamp, photo);
+#endif
     if (const char* folder = SDL_GetUserFolder(SDL_FOLDER_PICTURES)) {
         try {
             const auto pictures = path_from_utf8(folder);
@@ -176,8 +191,16 @@ JavaResult queue_photo(const std::vector<JavaArg>& args, bool hdr, bool share) {
         const auto height = static_cast<int32_t>(args.at(size_arg + 1).i);
         const JavaBuffer buffer = java_buffer(args.at(0).i);
         if (width <= 0 || height <= 0 || width > std::numeric_limits<int32_t>::max() / 4
-            || !buffer.data || static_cast<uint64_t>(width) * height * 4 > buffer.size)
+            || !buffer.data || static_cast<uint64_t>(width) * height * 4 > buffer.size) {
+            std::fprintf(stderr,
+                         "[foto] diagnostico: args=%zu hdr=%d share=%d ref0=0x%llx ref1=0x%llx "
+                         "w=%d h=%d data=%p size=%zu\n",
+                         args.size(), (int)hdr, (int)share,
+                         args.size() > 0 ? (unsigned long long)args[0].i : 0ull,
+                         args.size() > 1 ? (unsigned long long)args[1].i : 0ull,
+                         (int)width, (int)height, (const void*)buffer.data, buffer.size);
             throw std::runtime_error("búfer JNI de Foto inválido");
+        }
         const size_t bytes = static_cast<size_t>(width) * height * 4;
         Photo photo{width, height, {buffer.data, buffer.data + bytes}};
         g_writer = std::thread(write_photo, std::move(photo));

@@ -1,6 +1,12 @@
 // config.cpp — ~/.config/payback3/port.toml (M5, tarea 6). Cada opción está explicada en kDefault, que es
 // también el fichero que se crea la primera vez.
 #include <sys/stat.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -515,7 +521,7 @@ Config load_config(const std::string& path) {
             ss << in.rdbuf();
             text = ss.str();
         } else {
-            for (size_t i = 1; (i = path.find('/', i)) != std::string::npos; i++) mkdir(path.substr(0, i).c_str(), 0755);
+            for (size_t i = 1; (i = path.find_first_of("/\\", i)) != std::string::npos; i++) mkdir(path.substr(0, i).c_str(), 0755);
             std::ofstream(path) << kDefault;
         }
     }
@@ -592,11 +598,14 @@ std::string set_option(const std::string& text, const Option& o) {
 
 std::string save_options(const std::string& path, const std::vector<Option>& o) {
     if (path.empty()) return "";
-    std::ifstream in(path);
-    if (!in) return "no se puede leer " + path;
-    std::stringstream ss;
-    ss << in.rdbuf();
-    std::string text = ss.str();
+    std::string text;
+    {
+        std::ifstream in(path);
+        if (!in) return "no se puede leer " + path;
+        std::stringstream ss;
+        ss << in.rdbuf();
+        text = ss.str();
+    }
     try {
         for (auto& x : o) text = set_option(text, x);
     } catch (const std::runtime_error& err) {
@@ -606,7 +615,17 @@ std::string save_options(const std::string& path, const std::vector<Option>& o) 
     std::ofstream out(tmp);
     out << text;
     out.close();
-    if (!out || std::rename(tmp.c_str(), path.c_str())) return "no se puede escribir " + path;
+    if (!out) return "no se puede escribir " + path;
+#ifdef _WIN32
+    // El rename de C no pisa un fichero existente en Windows (falla con EEXIST): el .nuevo se quedaba
+    // huérfano y port.toml no se actualizaba nunca.
+    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileA(tmp.c_str());
+        return "no se puede escribir " + path;
+    }
+#else
+    if (std::rename(tmp.c_str(), path.c_str())) return "no se puede escribir " + path;
+#endif
     return "";
 }
 

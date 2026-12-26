@@ -50,12 +50,15 @@
 namespace {
 
 SDL_Window* g_win = nullptr;
+std::string g_diag_out;   // OUT: diagnósticos del cierre
+std::deque<std::string> g_ev_ring;   // últimos eventos SDL (para saber qué desencadena el cierre)
 bool g_pause_on_blur = true;
 int g_dpi = 0;   // el de port.toml; 0: según el tamaño
 float g_render_scale = 1.0f;
 uint32_t g_render_height = 0;
 std::atomic<uint64_t> g_window_pixels{0};
 std::atomic<bool> g_surface_resize{false};
+std::atomic<bool> g_window_minimized{false};
 
 // La superficie se crea desde el hilo del juego (T0.1, donde Android la crearía). En Wayland y X11,
 // SDL_Vulkan_CreateSurface solo llama a vkCreate{Wayland,Xlib}SurfaceKHR con los handles de la
@@ -89,6 +92,7 @@ void render_size(uint32_t w, uint32_t h) {
     dev.width = static_cast<int>(w);
     dev.height = static_cast<int>(h);
 }
+bool window_minimized() { return g_window_minimized.load(); }
 void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) {
     png_image img{};
     img.version = PNG_IMAGE_VERSION;
@@ -98,6 +102,9 @@ void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rg
     if (!png_image_write_to_file(&img, path.c_str(), 0, rgba, 0, nullptr)) std::fprintf(stderr, "[png] %s: %s\n", path.c_str(), img.message);
 }
 bool update_size(bool configured) {
+    // Minimizada, SDL en Windows informa del tamaño reducido (160x28): se conserva el último
+    // tamaño real y al restaurar llega SDL_EVENT_WINDOW_RESTORED con el tamaño bueno.
+    if (SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED) return false;
     int w = 0, h = 0;
     if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return false;
     const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
@@ -108,6 +115,53 @@ bool update_size(bool configured) {
     return true;
 }
 
+std::string event_desc(const SDL_Event& e) {
+    switch (e.type) {
+        case SDL_EVENT_QUIT: return "QUIT";
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED: return "WINDOW_CLOSE_REQUESTED";
+        case SDL_EVENT_WINDOW_FOCUS_GAINED: return "WINDOW_FOCUS_GAINED";
+        case SDL_EVENT_WINDOW_FOCUS_LOST: return "WINDOW_FOCUS_LOST";
+        case SDL_EVENT_WINDOW_SHOWN: return "WINDOW_SHOWN";
+        case SDL_EVENT_WINDOW_HIDDEN: return "WINDOW_HIDDEN";
+        case SDL_EVENT_WINDOW_MINIMIZED: return "WINDOW_MINIMIZED";
+        case SDL_EVENT_WINDOW_RESTORED: return "WINDOW_RESTORED";
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: return "WINDOW_PIXEL_SIZE_CHANGED";
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP: {
+            const char* n = SDL_GetScancodeName(e.key.scancode);
+            return std::string(e.key.down ? "KEY_DOWN " : "KEY_UP ") + (n && *n ? n : "?") +
+                   " key=" + std::to_string((int)e.key.key) + " mod=" + std::to_string((int)e.key.mod) +
+                   (e.key.repeat ? " repeat" : "");
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            return std::string("MOUSE_BUTTON_") + (e.button.down ? "DOWN " : "UP ") + std::to_string((int)e.button.button) +
+                   " at " + std::to_string((int)e.button.x) + "," + std::to_string((int)e.button.y);
+        case SDL_EVENT_MOUSE_MOTION: return "MOUSE_MOTION";
+        case SDL_EVENT_TEXT_INPUT: return "TEXT_INPUT";
+        default: return "EVENT_" + std::to_string((int)e.type);
+    }
+}
+void ring_note(const std::string& s) {
+    g_ev_ring.push_back(s);
+    if (g_ev_ring.size() > 40) g_ev_ring.pop_front();
+}
+void dump_close_events(const std::string& cause) {
+    if (g_diag_out.empty()) return;
+    std::ofstream f(g_diag_out + "/cierre_eventos.txt");
+    if (!f) return;
+    const bool* ks = SDL_GetKeyboardState(nullptr);
+    f << "causa: " << cause << "\n";
+    f << "teclas abajo al cerrar:";
+    if (ks) {
+        for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+            if (ks[i]) { const char* n = SDL_GetScancodeName((SDL_Scancode)i); f << " " << (n && *n ? n : std::to_string(i)); }
+    }
+    f << "\neventos (últimos " << g_ev_ring.size() << "):\n";
+    for (const auto& s : g_ev_ring) f << "  " << s << "\n";
+    f.flush();
+}
+
 // Eventos de SDL -> eventos del ciclo de vida (driver.cpp los traduce a nativos de GameActivity).
 int pump() {
     using namespace rt::android;
@@ -115,6 +169,7 @@ int pump() {
     // Orden de Android al irse a segundo plano: onPause y después el foco; al volver, al revés. El audio
     // se corta en cuanto se va el foco y vuelve con él.
     auto focus = [](bool on, bool scripted) {
+        ring_note(std::string("foco ") + (on ? "sí" : "no") + (scripted ? " (guion)" : "") + (g_pause_on_blur ? "" : " [pausa_sin_foco=0, sin onPause]"));
         host::input_focus(on, scripted);
         if (!g_pause_on_blur) return;
         if (on) { next.push_back(HOST_RESUME); next.push_back(HOST_FOCUS_ON); }
@@ -125,10 +180,12 @@ int pump() {
         SDL_Event e;
         bool resized = false;
         while (next.empty() && SDL_PollEvent(&e)) {
+            g_window_minimized = (SDL_GetWindowFlags(g_win) & SDL_WINDOW_MINIMIZED) != 0;
+            ring_note(event_desc(e));
             if (host::input_event(e)) continue;
             switch (e.type) {
                 case SDL_EVENT_QUIT:
-                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: host::audio_suspend(true); return HOST_CLOSE;
+                case SDL_EVENT_WINDOW_CLOSE_REQUESTED: dump_close_events(event_desc(e)); host::audio_suspend(true); return HOST_CLOSE;
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true, false); break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false, false); break;
                 case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -178,7 +235,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "uso: %s libpayback3.so libbionic.so ASSETS OUT [segundos=60]\n", argv[0]);
         return 1;
     }
+#ifdef _WIN32
+    std::string home = pb3_home_env();
+#else
     std::string home = std::getenv("HOME") ? std::getenv("HOME") : ".";
+#endif
     auto env = [&](const char* k, const std::string& d) { const char* v = std::getenv(k); return std::string(v ? v : d.c_str()); };
     rt::android::Paths p;
     p.internal_data = env("PB3_DATA", home + "/.local/share/payback3");
@@ -188,9 +249,10 @@ int main(int argc, char** argv) {
     rt::android::set_paths(p);
     rt::android::reserve_low_fds();
     std::string out = argv[4];
+    g_diag_out = out;
     int timeout = argc > 5 ? std::atoi(argv[5]) : 60;
     rt::set_guest_localtime_utc();
-    setenv("PB3_STOP", "", 0);   // sin parada salvo que se pida
+    setenv("PB3_STOP", "-", 0);   // sin parada salvo que se pida ("-": Windows no admite variables vacías)
     // memoria_mb y limite_mb: sus valores por defecto y el porqué, en config.cpp.
     host::Config cfg;
     try {
@@ -205,7 +267,9 @@ int main(int argc, char** argv) {
 
     // Vulkan antes que SDL: con texturas = "astc_emulado", vk_require_astc tiene que estar puesto cuando se carga el driver.
     rt::android::vk_load();
+#ifndef _WIN32
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+#endif
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { std::fprintf(stderr, "[sdl] SDL_Init: %s\n", SDL_GetError()); return 1; }
     rt::android::Device& dev = rt::android::device();
@@ -233,6 +297,7 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && !defined(__ANDROID__)
     plat.device_selector = cfg.gpu_device;
 #endif
+    plat.window_minimized = window_minimized;
     plat.save_png = save_png;
     plat.rewrite_surface = true;
     plat.convert_texture = convert_texture;
@@ -261,7 +326,7 @@ int main(int argc, char** argv) {
         rt::android::set_java_method(m, [game_cache](auto&) { return rt::android::JavaResult{0, game_cache}; });
     // La identidad de esa caché es un hash de la ruta, el tamaño y la fecha del APK; sin él no guarda nada. PB3_APK: la copia
     // estable del APK base que deja el lanzador (ruta y fecha fijas, M8), para que reinstalar no la invalide; sin él vale el .so.
-    std::string so = std::filesystem::absolute(env("PB3_APK", argv[1]));
+    std::string so = std::filesystem::absolute(env("PB3_APK", argv[1])).string();
     rt::android::set_java_method("getPackageCodePath ()Ljava/lang/String;", [so](auto&) { return rt::android::JavaResult{0, so}; });
     if (cfg.audio) host::audio_init(out);
     std::string exs;

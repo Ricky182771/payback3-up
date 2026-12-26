@@ -83,7 +83,13 @@ void* bump(uint64_t n, uint64_t align = 16) {
     return reinterpret_cast<void*>(a);
 }
 SH(malloc) { retp(c, g_oracle_layout ? bump(X(c, 0)) : std::malloc(X(c, 0))); }
-SH(free) { if (!g_oracle_layout) std::free(P<void>(c, 0)); }
+SH(free) {
+#ifdef _WIN32
+    if (!g_oracle_layout) win_free(P<void>(c, 0));
+#else
+    if (!g_oracle_layout) std::free(P<void>(c, 0));
+#endif
+}
 SH(calloc) { retp(c, g_oracle_layout ? bump(X(c, 0) * X(c, 1)) : std::calloc(X(c, 0), X(c, 1))); }
 SH(realloc) {
     if (!g_oracle_layout) { retp(c, std::realloc(P<void>(c, 0), X(c, 1))); return; }
@@ -97,7 +103,11 @@ SH(realloc) {
 }
 SH(memalign) {
     if (g_oracle_layout) { retp(c, bump(X(c, 1), std::max<uint64_t>(X(c, 0), 16))); return; }
+#ifdef _WIN32
+    retp(c, win_aligned_alloc(X(c, 0), X(c, 1)));
+#else
     retp(c, std::aligned_alloc(X(c, 0), (X(c, 1) + X(c, 0) - 1) / X(c, 0) * X(c, 0)));
+#endif
 }
 SH(posix_memalign) {
     if (g_oracle_layout) { *P<void*>(c, 0) = bump(X(c, 2), std::max<uint64_t>(X(c, 1), 16)); ret(c, 0); return; }
@@ -187,7 +197,9 @@ SH(sscanf) {
 // La 3.0.4 llama a mallopt(M_PURGE) cuando falla una asignación de Vulkan. bionic devuelve 1 si lo hizo.
 SH(mallopt) {
     const bool purge = (int32_t)X(c, 0) == -101 || (int32_t)X(c, 0) == -104;   // M_PURGE, M_PURGE_ALL
+#ifndef _WIN32
     if (purge) malloc_trim(0);
+#endif
     ret(c, purge);
 }
 SH(__android_log_print) { std::string s = guest_format(P<char>(c, 2), VarArgs::from_regs(c, 3)); std::fprintf(stderr, "[log %d %s] %s\n", (int)X(c, 0), P<char>(c, 1), s.c_str()); ret(c, 1); }

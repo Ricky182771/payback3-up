@@ -222,7 +222,7 @@ int main(int argc, char** argv) try {
         std::vector<uint8_t> cpu(bc7::bc7_bytes(a.w, a.h));
         bc7::convert(a, bc7::encode_default, 8, cpu.data());
         double pg = psnr(a, ref, bc, 0, 3), pc = psnr(a, ref, cpu.data(), 0, 3), ag = psnr(a, ref, bc, 3, 4), ac = psnr(a, ref, cpu.data(), 3, 4);
-        if (n || a.w * a.h > 900000) std::printf("%-36s %2dx%-2d %4dx%-4d %zu píxeles distintos; decodificar %.1f ms, codificar %.1f ms; PSNR RGB %.2f (CPU %.2f), A %.2f (CPU %.2f)\n", fs::path(f).stem().c_str(), a.bw, a.bh, a.w, a.h, n, ms[0], ms[1], pg, pc, ag, ac);
+        if (n || a.w * a.h > 900000) std::printf("%-36s %2dx%-2d %4dx%-4d %zu píxeles distintos; decodificar %.1f ms, codificar %.1f ms; PSNR RGB %.2f (CPU %.2f), A %.2f (CPU %.2f)\n", fs::path(f).stem().string().c_str(), a.bw, a.bh, a.w, a.h, n, ms[0], ms[1], pg, pc, ag, ac);
         bad += n != 0, mt += a.w * a.h / 1e6, td += ms[0], te += ms[1], sum_g += pg, sum_c += pc;
         if (pg < worst) worst = pg, worst_name = fs::path(f).stem();
     }
