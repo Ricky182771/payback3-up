@@ -157,7 +157,7 @@ void Player::shutdown() {
 const Playlist* Player::station() const {
     if (!library_ || station_ >= library_->stations.size()) return nullptr;
     const auto& s = library_->stations[station_];
-    return s.tracks.size() >= minimum_tracks ? &s : nullptr;
+    return s.playable_station() ? &s : nullptr;
 }
 
 void Player::save_local() {
@@ -284,7 +284,7 @@ Display Player::display() {
     } else if (const auto* s = station()) d.station = s->name;
     else {
         d.off = true;
-        d.empty = std::ranges::none_of(library_->stations, [](const Playlist& s) { return s.tracks.size() >= minimum_tracks; });
+        d.empty = std::ranges::none_of(library_->stations, &Playlist::playable_station);
     }
     if (plan_.playlist) {
         const auto at = queue_.heard(plan_.generation, plan_.start);
@@ -317,7 +317,7 @@ std::vector<std::string> Player::station_status(bool spanish) {
     for (const auto& s : library_->stations) {
         const auto count = s.tracks.size();
         auto line = s.name + " (" + std::to_string(count);
-        if (count < minimum_tracks) line += (spanish ? " de " : " of ") + std::to_string(minimum_tracks);
+        if (!s.playable_station()) line += (spanish ? " de " : " of ") + std::to_string(minimum_tracks);
         line += ")";
         if (!s.accessible) line += spanish ? " - Carpeta inaccesible" : " - Folder unavailable";
         lines.push_back(std::move(line));
@@ -339,7 +339,7 @@ void Player::publish(Library next) {
     }
     std::fprintf(stderr, "[radio] biblioteca local: %zu\n", library_->local.tracks.size());
     for (const auto& s : library_->stations) {
-        if (s.tracks.size() >= minimum_tracks) std::fprintf(stderr, "[radio] %s: %zu pistas\n", s.name.c_str(), s.tracks.size());
+        if (s.playable_station()) std::fprintf(stderr, "[radio] %s: %zu pistas\n", s.name.c_str(), s.tracks.size());
         else std::fprintf(stderr, "[radio] %s: %zu de %zu%s\n", s.name.c_str(), s.tracks.size(), minimum_tracks,
                           s.accessible ? "" : " (carpeta inaccesible)");
     }

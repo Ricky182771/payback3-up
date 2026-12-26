@@ -8,6 +8,7 @@ la operación. fin cierra la operación con el estado actual.
 config-leer publica configuracion con el esquema, los valores y su revisión.
 config-guardar acepta una línea JSON por stdin con v, revision y cambios (id: valor).
 Publica configuracion al guardar o error con id, seguido de fin.
+radio-analizar acepta v, grupo y opciones (id: valor); publica radio-rechazo y radio-resultado.
 
 """
 import errno
@@ -149,9 +150,26 @@ def registrar_fallo(motor, ui, mensaje, registro=None):
     emitir("error", detalle=mensaje, registro=registro)
 
 
+def herramienta_config(motor):
+    return Path(motor.LIBEXEC, "pb3_config.exe" if os.name == "nt" else "pb3_config")
+
+
+def leer_peticion():
+    linea = sys.stdin.buffer.readline(256 * 1024 + 1)
+    try:
+        if not linea.endswith(b"\n") or len(linea) > 256 * 1024:
+            raise ValueError()
+        pedido = json.loads(linea)
+        if not isinstance(pedido, dict) or pedido.get("v") != 1:
+            raise ValueError()
+        return pedido
+    except (ValueError, UnicodeError) as exc:
+        raise configuracion.ErrorConfig("invalida", "Petición de configuración inválida.") from exc
+
+
 def ajustes(motor, accion):
     archivo = Path(motor.PORT_TOML)
-    herramienta = Path(motor.LIBEXEC, "pb3_config.exe" if os.name == "nt" else "pb3_config")
+    herramienta = herramienta_config(motor)
     inicial = motor.port_toml_inicial()
     if accion == "config-leer":
         datos = configuracion.modelo(archivo, herramienta, inicial)
@@ -161,22 +179,49 @@ def ajustes(motor, accion):
         except (OSError, subprocess.SubprocessError):
             datos["dispositivos"] = []
     else:
-        linea = sys.stdin.buffer.readline(256 * 1024 + 1)
-        try:
-            if not linea.endswith(b"\n") or len(linea) > 256 * 1024:
-                raise ValueError()
-            pedido = json.loads(linea)
-            if not isinstance(pedido, dict) or pedido.get("v") != 1 or not isinstance(pedido.get("revision"), str):
-                raise ValueError()
-        except (ValueError, UnicodeError) as exc:
-            raise configuracion.ErrorConfig("invalida", "Petición de configuración inválida.") from exc
+        pedido = leer_peticion()
+        if not isinstance(pedido.get("revision"), str):
+            raise configuracion.ErrorConfig("invalida", "Falta la revisión de port.toml.")
         datos = configuracion.guardar(archivo, herramienta, inicial, pedido["revision"], pedido.get("cambios"))
     emitir("configuracion", **datos)
+
+
+def analizar_radio(motor, control):
+    pedido = leer_peticion()
+    grupo = pedido.get("grupo")
+    opciones = pedido.get("opciones")
+    if (grupo not in ("local", "estaciones") or not isinstance(opciones, dict) or
+            any(not clave.startswith("radio.") for clave in opciones)):
+        raise configuracion.ErrorConfig("invalida", "Petición de radio inválida.")
+    datos = configuracion.cambios_toml(opciones)
+    if os.environ.get("PB3_LANZADOR_STDIN") == "1":
+        Thread(target=vigilar_stdin, args=(control,), daemon=True).start()
+    control.comprobar()
+    try:
+        with subprocess.Popen([herramienta_config(motor), f"radio-{grupo}"], stdin=subprocess.PIPE) as proceso:
+            try:
+                while True:
+                    control.comprobar()
+                    try:
+                        proceso.communicate(datos, timeout=0.15)
+                        break
+                    except subprocess.TimeoutExpired:
+                        datos = None
+                control.comprobar()
+            finally:
+                if proceso.poll() is None:
+                    proceso.kill()
+            if proceso.returncode:
+                raise configuracion.ErrorConfig("radio", "No se pudo analizar la biblioteca de radio.")
+    except FileNotFoundError as exc:
+        raise configuracion.ErrorConfig("instalacion", "Falta pb3_config. Vuelve a construir o reinstala el port.") from exc
 
 
 def ejecutar(motor, ui, accion, ruta):
     if accion in ("config-leer", "config-guardar"):
         ajustes(motor, accion)
+    elif accion == "radio-analizar":
+        analizar_radio(motor, ui.control)
     elif accion == "requisitos":
         emitir("estado", **estado(motor))
         requisitos(motor, ui)
@@ -223,7 +268,7 @@ def iniciar(motor, accion, ruta):
         with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=bloquear):
             if padre := os.environ.get("PB3_LANZADOR_PADRE"):
                 motor.vigilar_padre(int(padre))
-            if os.environ.get("PB3_LANZADOR_STDIN") == "1" and accion != "config-guardar":
+            if os.environ.get("PB3_LANZADOR_STDIN") == "1" and accion not in ("config-guardar", "radio-analizar"):
                 Thread(target=vigilar_stdin, args=(ui.control,), daemon=True).start()
             try:
                 ui.control.comprobar()
@@ -238,7 +283,7 @@ def iniciar(motor, accion, ruta):
                 ui.registro(str(e))
                 codigo = 130
             except OSError as e:
-                if accion.startswith("config-"):
+                if accion.startswith("config-") or accion == "radio-analizar":
                     error_config_archivo(e)
                 else:
                     registrar_fallo(motor, ui, motor.error_de_disco(e))
@@ -265,7 +310,7 @@ def iniciar(motor, accion, ruta):
 
 
 def main(motor, args):
-    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar") or len(args) > (2 if args[0] == "preparar" else 1):
+    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar", "radio-analizar") or len(args) > (2 if args[0] == "preparar" else 1):
         emitir("error", detalle="Operación desconocida del lanzador.", registro=None)
         emitir("fin", codigo=2, **estado(motor))
         return 2

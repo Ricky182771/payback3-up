@@ -83,6 +83,7 @@ Config load_config(const std::string& path);
 struct Option { std::string section, key, value; };
 std::string set_option(const std::string& text, const Option& o);
 std::string toml_list(const std::vector<std::string>& v);   // ["a", "b"]
+std::string toml_string(std::string_view value);             // "texto" (compatible con JSON)
 std::string binding_section(ControlContext context, bool key);
 std::string save_options(const std::string& path, const std::vector<Option>& o);   // devuelve el error, o ""
 int dpi_for(int width, int height);            // perfil coherente: el lado corto son ~360 dp

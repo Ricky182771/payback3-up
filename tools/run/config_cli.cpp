@@ -11,6 +11,9 @@
 #include <vulkan/vulkan_core.h>
 
 #include "host.hpp"
+#ifdef PB3_CONFIG_RADIO
+#include "radio/library.hpp"
+#endif
 
 namespace {
 void list_gpus() {
@@ -47,6 +50,42 @@ void list_gpus() {
     list();
     SDL_UnloadObject(library);
 }
+
+#ifdef PB3_CONFIG_RADIO
+void scan_radio(const host::radio::Settings& settings, host::radio::ScanScope scope) {
+    using namespace host::radio;
+    Scanner scanner({});
+    const auto library = scanner.scan(settings, {}, {}, scope,
+        [](int index, const std::filesystem::path& path, ScanIssue issue) {
+            const char* reason = "";
+            switch (issue) {
+            case ScanIssue::missing_folder: reason = "carpeta_ausente"; break;
+            case ScanIssue::not_directory: reason = "no_es_carpeta"; break;
+            case ScanIssue::unreadable_folder: reason = "carpeta_inaccesible"; break;
+            case ScanIssue::unreadable_file: reason = "archivo_inaccesible"; break;
+            case ScanIssue::link_skipped: reason = "enlace"; break;
+            case ScanIssue::unsupported_format: reason = "formato"; break;
+            case ScanIssue::empty_file: reason = "vacio"; break;
+            case ScanIssue::invalid_audio: reason = "audio_invalido"; break;
+            case ScanIssue::playback_failed: reason = "fallo_reproduccion"; break;
+            }
+            std::cout << "{\"v\":1,\"tipo\":\"radio-rechazo\",\"indice\":" << index
+                      << ",\"ruta\":" << host::toml_string(utf8(path))
+                      << ",\"motivo\":" << host::toml_string(reason) << "}\n";
+        });
+    const auto summary = [](int index, const Playlist& list) {
+        const char* reason = !list.accessible ? "carpeta" :
+            index >= 0 && !list.playable_station() ? "minimo" : list.tracks.empty() ? "sin_canciones" : "";
+        std::cout << "{\"v\":1,\"tipo\":\"radio-resultado\",\"indice\":" << index
+                  << ",\"nombre\":" << host::toml_string(list.name)
+                  << ",\"cantidad\":" << list.tracks.size()
+                  << ",\"motivo\":" << host::toml_string(reason) << "}\n";
+    };
+    if (scope == ScanScope::local) summary(-1, library.local);
+    for (size_t i = 0; i < library.stations.size(); ++i)
+        summary(static_cast<int>(i), library.stations[i]);
+}
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -61,6 +100,11 @@ int main(int argc, char** argv) {
         else {
             const std::string input{std::istreambuf_iterator<char>(std::cin), {}};
             if (command == "leer") std::cout << host::config_model(input);
+#ifdef PB3_CONFIG_RADIO
+            else if (command == "radio-local" || command == "radio-estaciones")
+                scan_radio(host::parse_config(input).radio,
+                           command == "radio-local" ? host::radio::ScanScope::local : host::radio::ScanScope::stations);
+#endif
             else if (command == "editar") {
                 const auto split = input.find('\0');
                 if (split == input.npos) throw std::runtime_error("faltan los cambios de configuración");

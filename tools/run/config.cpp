@@ -263,7 +263,9 @@ bool is_binding(std::string_view section) {
     return section == "teclas" || section == "mando" || section.starts_with("teclas.") || section.starts_with("mando.");
 }
 
-std::string quote_text(std::string_view value) {
+}  // namespace
+
+std::string toml_string(std::string_view value) {
     std::string out = "\"";
     for (unsigned char c : value) {
         switch (c) {
@@ -284,6 +286,7 @@ std::string quote_text(std::string_view value) {
     return out + '"';
 }
 
+namespace {
 std::string id(const Spec& s) { return s.section + "." + s.key; }
 const auto enabled = [](const Value& v) { return v.items.front() == "true"; };
 const auto number = [](const Value& v) { return v.number; };
@@ -382,27 +385,35 @@ const std::vector<Spec>& schema() {
         add("interfaz", "hud_minimo", boolean, "false", "HUD mínimo", "Minimal HUD",
             "Oculta botones de pausa y del vehículo. Las asignaciones siguen activas.",
             "Hides pause and vehicle buttons. Bindings still work.", &Config::minimal_hud);
-        // La radio conserva sus opciones de archivo. Sus controles de configuración pertenecen a otra pantalla.
         auto radio = [&](const char* key, Kind kind, const char* initial, const char* es, const char* en,
-                         auto apply, double min = 0, double max = 0, std::vector<Choice> choices = {}) {
-            options.push_back({"radio", key, kind, initial, es, en, es, en, min, max, std::move(choices), apply, false});
+                         const char* des, const char* den, auto apply,
+                         double min = 0, double max = 0, std::vector<Choice> choices = {}) {
+            options.push_back({"radio", key, kind, initial, es, en, des, den, min, max, std::move(choices), apply});
         };
-        radio("fuente", choice, R"("juego")", "Fuente de radio", "Radio source", [](Config& c, const Value& v) {
+        radio("fuente", choice, R"("juego")", "Fuente de radio", "Radio source",
+              "Elige qué radio se oye en los vehículos.", "Choose which radio plays in vehicles.", [](Config& c, const Value& v) {
             c.radio.source = static_cast<radio::Source>(std::find(std::begin(radio::source_names), std::end(radio::source_names),
                                                                  v.items.front()) - radio::source_names);
-        }, 0, 0, {{radio::source_names[0], "Juego", "Game"}, {radio::source_names[1], "Local", "Local"},
-                  {radio::source_names[2], "Estaciones", "Stations"}});
-        radio("volumen", integer, "100", "Volumen de radio", "Radio volume", [](Config& c, const Value& v) { c.radio.volume = number(v); }, 0, 100);
-        radio("carpeta", string, "\"\"", "Carpeta local (vacía: Música del sistema)", "Local folder (empty: system Music folder)",
+        }, 0, 0, {{radio::source_names[0], "Radio del juego", "Game radio"}, {radio::source_names[1], "Música local", "Local music"},
+                  {radio::source_names[2], "Estaciones propias", "Custom stations"}});
+        radio("volumen", integer, "100", "Volumen de radio (%)", "Radio volume (%)",
+              "Volumen de la música local y de las estaciones propias.", "Volume for local music and custom stations.",
+              [](Config& c, const Value& v) { c.radio.volume = number(v); }, 0, 100);
+        radio("carpeta", string, "\"\"", "Carpeta de música", "Music folder",
+              "Si está vacía, se usa la carpeta Música del sistema.", "Leave empty to use the system Music folder.",
               [](Config& c, const Value& v) { c.radio.folder = v.items.front(); });
         radio("incluir_subcarpetas", boolean, "true", "Incluir subcarpetas", "Include subfolders",
+              "Busca música local también dentro de las subcarpetas.", "Search for local music in subfolders as well.",
               [](Config& c, const Value& v) { c.radio.recursive = enabled(v); });
         radio("orden", choice, R"("alfabetico")", "Orden de reproducción", "Playback order",
+              "Se aplica a la lista de música local.", "Applies to the local music playlist.",
               [](Config& c, const Value& v) { c.radio.shuffle = v.items.front() == "aleatorio"; }, 0, 0,
               {{"alfabetico", "Alfabético", "Alphabetical"}, {"aleatorio", "Aleatorio", "Shuffle"}});
         radio("carpetas_estaciones", list, "[]", "Carpetas de estaciones", "Station folders",
+              "Cada estación busca música en su carpeta y sus subcarpetas.", "Each station searches its folder and subfolders.",
               [](Config& c, const Value& v) { c.radio.station_folders = v.items; });
         radio("nombres_estaciones", list, "[]", "Nombres en el orden de las carpetas", "Names in folder order",
+              "Un nombre vacío usa el nombre de la carpeta.", "An empty name uses the folder name.",
               [](Config& c, const Value& v) { c.radio.station_names = v.items; });
         for (bool key : {true, false}) {
             for (const auto& action : kActions) {
@@ -460,7 +471,7 @@ void validate(const Spec& s, Value& v, bool strict) {
         if (is_binding(s.section)) {
             for (auto& item : v.items) {
                 const auto name = canonical_binding(item, s.section.starts_with("teclas"));
-                if (name.empty()) throw std::runtime_error(id(s) + ": no existe " + quote_text(item));
+                if (name.empty()) throw std::runtime_error(id(s) + ": no existe " + toml_string(item));
                 item = name;
             }
         }
@@ -613,7 +624,7 @@ std::string json_value(const Spec& spec, const Value& value) {
         return {buf, written.ptr};
     }
     case boolean: return value.items.front();
-    case string: case choice: return quote_text(value.items.front());
+    case string: case choice: return toml_string(value.items.front());
     }
     return {};
 }
@@ -629,7 +640,7 @@ std::string string_map(const std::map<std::string, std::string, std::less<>>& va
     std::string out = "{";
     for (const auto& [k, v] : values) {
         if (out.size() > 1) out += ',';
-        out += quote_text(k) + ":" + quote_text(v);
+        out += toml_string(k) + ":" + toml_string(v);
     }
     return out + "}";
 }
@@ -671,17 +682,17 @@ std::string config_model(const std::string& text) {
             current = "\"personalizada\"";
         static constexpr const char* tipos[] = {"booleano", "entero", "decimal", "texto", "seleccion", "lista"};
         if (!std::exchange(first, false)) out += ',';
-        out += "{\"id\":" + quote_text(key) + ",\"pestana\":" + quote_text(s.section.substr(0, s.section.find('.'))) +
-            ",\"contexto\":" + quote_text(s.section.find('.') != std::string::npos ? s.section.substr(s.section.find('.') + 1) : "") +
-            ",\"tipo\":" + quote_text(tipos[static_cast<int>(s.kind)]) + ",\"defecto\":" + def + ",\"valor\":" + current +
-            ",\"es\":" + quote_text(s.es) + ",\"en\":" + quote_text(s.en) + ",\"descripcion_es\":" + quote_text(s.detail_es) +
-            ",\"descripcion_en\":" + quote_text(s.detail_en) + ",\"min\":" + std::to_string(s.min) +
+        out += "{\"id\":" + toml_string(key) + ",\"pestana\":" + toml_string(s.section.substr(0, s.section.find('.'))) +
+            ",\"contexto\":" + toml_string(s.section.find('.') != std::string::npos ? s.section.substr(s.section.find('.') + 1) : "") +
+            ",\"tipo\":" + toml_string(tipos[static_cast<int>(s.kind)]) + ",\"defecto\":" + def + ",\"valor\":" + current +
+            ",\"es\":" + toml_string(s.es) + ",\"en\":" + toml_string(s.en) + ",\"descripcion_es\":" + toml_string(s.detail_es) +
+            ",\"descripcion_en\":" + toml_string(s.detail_en) + ",\"min\":" + std::to_string(s.min) +
             ",\"max\":" + std::to_string(s.max) + ",\"selecciones\":[";
         bool first_choice = true;
         for (const auto& choice : s.choices) {
             if (!std::exchange(first_choice, false)) out += ',';
-            out += "{\"valor\":" + quote_text(choice.value) + ",\"es\":" + quote_text(choice.es ? choice.es : choice.value) +
-                   ",\"en\":" + quote_text(choice.en ? choice.en : choice.value) + "}";
+            out += "{\"valor\":" + toml_string(choice.value) + ",\"es\":" + toml_string(choice.es ? choice.es : choice.value) +
+                   ",\"en\":" + toml_string(choice.en ? choice.en : choice.value) + "}";
         }
         out += "]}";
     }
@@ -696,12 +707,14 @@ std::string config_model(const std::string& text) {
     std::vector<std::string> scancodes;
     for (int i = 0; i < SDL_SCANCODE_COUNT; i++)
         scancodes.emplace_back(SDL_GetScancodeName(static_cast<SDL_Scancode>(i)));
-    return out + "],\"errores\":" + string_map(actual.errors) + ",\"mando\":" + toml_list(buttons) +
+    return out + "],\"radio_minimo\":" + std::to_string(radio::minimum_tracks) +
+           ",\"errores\":" + string_map(actual.errors) + ",\"mando\":" + toml_list(buttons) +
            ",\"raton\":" + toml_list(mouse_names()) + ",\"scancodes\":" + toml_list(scancodes) + "}";
 }
 
 std::string config_edit(const std::string& text, const std::string& patch) {
     std::string updated = text;
+    bool edited_stations = false;
     Parser parser(patch);
     for (Entry entry; parser.next(entry);) {
         if (!entry.value) continue;
@@ -711,8 +724,13 @@ std::string config_edit(const std::string& text, const std::string& patch) {
         const auto value = patch.substr(begin, end - begin);
         read_spec(*spec, value, true);
         updated = set_option(updated, {entry.section, entry.key, value});
+        edited_stations |= entry.section == "radio" && (entry.key == "carpetas_estaciones" || entry.key == "nombres_estaciones");
     }
-    if (updated != text) parse_config(updated);
+    if (updated != text) {
+        const auto config = parse_config(updated);
+        if (edited_stations && config.radio.station_folders.size() != config.radio.station_names.size())
+            throw std::runtime_error("Las listas de carpetas y nombres de estaciones deben tener la misma cantidad de entradas.");
+    }
     return updated;
 }
 
@@ -782,7 +800,7 @@ std::string toml_list(const std::vector<std::string>& v) {
     std::string out = "[";
     for (const auto& item : v) {
         if (out.size() > 1) out += ", ";
-        out += quote_text(item);
+        out += toml_string(item);
     }
     return out + "]";
 }

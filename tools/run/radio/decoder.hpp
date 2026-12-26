@@ -21,7 +21,7 @@ struct TrackInfo {
 };
 
 Format format_for(const std::filesystem::path& path);
-TrackInfo inspect(const std::filesystem::path& path, Format format);
+TrackInfo inspect(const std::filesystem::path& path, Format format, bool& readable, std::stop_token stop);
 std::string utf8(const std::filesystem::path& path);
 
 struct DecodeGuard {

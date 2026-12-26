@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,14 +33,17 @@ class ConfigLanzador(unittest.TestCase):
         self.env = dict(os.environ, HOME=str(home), USERPROFILE=str(home),
                         **{f"XDG_{key}_HOME": str(home / key) for key in ("CONFIG", "DATA", "CACHE", "STATE")})
 
-    def protocolo(self, accion, peticion=None):
+    def mensajes(self, accion, peticion=None):
         entrada = json.dumps(peticion).encode() + b"\n" if peticion is not None else b""
         respuesta = subprocess.run([MOTOR, "--lanzador-interno", accion], input=entrada, capture_output=True,
                                    env=self.env, timeout=10)
         mensajes = [json.loads(line) for line in respuesta.stdout.splitlines()]
         self.assertEqual(mensajes[-1]["tipo"], "fin", respuesta.stderr.decode())
         self.assertEqual(mensajes[-1]["codigo"], respuesta.returncode)
-        return mensajes[0]
+        return mensajes
+
+    def protocolo(self, accion, peticion=None):
+        return self.mensajes(accion, peticion)[0]
 
     def guardar(self, revision, cambios):
         return self.protocolo("config-guardar", {"v": 1, "revision": revision, "cambios": cambios})
@@ -89,6 +93,61 @@ class ConfigLanzador(unittest.TestCase):
         self.assertEqual(self.guardar(revision, {"ventana.ancho": 1500})["id"], "conflicto")
         self.assertEqual(self.ruta.read_bytes(), cambiado)
         self.assertFalse(self.respaldo.exists())
+
+    def test_radio_mismo_escaneo_y_orden_guardado(self):
+        base = self.ruta.parent / "Biblioteca de José"
+        valida = base / "Ñandú"
+        corta = base / "Corta"
+        subcarpeta = valida / "Subcarpeta"
+        corta.mkdir(parents=True)
+        subcarpeta.mkdir(parents=True)
+
+        def pista(ruta):
+            with wave.open(str(ruta), "wb") as salida:
+                salida.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+                salida.writeframes(b"\0" * 9600)
+
+        for i in range(4):
+            pista(valida / f"Pista {i}.wav")
+        pista(subcarpeta / "Canción.wav")
+        pista(corta / "Solitaria.wav")
+        (valida / "Dañado.mp3").write_bytes(b"contenido sin audio")
+        (valida / "Vacío.mp3").touch()
+        (valida / "Notas.txt").write_text("texto", encoding="utf-8")
+        carpetas = list(map(str, (corta, valida, base / "Desconectada", valida / "Notas.txt")))
+        nombres = ["Solo una", "Ñandú y café", "", "Archivo"]
+
+        anterior = self.protocolo("config-leer")
+        self.assertEqual(anterior["radio_minimo"], 5)
+        self.assertEqual(self.guardar(anterior["revision"], {"radio.carpetas_estaciones": carpetas})["id"], "invalida")
+        guardado = self.guardar(anterior["revision"], {"radio.fuente": "estaciones", "radio.carpetas_estaciones": carpetas,
+                                                     "radio.nombres_estaciones": nombres})
+        opciones = {d["id"]: d["valor"] for d in guardado["opciones"] if d["pestana"] == "radio"}
+        self.assertEqual(opciones["radio.carpetas_estaciones"], carpetas)
+        self.assertEqual(opciones["radio.nombres_estaciones"], nombres)
+        mensajes = self.mensajes("radio-analizar", {"v": 1, "grupo": "estaciones", "opciones": opciones})
+        self.assertEqual(mensajes[-1]["codigo"], 0)
+        resultados = [(m["indice"], m["nombre"], m["cantidad"], m["motivo"]) for m in mensajes
+                      if m["tipo"] == "radio-resultado"]
+        self.assertEqual(resultados, [(0, "Solo una", 1, "minimo"), (1, "Ñandú y café", 5, ""),
+                                     (2, "Desconectada", 0, "carpeta"), (3, "Archivo", 0, "carpeta")])
+        motivos = {(Path(m["ruta"]).name, m["motivo"]) for m in mensajes if m["tipo"] == "radio-rechazo"}
+        self.assertEqual(motivos, {("Dañado.mp3", "audio_invalido"), ("Vacío.mp3", "vacio"), ("Notas.txt", "formato"),
+                                   ("Desconectada", "carpeta_ausente"), ("Notas.txt", "no_es_carpeta")})
+        for recursive, count in ((False, 4), (True, 5)):
+            mensajes = self.mensajes("radio-analizar", {"v": 1, "grupo": "local", "opciones": {
+                "radio.carpeta": str(valida), "radio.incluir_subcarpetas": recursive}})
+            self.assertEqual(mensajes[-2]["cantidad"], count)
+            self.assertEqual(mensajes[-2]["indice"], -1)
+
+    def test_radio_conserva_listas_anteriores_hasta_alinearlas(self):
+        original = b'[radio]\ncarpetas_estaciones = ["Rock", "Jazz"] # migrado\nnombres_estaciones = ["Rock FM"]\n'
+        self.ruta.write_bytes(original)
+        revision = self.protocolo("config-leer")["revision"]
+        guardado = self.guardar(revision, {"radio.volumen": 75})
+        self.assertTrue(self.ruta.read_bytes().startswith(original))
+        self.assertEqual(self.guardar(guardado["revision"], {"radio.nombres_estaciones": ["Rock FM", ""]})["tipo"],
+                         "configuracion")
 
     def test_disco_lleno(self):
         self.ruta.write_bytes(ORIGINAL)

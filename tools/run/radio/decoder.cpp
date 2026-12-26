@@ -247,19 +247,20 @@ Format format_for(const std::filesystem::path& path) {
     return Format::unknown;
 }
 
-TrackInfo inspect(const std::filesystem::path& path, Format format) {
+TrackInfo inspect(const std::filesystem::path& path, Format format, bool& readable, std::stop_token stop) {
     TagLib::FileStream stream(path.c_str(), true);
-    if (!stream.isOpen()) return {};
+    readable = stream.isOpen();
+    if (!readable || stop.stop_requested()) return {};
     if (format == Format::mp3) {
         TagLib::MPEG::File file(&stream, true, TagLib::AudioProperties::Fast);
         const uint64_t frames = mp3_length(file);
         return frames ? TrackInfo{format, frames, label(path, file.tag())} : TrackInfo{};
     }
 
-    auto audio = std::make_unique<Audio>(path, format);
+    auto audio = std::make_unique<Audio>(path, format, DecodeGuard{.stop = stop});
     if (!audio->valid() && format == Format::vorbis) {
         format = Format::opus;
-        audio = std::make_unique<Audio>(path, format);
+        audio = std::make_unique<Audio>(path, format, DecodeGuard{.stop = stop});
     }
     if (!audio->valid() || !audio->length) return {};
     TagLib::FileRef tags(&stream, false);
