@@ -28,6 +28,7 @@ struct Config {
     int width = 1280, height = 720, dpi = 0;   // dpi 0: el del perfil de la resolución
     float render_scale = 1.0f;
     uint32_t render_height = 0;
+    bool render_configured = true;
     int screen = WINDOWED;
     bool pause_on_focus_loss = true;
     bool audio = true;
@@ -48,7 +49,6 @@ struct Config {
     const std::vector<std::string>& bindings(ControlContext context, bool key, std::string_view action) const;
     std::string path;                          // de dónde se leyó; vacío: los cambios no se guardan
     bool fixed_render() const { return render_height || render_scale != 1.0f; }
-    bool may_scale_swapchain() const { return render_height || render_scale > 1.0f; }
 };
 struct RenderPlan {
     uint32_t width, height;   // tamaño objetivo, antes de la cuantización interna del juego
@@ -73,6 +73,7 @@ int dpi_for(int width, int height);            // perfil coherente: el lado cort
 
 // ---------------------------------------------------------------- input.cpp
 void input_init(const Config& cfg, SDL_Window* win, const std::string& out);
+void render_changed(bool configured, const char* reason);
 // Un evento de SDL; true si era de entrada.
 bool input_event(const SDL_Event& e);
 // Una vez por vuelta del hilo principal: guion y captura del ratón. Devuelve un HostEvent.

@@ -55,6 +55,7 @@ int g_dpi = 0;   // el de port.toml; 0: según el tamaño
 float g_render_scale = 1.0f;
 uint32_t g_render_height = 0;
 std::atomic<uint64_t> g_window_pixels{0};
+std::atomic<bool> g_surface_resize{false};
 
 // La superficie se crea desde el hilo del juego (T0.1, donde Android la crearía). En Wayland y X11,
 // SDL_Vulkan_CreateSurface solo llama a vkCreate{Wayland,Xlib}SurfaceKHR con los handles de la
@@ -72,8 +73,8 @@ void window_size(uint32_t* w, uint32_t* h) {
     *w = static_cast<uint32_t>(pixels >> 32);
     *h = static_cast<uint32_t>(pixels);
 }
-float render_target(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) {
-    const auto plan = host::render_plan(window_w, window_h, g_render_height, g_render_scale);
+float render_target(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h, bool configured) {
+    const auto plan = host::render_plan(window_w, window_h, configured ? g_render_height : 0, configured ? g_render_scale : 1.0f);
     *w = plan.blit ? plan.width : window_w;
     *h = plan.blit ? plan.height : window_h;
     return plan.scene_scale;
@@ -96,17 +97,14 @@ void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rg
     img.format = PNG_FORMAT_RGBA;
     if (!png_image_write_to_file(&img, path.c_str(), 0, rgba, 0, nullptr)) std::fprintf(stderr, "[png] %s: %s\n", path.c_str(), img.message);
 }
-bool update_size() {
+bool update_size(bool configured) {
     int w = 0, h = 0;
     if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return false;
     const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
     if (g_window_pixels.exchange(pixels) == pixels) return false;
-    const auto plan = host::render_plan(w, h, g_render_height, g_render_scale);
-    if (g_render_height) {
-        std::fprintf(stderr, "[sdl] resolucion_render %up: objetivo %ux%u, ventana %dx%d\n",
-                     g_render_height, plan.width, plan.height, w, h);
-    }
-    render_size(plan.blit ? plan.width : w, plan.blit ? plan.height : h);
+    uint32_t render_w, render_h;
+    render_target(w, h, &render_w, &render_h, configured);
+    render_size(render_w, render_h);
     return true;
 }
 
@@ -134,11 +132,12 @@ int pump() {
                 case SDL_EVENT_WINDOW_FOCUS_GAINED: focus(true, false); break;
                 case SDL_EVENT_WINDOW_FOCUS_LOST: focus(false, false); break;
                 case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-                case SDL_EVENT_WINDOW_RESTORED: resized = update_size() || resized; break;
+                case SDL_EVENT_WINDOW_RESTORED: resized = update_size(vk_fixed_scene_scale() > 0) || resized; break;
                 default: break;
             }
         }
-        if (resized && g_render_height) next.push_back(HOST_RESIZE);
+        if (g_surface_resize.exchange(false) || (resized && (g_render_height || g_render_scale != 1.0f)))
+            next.push_back(HOST_RESIZE);
     }
     if (next.empty()) {
         int r = host::input_tick();
@@ -218,7 +217,7 @@ int main(int argc, char** argv) {
     g_win = SDL_CreateWindow("Payback 3 UP (Unofficial Port)", cfg.width, cfg.height, flags);
     if (!g_win) { std::fprintf(stderr, "[sdl] SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     if (cfg.screen != host::WINDOWED) host::set_screen(g_win, cfg), SDL_SyncWindow(g_win);
-    update_size();
+    update_size(cfg.render_configured);
     Uint32 n = 0;
     const char* const* ex = SDL_Vulkan_GetInstanceExtensions(&n);
     static rt::android::VkPlatform plat;
@@ -227,7 +226,10 @@ int main(int argc, char** argv) {
     plat.window_size = window_size;
     plat.render_size = render_size;
     plat.render_target = render_target;
-    plat.may_scale_swapchain = cfg.may_scale_swapchain();
+    plat.render_changed = host::render_changed;
+    plat.request_surface_resize = [] { g_surface_resize = true; };
+    plat.render_configured = cfg.render_configured;
+    plat.may_scale_swapchain = cfg.fixed_render();
 #if defined(__linux__) && !defined(__ANDROID__)
     plat.device_selector = cfg.gpu_device;
 #endif

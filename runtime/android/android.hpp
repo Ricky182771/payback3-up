@@ -85,7 +85,10 @@ struct VkPlatform {
     uint64_t (*create_surface)(uint64_t instance) = nullptr;   // VkSurfaceKHR, o 0 si falla
     void (*window_size)(uint32_t* w, uint32_t* h) = nullptr;
     void (*render_size)(uint32_t w, uint32_t h) = nullptr;
-    float (*render_target)(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h) = nullptr;
+    float (*render_target)(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h, bool configured) = nullptr;
+    void (*render_changed)(bool configured, const char* reason) = nullptr;
+    void (*request_surface_resize)() = nullptr;
+    bool render_configured = true;
     bool may_scale_swapchain = false;
     std::string device_selector;
     void (*save_png)(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) = nullptr;
@@ -100,6 +103,7 @@ struct VkPlatform {
 };
 void set_vk_platform(const VkPlatform* p);
 float vk_fixed_scene_scale();
+void vk_request_render(bool configured);
 bool vk_take_swap_extent(uint32_t& w, uint32_t& h);
 void vk_shot(const std::string& name);   // captura del siguiente frame en OUT/foto_<name>.png
 void vk_tex_swap();   // calidad (PB3_TEXTURAS=rgba8 y PB3_TEX_AB=1): cambia las texturas por su versión BC7, y al revés

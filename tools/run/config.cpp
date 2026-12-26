@@ -31,6 +31,7 @@ alto = 720
 escala_render = 1.0         # de 0.5 a 2.0. Con 1.0 el juego conserva su resolución dinámica habitual
 # resolucion_render = "auto" # auto, 480p, 540p, 720p, 900p, 1080p, 1440p, 1800p, 2160p o personalizada
                             # si falta o es "personalizada", se usa escala_render
+render_configurada = true   # la elección de Opciones > Gráficos: true usa el preset, false usa la resolución normal
 modo = "ventana"            # "ventana", "completa" (a ancho x alto, ampliada al monitor) o "sin_bordes" (a la resolución
                             # del monitor). También en Opciones > Gráficos
 dpi = 0                     # 0: el que corresponde a la resolución (720p -> 320, 1080p -> 480); cambia el tamaño de toda
@@ -106,7 +107,7 @@ claxon = ["H"]              # claxon o sirena
 radio = ["R"]               # siguiente emisora
 asiento = ["X"]             # cambiar de asiento
 encargo = ["T"]             # trabajo del vehículo (taxi, policía...)
-especial = ["G"]            # función propia del vehículo (lanzar el dron, soltar la carga...) y segunda opción de un icono
+especial = ["G"]            # segundo botón (otro asiento, intercambio de munición...) o función propia del vehículo
 extra1 = ["1"]              # otros botones que tienen algunos vehículos
 extra2 = ["2"]
 extra3 = ["3"]
@@ -435,6 +436,7 @@ void apply_config(Config& c, const std::string& text, bool defaults) {
         if (k == "ventana.ancho") c.width = to_int(k, s, 640, 7680);
         else if (k == "ventana.alto") c.height = to_int(k, s, 360, 4320);
         else if (k == "ventana.escala_render") c.render_scale = to_float(k, s, 0.5f, 2.0f);
+        else if (k == "ventana.render_configurada") c.render_configured = to_bool(k, s);
         else if (k == "ventana.modo") {
             const auto m = std::find(std::begin(kScreenNames), std::end(kScreenNames), s);
             if (m == std::end(kScreenNames)) throw std::runtime_error(k + ": \"ventana\", \"completa\" o \"sin_bordes\"");

@@ -90,8 +90,8 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 ### Render resolution
 
 In automatic mode, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
-The preset heights in `resolucion_render` follow the window aspect ratio. For a preset or an explicit non-unit scale, the port allows window
-resizing and disables the graphics profile's cap on the guest's base resolution. Below window height, the preset sets the input to
+The preset heights in `resolucion_render` follow the window aspect ratio. A preset or an explicit non-unit scale enables window resizing.
+While the configured mode is active, the port disables the graphics profile's cap on the guest's base resolution. Below window height, the preset sets the input to
 `AGAPI_SetDynamicResolution` to the ratio of target to window height. At equal height it fixes the scale at `1.0` and uses the real swapchain directly.
 The game quantizes the viewport size. Its TAA and prepasses run at sizes derived from that viewport, while the final composition and HUD use the full window.
 Some render targets retain their full-size allocations even with a smaller viewport.
@@ -106,6 +106,12 @@ SDL mouse positions are normalized in window coordinates before conversion to gu
 The port checks graphics and presentation support, including presentation fences, the format's blit features, Vulkan extent limits and allocation results when it creates the scaled images.
 The guest receives the real extent and resumes its automatic scene resolution if the scaled images cannot be used. This check covers swapchain creation.
 Later allocations by the game still follow its normal Vulkan error handling.
+
+The graphics menu switches between these modes at presentation time. A viewport-only change takes effect on the next frame. A change to the
+composition size uses the surface resize path. Before increasing that size, the port allocates the scaled images and checks headroom for the new
+swapchain and scene attachments against its allocation limit and the driver's budget. It estimates attachment memory from live images and reserves
+extra space for attachments the game may create during the resize. A rejected request keeps the previous mode. The port saves the selection once
+the first frame at the new composition size presents.
 
 ## 7. Metadata: no Ghidra on the user's machine
 

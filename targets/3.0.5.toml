@@ -238,6 +238,11 @@ nota = "f32: escala objetivo de la resolución dinámica"
 refs = ["0x68:bcba172bde5675d5#0", "assert:_PreRotateFollow#161", "0xc98:b93e5096234d6673#58"]
 addr = 0x5d7ebc
 
+[datos.kSceneExtent]
+nota = "u32 x 2: ancho y alto efectivos de la escena, tras la cuantización"
+refs = ["0x68:62058b8a5623baa8#0", "assert:AGAPI_SetDynamicResolution#1", "0x728:59e1132fbe02b0fb#12"]
+addr = 0x2ac5dc8
+
 [datos.kSwapchainExtent]
 nota = "u32 x 2: tamaño elegido al crear la swapchain"
 refs = ["0xb0:53f520d7c52b6734#0", "assert:AGAPI_AndroidWindowRestored#27", "assert:AGAPI_InitSwapChain#9"]
@@ -427,6 +432,11 @@ addr = 0x42740a4
 nota = "i32: resolución: 0 nativa, 1 limitada"
 refs = ["0x184:66fe99351daf9e2b#2", "0x190:d9972e55f96a6fce#1", "0xc98:b93e5096234d6673#11"]
 addr = 0x42740a8
+
+[datos.kGfxResolution]
+nota = "i32: valor del deslizador de resolución de la escena"
+refs = ["0x184:66fe99351daf9e2b#9", "0xc98:b93e5096234d6673#53", "0xc98:b93e5096234d6673#88"]
+addr = 0x4273fdc
 
 [datos.kGfxShadows]
 nota = "i32: sombras"

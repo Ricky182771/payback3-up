@@ -14,6 +14,13 @@ struct ScaledSwap {
     std::vector<RenderImage> images;
 };
 
+struct PreparedRender {
+    VkExtent2D extent{};
+    VkFormat format{};
+    VkImageUsageFlags usage{};
+    ScaledSwap swap;
+} g_prepared_render;   // imágenes reservadas desde el último present hasta la recreación
+
 std::map<VkSwapchainKHR, ScaledSwap> g_scaled_swaps;
 std::atomic<bool> g_have_scaled_swaps{false};
 bool have_scaled_swaps() { return g_have_scaled_swaps.load(std::memory_order_relaxed); }
@@ -25,6 +32,10 @@ VkDeviceSize g_scaled_bytes = 0;
 VkDeviceSize g_scaled_peak = 0;
 std::atomic<float> g_fixed_scene_scale{0.0f};
 thread_local VkExtent2D t_swap_extent{};
+
+struct AttachmentMemory { VkExtent2D extent, base; VkDeviceSize bytes; };
+std::map<VkImage, AttachmentMemory> g_attachment_memory;
+VkExtent2D g_attachment_base{};
 
 bool same_extent(VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height == b.height; }
 
@@ -41,6 +52,59 @@ uint64_t allocation_cap() {
 
 VkDeviceSize guest_allocated_bytes();
 bool query_memory_budget(VkPhysicalDeviceMemoryProperties2& properties);
+
+VkImageCreateInfo scaled_image_info(const VkSwapchainCreateInfoKHR& swap, VkExtent2D render) {
+    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    image.imageType = VK_IMAGE_TYPE_2D;
+    image.format = swap.imageFormat;
+    image.extent = {render.width, render.height, 1};
+    image.mipLevels = image.arrayLayers = 1;
+    image.samples = VK_SAMPLE_COUNT_1_BIT;
+    image.tiling = VK_IMAGE_TILING_OPTIMAL;
+    image.usage = swap.imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    return image;
+}
+
+const char* check_render_memory(const Swap& swap, VkExtent2D render) {
+    // Presupuesta la nueva cadena de presentación y los adjuntos antes de retirar los actuales.
+    // Los blancos de escena (incluidos los reducidos) siguen la proporción de la composición.
+    const VkDeviceSize pixels = uint64_t(render.width) * render.height;
+    const VkDeviceSize presentation = uint64_t(swap.ext.width) * swap.ext.height * 4 * swap.images.size();
+    VkDeviceSize local;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        VkDeviceSize attachments = 0;
+        for (const auto& [_, attachment] : g_attachment_memory) {
+            const auto [w, h] = attachment.extent;
+            const auto base = attachment.base;
+            if (!base.width || !base.height) continue;
+            const double expected_w = static_cast<double>(h) * base.width / base.height;
+            if (w <= base.width + 16 && h <= base.height + 16 && std::abs(w - expected_w) <= 16) {
+                const double ratio = static_cast<double>(pixels) / base.width / base.height;
+                attachments += static_cast<VkDeviceSize>(std::ceil(attachment.bytes * ratio));
+            }
+        }
+        // La recreación puede activar adjuntos que todavía no existen (carga, perfil gráfico o modo Foto).
+        // Reserva como mínimo 192 bytes por píxel: los pases de escena a 1080p observaron unos 330 MiB.
+        constexpr VkDeviceSize scene_bytes_per_pixel = 192;
+        local = presentation + std::max(attachments, pixels * scene_bytes_per_pixel) + 2 * g::kVkBlock;
+        const auto live = guest_allocated_bytes() + g_scaled_bytes;
+        vlog(fmt("cambio de render: %llu MiB reservados o en uso + %llu MiB previstos (tope %llu MiB)",
+                 (unsigned long long)(live >> 20), (unsigned long long)(local >> 20),
+                 (unsigned long long)(allocation_cap() >> 20)));
+        if (live + local > allocation_cap()) return "memoria insuficiente (PB3_VRAM_MB)";
+    }
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &budget};
+    if (!query_memory_budget(properties)) return nullptr;
+    const auto& memory = properties.memoryProperties;
+    for (uint32_t heap = 0; heap < memory.memoryHeapCount; ++heap) {
+        if ((memory.memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
+            budget.heapBudget[heap] >= budget.heapUsage[heap] + local) return nullptr;
+    }
+    return "memoria insuficiente según el presupuesto de Vulkan";
+}
 
 const char* scale_supported(const VkSwapchainCreateInfoKHR& swap, VkExtent2D target, uint32_t& family) {
     if (!g_scale_present_fences) return "el controlador no admite VK_EXT_swapchain_maintenance1";
@@ -94,6 +158,12 @@ void destroy_scaled_swap(VkDevice device, ScaledSwap& swap) {
     }
     std::lock_guard<std::mutex> lock(g_mu);
     g_scaled_bytes -= freed;
+}
+
+void discard_prepared_render(VkDevice device) {
+    if (g_prepared_render.swap.images.empty()) return;
+    destroy_scaled_swap(device, g_prepared_render.swap);
+    g_prepared_render = {};
 }
 
 VkResult create_render_image(VkDevice device, const VkImageCreateInfo& info, const VkPhysicalDeviceMemoryProperties& memory,
@@ -156,16 +226,8 @@ VkResult record_blit(VkCommandBuffer cmd, VkImage source, VkImage dest, VkExtent
     return D<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(cmd);
 }
 
-VkResult create_scaled_swap(VkDevice device, const VkSwapchainCreateInfoKHR& swap, VkExtent2D render, uint32_t family,
-                            const std::vector<VkImage>& real, ScaledSwap& scaled) {
-    const VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, 0, family};
-    VkResult result = D<PFN_vkCreateCommandPool>("vkCreateCommandPool")(device, &pool, nullptr, &scaled.pool);
-    if (result != VK_SUCCESS) return result;
-    const uint32_t count = static_cast<uint32_t>(real.size());
-    const VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, scaled.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, count};
-    std::vector<VkCommandBuffer> commands(count);
-    result = D<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(device, &allocate, commands.data());
-    if (result != VK_SUCCESS) return result;
+VkResult allocate_scaled_images(VkDevice device, const VkSwapchainCreateInfoKHR& swap, VkExtent2D render,
+                                uint32_t count, ScaledSwap& scaled) {
     VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
     VkPhysicalDeviceMemoryProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &budget};
     const bool have_budget = query_memory_budget(properties);
@@ -175,22 +237,12 @@ VkResult create_scaled_swap(VkDevice device, const VkSwapchainCreateInfoKHR& swa
     for (uint32_t i = 0; i < memory.memoryHeapCount; ++i) {
         available[i] = have_budget ? budget.heapBudget[i] - std::min(budget.heapBudget[i], budget.heapUsage[i]) : memory.memoryHeaps[i].size;
     }
-    VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-    image.imageType = VK_IMAGE_TYPE_2D;
-    image.format = swap.imageFormat;
-    image.extent = {render.width, render.height, 1};
-    image.mipLevels = image.arrayLayers = 1;
-    image.samples = VK_SAMPLE_COUNT_1_BIT;
-    image.tiling = VK_IMAGE_TILING_OPTIMAL;
-    image.usage = swap.imageUsage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    const auto image = scaled_image_info(swap, render);
     const VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
     const VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     scaled.images.resize(count);
-    for (uint32_t i = 0; i < count; ++i) {
-        auto& img = scaled.images[i];
-        result = create_render_image(device, image, memory, available, img);
+    for (auto& img : scaled.images) {
+        VkResult result = create_render_image(device, image, memory, available, img);
         if (result != VK_SUCCESS) return result;
         result = D<PFN_vkCreateSemaphore>("vkCreateSemaphore")(device, &semaphore, nullptr, &img.ready);
         if (result != VK_SUCCESS) return result;
@@ -198,6 +250,32 @@ VkResult create_scaled_swap(VkDevice device, const VkSwapchainCreateInfoKHR& swa
         if (result != VK_SUCCESS) return result;
         result = D<PFN_vkCreateFence>("vkCreateFence")(device, &fence, nullptr, &img.presented);
         if (result != VK_SUCCESS) return result;
+    }
+    return VK_SUCCESS;
+}
+
+VkResult create_scaled_swap(VkDevice device, const VkSwapchainCreateInfoKHR& swap, VkExtent2D render, uint32_t family,
+                            const std::vector<VkImage>& real, ScaledSwap& scaled) {
+    const uint32_t count = static_cast<uint32_t>(real.size());
+    const VkImageUsageFlags usage = scaled_image_info(swap, render).usage;
+    VkResult result;
+    if (g_prepared_render.swap.images.size() == count && g_prepared_render.format == swap.imageFormat &&
+        g_prepared_render.usage == usage && same_extent(g_prepared_render.extent, render)) {
+        scaled.images.swap(g_prepared_render.swap.images);
+    } else {
+        discard_prepared_render(device);
+        result = allocate_scaled_images(device, swap, render, count, scaled);
+        if (result != VK_SUCCESS) return result;
+    }
+    const VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, 0, family};
+    result = D<PFN_vkCreateCommandPool>("vkCreateCommandPool")(device, &pool, nullptr, &scaled.pool);
+    if (result != VK_SUCCESS) return result;
+    const VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, scaled.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, count};
+    std::vector<VkCommandBuffer> commands(count);
+    result = D<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(device, &allocate, commands.data());
+    if (result != VK_SUCCESS) return result;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& img = scaled.images[i];
         img.command = commands[i];
         result = record_blit(img.command, img.image, real[i], render, swap.imageExtent);
         if (result != VK_SUCCESS) return result;

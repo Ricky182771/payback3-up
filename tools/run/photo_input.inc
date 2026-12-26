@@ -138,6 +138,7 @@ bool photo_ui(rt::Ctx*) {
 }
 
 bool photo_help(rt::Ctx* c) {
+    draw_render_warning(c);
     static constexpr const char* adjustments[][2] = {
         {"Exposure", "Exposición"}, {"Zoom", "Zoom"}, {"Roll", "Inclinación lateral"}, {"Vignette", "Viñeta"},
     };
