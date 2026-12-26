@@ -14,6 +14,7 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,7 @@ class CacheLanzador(unittest.TestCase):
         recomp.write_text("""#!/usr/bin/python3
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 salida = Path(sys.argv[-4]) / "recomp/all"
 salida.mkdir(parents=True)
@@ -110,6 +112,63 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
             self.assertEqual(motor["estado_instalacion"](), ("lista", version))
             self.assertEqual(motor["recompilar"](ui, version, str(juego)), lib2)
             self.assertEqual(ejecutar.call_count, 1)
+
+
+    def test_espacio_para_reanudar_y_discos_separados(self):
+        # Los límites se evalúan en bytes y se suman solo si ambas rutas comparten disco.
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            share = raiz / "share/payback3"
+            (share / "py").mkdir(parents=True)
+            for archivo in (ROOT / "tools/py/apk.py", ROOT / "tools/py/meta.py",
+                            ROOT / "tools/lanzador/configuracion.py"):
+                shutil.copyfile(archivo, share / "py" / archivo.name)
+            (share / "VERSION").write_text("0.8.3-prueba")
+            entorno = {"PB3_PREFIX": tmp, "HOME": tmp,
+                       **{f"XDG_{k}_HOME": str(raiz / k) for k in ("DATA", "CACHE", "STATE", "CONFIG")}}
+            with (patch.dict(os.environ, entorno), patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()),
+                  warnings.catch_warnings()):
+                warnings.filterwarnings("ignore", category=ResourceWarning, message="unclosed file")
+                motor = runpy.run_path(str(ROOT / "tools/lanzador/payback3"))
+            e = motor["espacio_preparacion"].__globals__
+            mib = e["MB"]
+            obra = raiz / "obra"
+            objetos = obra / "obj.tmp"
+            objetos.mkdir(parents=True)
+            with (objetos / "compilado.o").open("wb") as f:
+                f.truncate(400 * mib)
+            with (objetos / "incompleto.o.tmp").open("wb") as f:
+                f.truncate(200 * mib)
+            archivo = raiz / "libpb3"
+            version, sha = "3.0.5", "0" * 64
+            with (patch.dict(e, versiones_admitidas=lambda: {version: (None, {"so_sha256": sha})},
+                             rutas_recompilacion=lambda *_: (None, obra, archivo)),
+                  patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=1200 * mib))):
+                discos = e["espacio_preparacion"]()
+                self.assertEqual(len(discos), 1)
+                self.assertEqual(discos[0]["necesario"], 1250 * mib)
+                self.assertEqual(e["falta_espacio"](discos), [("datos y caché", 50)])
+                archivo.touch()
+                discos = e["espacio_preparacion"]()
+                self.assertEqual(discos[0]["necesario"], 900 * mib)
+                self.assertEqual(e["falta_espacio"](discos), [])
+
+                datos, cache = object(), object()
+                class Disco:
+                    def __init__(self, dispositivo):
+                        self.dispositivo = dispositivo
+
+                    def stat(self):
+                        return SimpleNamespace(st_dev=self.dispositivo)
+
+                destinos = dict(zip((e["DATOS"], e["CACHE"]), (Disco(datos), Disco(cache))))
+                with (patch.dict(e, disco_destino=destinos.__getitem__),
+                      patch.object(shutil, "disk_usage", side_effect=[
+                          SimpleNamespace(free=500 * mib),
+                          SimpleNamespace(free=440 * mib)])):
+                    discos = e["espacio_preparacion"]()
+                    self.assertEqual(len(discos), 2)
+                    self.assertEqual(e["falta_espacio"](discos), [("caché", 10)])
 
 
 if __name__ == "__main__":

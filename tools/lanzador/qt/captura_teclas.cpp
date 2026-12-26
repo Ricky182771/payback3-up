@@ -155,7 +155,7 @@ QString nombreAsignacion(const QString &id, bool mando, bool espanol)
 {
     static constexpr struct Nombre { const char *id, *es, *en; } botones[]{
         {"a", "A", "A"}, {"b", "B", "B"}, {"x", "X", "X"}, {"y", "Y", "Y"},
-        {"back", "Atrás", "Back"}, {"guide", "Guía", "Guide"}, {"start", "Inicio", "Start"},
+        {"back", "Back", "Back"}, {"guide", "Guía", "Guide"}, {"start", "Start", "Start"},
         {"leftshoulder", "LB", "LB"}, {"rightshoulder", "RB", "RB"},
         {"lefttrigger", "LT", "LT"}, {"righttrigger", "RT", "RT"},
         {"leftstick", "Pulsar stick izquierdo (L3)", "Left stick click (L3)"},

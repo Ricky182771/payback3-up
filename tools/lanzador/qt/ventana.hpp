@@ -3,6 +3,7 @@
 #include "motor.hpp"
 
 #include <QHash>
+#include <QJsonArray>
 #include <QPalette>
 #include <QTranslator>
 #include <QWidget>
@@ -67,6 +68,7 @@ private:
     const QPalette paletaSistema;
     QJsonObject estado;
     QJsonObject actividad;
+    QJsonArray faltantesDisco;
     QHash<QString, Requisito> requisitos;
     QString accion;
     QString rutaNueva;

@@ -80,7 +80,7 @@ RadioConfig::RadioConfig(ComandoMotor comando, bool espanol, int minimo, const Q
         acciones->addWidget(b);
         return b;
     };
-    anadir = boton("anadirEstacion", "Añadir carpeta…", "Add folder…");
+    anadir = boton("anadirEstacion", "Agregar carpeta…", "Add folder…");
     quitar = boton("quitarEstacion", "Quitar", "Remove");
     quitar->setToolTip(texto("Quita la estación de la lista y conserva sus archivos.",
                             "Remove the station from the list and keep its files."));
@@ -426,7 +426,7 @@ void RadioConfig::actualizar()
             if (const auto razon = motivo(resultado.value("motivo").toString()); !razon.isEmpty())
                 resumen += " · " + razon;
         } else {
-            resumen = estaciones.isEmpty() ? texto("Añade una carpeta por estación.", "Add one folder per station.") :
+            resumen = estaciones.isEmpty() ? texto("Agrega una carpeta por estación.", "Add one folder per station.") :
                 texto("Cada estación necesita al menos %1 canciones válidas.",
                       "Each station needs at least %1 valid tracks.").arg(minimo);
         }

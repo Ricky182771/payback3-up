@@ -307,11 +307,97 @@ def plan_compilacion():
     return trabajos, detalle
 
 
+def disco_destino(carpeta):
+    carpeta = Path(carpeta).resolve()
+    while not carpeta.exists():
+        carpeta = carpeta.parent
+    return carpeta
+
+
+def mib(bytes_):
+    return (bytes_ + MB - 1) // MB
+
+
 def comprobar_espacio(carpeta, mb, para):
-    os.makedirs(carpeta, exist_ok=True)
-    libre = shutil.disk_usage(carpeta).free // MB
-    if libre < mb:
-        raise Fallo(f"No hay espacio en disco para {para}: hacen falta {mb} MB libres en {carpeta} y hay {libre} MB.")
+    libre = shutil.disk_usage(disco_destino(carpeta)).free
+    if libre < mb * MB:
+        raise Fallo(f"Faltan {mib(mb * MB - libre)} MiB libres para {para}.")
+
+
+def espacio_extraccion(ruta):
+    """Calcula el pico de datos para una extracción, incluida la apertura de contenedores."""
+    minimo = ESPACIO_MB["juego"] * MB
+    if not ruta:
+        return minimo
+    rutas = (sorted(Path(ruta).glob("*.apk")) if os.path.isdir(ruta) else [Path(ruta)])
+    bytes_base = bytes_so = bytes_tmp = 0
+    try:
+        for archivo in rutas:
+            with zipfile.ZipFile(archivo) as z:
+                if "AndroidManifest.xml" not in z.namelist() and not os.path.isdir(ruta):
+                    # Abrir un APK comprimido requiere sacarlo primero a disco.
+                    bytes_tmp = sum(i.file_size for i in z.infolist() if i.filename.endswith(".apk"))
+                    return max(minimo + bytes_tmp, bytes_tmp + 50 * MB)
+                if SO_EN_APK in z.namelist():
+                    bytes_so = max(bytes_so, z.getinfo(SO_EN_APK).file_size)
+                archivos = sum(i.file_size for i in z.infolist() if i.filename.startswith("assets/") and not i.is_dir())
+                if archivos:
+                    bytes_base = max(bytes_base, archivos + archivo.stat().st_size)
+    except (OSError, zipfile.BadZipFile):
+        # La verificación de la entrada informa del problema al comenzar.
+        return minimo
+    return max(minimo, bytes_base + bytes_so)
+
+
+def espacio_compilar(obra):
+    if Path(obra, "obj").is_dir():
+        return 90
+    # Solo cuenta el trabajo reutilizable; un .tmp incompleto se descarta.
+    progreso = bytes_en_disco(Path(obra, "gen"))
+    progreso += sum(p.stat().st_size for p in Path(obra, "obj.tmp").glob("*.o"))
+    return max(90, ESPACIO_MB["compilar"] - progreso // MB)
+
+
+def espacio_texturas():
+    return max(16, ESPACIO_MB["cache"] - bytes_en_disco(Path(CACHE, "bc7")) // MB)
+
+
+def espacio_preparacion(ruta=None):
+    version, juego = juego_preparado()
+    pendiente = importacion_pendiente()
+    explicita = bool(ruta)
+    ruta = ruta or pendiente.get("ruta")
+    sha = leer_json(os.path.join(juego, "completo.json")).get("so_sha256") if juego else None
+    extraer = bool(ruta or not sha)
+    if not explicita and ruta and sha:
+        extraer = leer_json(os.path.join(juego, "completo.json")).get("importacion") != pendiente["id"]
+    if not sha:
+        version = max(versiones_admitidas(), key=clave_version)
+        sha = versiones_admitidas()[version][1]["so_sha256"]
+
+    try:
+        _, obra, lib = rutas_recompilacion(version, sha)
+        compilacion = 0 if os.path.isfile(lib) else espacio_compilar(obra)
+    except (Fallo, OSError):
+        compilacion = ESPACIO_MB["compilar"]
+    texturas = 0 if os.path.isfile(marca_texturas(sha)) else espacio_texturas()
+    discos = {}
+    for nombre, destino, necesario in (
+            ("datos", DATOS, espacio_extraccion(ruta) if extraer else 0),
+            ("caché", CACHE, (compilacion + texturas) * MB)):
+        carpeta = disco_destino(destino)
+        disco = carpeta.stat().st_dev
+        if disco not in discos:
+            discos[disco] = {"destinos": [], "libre": shutil.disk_usage(carpeta).free, "necesario": 0}
+        disco = discos[disco]
+        disco["destinos"].append(nombre)
+        disco["necesario"] += necesario
+    return list(discos.values())
+
+
+def falta_espacio(discos):
+    return [(" y ".join(d["destinos"]), mib(d["necesario"] - d["libre"]))
+            for d in discos if d["libre"] < d["necesario"]]
 
 
 def gpu_vulkan(control=None, *, bc7=False):
@@ -374,7 +460,7 @@ def abrir_apks(ui, ruta, tmp, recursos):
         raise ApkInvalido(f"{ruta} no tiene ningún APK dentro.")
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
-    comprobar_espacio(tmp, sum(z.getinfo(n).file_size for n in dentro) // MB + 50, "sacar los APK del paquete")
+    comprobar_espacio(tmp, mib(sum(z.getinfo(n).file_size for n in dentro)) + 50, "sacar los APK del paquete")
     out = []
     for i, n in enumerate(dentro):   # a disco: leer un zip dentro de otro comprimido obliga a descomprimir al buscar
         d = os.path.join(tmp, f"{i}.apk")
@@ -647,7 +733,7 @@ def compilar_objetos(ui, version, so, clang, obra):
     shutil.rmtree(gen + ".tmp", ignore_errors=True)
     for parcial in Path(objs).glob("*.o.tmp"):
         parcial.unlink()
-    comprobar_espacio(CACHE, max(90, ESPACIO_MB["compilar"] - bytes_en_disco(obra) // MB), "recompilar el juego")
+    comprobar_espacio(CACHE, espacio_compilar(obra), "recompilar el juego")
     if not os.path.isdir(gen):   # 1. C++ (unos 15 s): entero en gen.tmp y luego se renombra
         ui.etapa("generar", "Generando el C++ del juego a partir de tu .so…")
         opciones = dict(meta=meta.__file__, datos=versiones_admitidas()[version][0], so=so, gen=gen + ".tmp",
@@ -747,7 +833,7 @@ def preparar_texturas(ui, juego, lib):
     if os.path.exists(marca):
         return
     pr = ui.progreso("texturas", "Convirtiendo las texturas a BC7 (solo la primera vez)")
-    comprobar_espacio(CACHE, max(16, ESPACIO_MB["cache"] - bytes_en_disco(os.path.dirname(marca)) // MB), "la caché de texturas")
+    comprobar_espacio(CACHE, espacio_texturas(), "la caché de texturas")
 
     def avance(l):
         m = re.match(r"\[\s*(\d+)/(\d+)\]", l)   # "[ 12/107]  11 %  Textura" en cada una

@@ -427,6 +427,8 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
     } else if (tipo == "lista") {
         auto *boton = new QPushButton;
         boton->setAutoDefault(false);
+        if (gamepad || opcion.value("pestana") == "teclas")
+            boton->setFixedWidth(220);
         editor = boton;
         mostrar = [this, boton, gamepad](const auto &v) {
             auto asignados = lista(v);
@@ -479,7 +481,8 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
     campos[id].editor = editor;
     editor->setAccessibleName(nombre);
     label->setBuddy(editor);
-    editor->setToolTip(descripcion);
+    if (tipo != "lista")
+        editor->setToolTip(descripcion);
     connect(reset, &QPushButton::clicked, this, [this, campo, editor, mostrar] {
         const auto v = campo.opcion.value("defecto");
         const QSignalBlocker bloquear(editor);
@@ -594,13 +597,16 @@ void Configuracion::editarLista(const Campo &campo, QWidget *origen)
     layout->addWidget(asignados);
     auto *acciones = new QHBoxLayout;
     auto *cambiar = new QPushButton(texto("Cambiar…", "Change…"));
-    auto *anadir = new QPushButton(texto("Añadir…", "Add…"));
+    auto *anadir = new QPushButton(texto("Agregar…", "Add…"));
     auto *quitar = new QPushButton(texto("Quitar", "Remove"));
     cambiar->setObjectName("cambiarAsignacion");
     anadir->setObjectName("anadirAsignacion");
     quitar->setObjectName("quitarAsignacion");
-    for (auto *boton : {cambiar, anadir, quitar}) {
+    for (auto *boton : {cambiar, anadir, quitar})
         boton->setAutoDefault(false);
+    const int anchoAccion = qMax(cambiar->sizeHint().width(), qMax(anadir->sizeHint().width(), quitar->sizeHint().width()));
+    for (auto *boton : {cambiar, anadir, quitar}) {
+        boton->setFixedWidth(anchoAccion);
         acciones->addWidget(boton);
     }
     acciones->addStretch();

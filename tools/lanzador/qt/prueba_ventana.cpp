@@ -112,6 +112,29 @@ private slots:
         QVERIFY(falta != listo && falta != aviso);
     }
 
+    void espacioEnDisco()
+    {
+        qputenv("PB3_PRUEBA_MODO", "disco-lleno");
+        Ventana ventana(comando(), home->filePath("entrada"), true);
+        ventana.show();
+        ventana.arrancar();
+        auto *principal = ventana.findChild<QPushButton *>("principal");
+        auto *disco = ventana.findChild<QLabel *>("disco");
+        auto *comprobar = ventana.findChild<QPushButton *>("comprobar");
+        QTRY_VERIFY(comprobar->isEnabled());
+        QVERIFY(!principal->isEnabled());
+        QVERIFY(disco->text().contains("Faltan 320 MiB"));
+        const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        if (!capturas.isEmpty())
+            QVERIFY(ventana.grab().save(QDir(capturas).filePath("preparar-sin-espacio.png")));
+        qputenv("PB3_PRUEBA_MODO", "disco-justo");
+        comprobar->click();
+        QTRY_VERIFY(principal->isEnabled());
+        QVERIFY(disco->text().startsWith("Aviso"));
+        if (!capturas.isEmpty())
+            QVERIFY(ventana.grab().save(QDir(capturas).filePath("preparar-con-aviso.png")));
+    }
+
     void idiomaPersistente()
     {
         {
@@ -471,7 +494,9 @@ private slots:
         });
         disparar->click();
         QCOMPARE(disparar->text(), "Clic izquierdo · Escape");
-        QCOMPARE(dialogo->findChild<QPushButton *>("mando.a_pie.adelante")->text(), "Stick izquierdo arriba · RB");
+        auto *mando = dialogo->findChild<QPushButton *>("mando.a_pie.adelante");
+        QCOMPARE(mando->text(), "Stick izquierdo arriba · RB");
+        QCOMPARE(mando->width(), disparar->width());
         QTimer::singleShot(0, dialogo, [] {
             if (auto *pregunta = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
                 pregunta->button(QMessageBox::No)->click();

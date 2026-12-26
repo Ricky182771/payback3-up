@@ -307,13 +307,13 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     principal = new QPushButton;
     principal->setObjectName("principal");
     principal->setStyleSheet(
-        "QPushButton#principal { padding: 7px 20px; color: white; background: #245db1;"
+        "QPushButton#principal { padding: 7px 20px; color: palette(highlighted-text); background: palette(highlight);"
         " border: 1px solid #204d8c; border-radius: 4px; font-weight: bold; }"
-        "QPushButton#principal:hover { background: #1f5099; }"
-        "QPushButton#principal:pressed { background: #173d75; }"
+        "QPushButton#principal:enabled:hover { border-color: palette(highlighted-text); }"
+        "QPushButton#principal:enabled:pressed { background: palette(dark); }"
         "QPushButton#principal:focus { border: 2px solid #9cbef3; padding: 6px 19px; }"
-        "QPushButton#principal:disabled { background: palette(button); color: palette(button-text);"
-        " border: 1px solid palette(mid); }");
+        "QPushButton#principal:disabled { background: palette(window); color: palette(mid);"
+        " border: 1px solid palette(mid); font-weight: normal; }");
     connect(principal, &QPushButton::clicked, this, &Ventana::activar);
     impedimento = etiqueta();
     impedimento->setObjectName("impedimento");
@@ -450,6 +450,16 @@ void Ventana::actualizarRequisitos()
                 .replace("GiB libres para datos", "GiB free for data")
                 .replace("GiB libres para caché", "GiB free for cache")
                 .replace("Se recomiendan 3 GiB libres.", "3 GiB of free space recommended.");
+        }
+        if (QLatin1StringView(id) == "disco") {
+            for (const auto &elemento : faltantesDisco) {
+                const auto falta = elemento.toObject();
+                auto destino = falta.value("destino").toString();
+                if (!espanol)
+                    destino.replace("datos y caché", "data and cache").replace("datos", "data").replace("caché", "cache");
+                dato += " " + texto("Faltan %1 MiB para %2.", "%1 MiB more required for %2.")
+                    .arg(QString::number(falta.value("mib").toInteger()), destino);
+            }
         }
         if (QLatin1StringView(id) == "cpu" && campo.estado == EstadoRequisito::Falta)
             campo.detalle->setText(texto("No compatible · Se requiere x86-64 con AVX2 y FMA",
@@ -664,16 +674,14 @@ void Ventana::elegir(bool esCarpeta)
     connect(dialogo, &QFileDialog::fileSelected, this, [this](const QString &ruta) {
         rutaNueva = ruta;
         ultimaCarpeta = QFileInfo(ruta).absolutePath();
-        limpiarAvisos();
-        actualizar();
-        principal->setFocus();
+        iniciar("requisitos", rutaNueva);
     });
     dialogo->open();
 }
 
 void Ventana::arrancar()
 {
-    iniciar("requisitos");
+    iniciar("requisitos", rutaNueva);
 }
 
 void Ventana::activar()
@@ -700,6 +708,7 @@ void Ventana::iniciar(const QString &operacion, const QString &ruta)
             campo.dato.clear();
         }
         planMotor.clear();
+        faltantesDisco = {};
         actualizarRequisitos();
     }
     avance->setRange(0, 0);
@@ -727,11 +736,16 @@ void Ventana::recibir(const QJsonObject &datos)
         if (auto campo = requisitos.find(id); campo != requisitos.end()) {
             campo->dato = textoMotor;
             campo->estado = datos.value("ok").toBool() ? EstadoRequisito::Listo : EstadoRequisito::Falta;
-            if (campo->estado == EstadoRequisito::Listo && (id == "ram" || id == "disco")) {
+            if (id == "disco") {
+                faltantesDisco = datos.value("faltantes").toArray();
+                if (campo->estado == EstadoRequisito::Listo && datos.value("aviso").toBool())
+                    campo->estado = EstadoRequisito::Aviso;
+            }
+            if (campo->estado == EstadoRequisito::Listo && id == "ram") {
                 // Los valores publicados por v1 están redondeados a una décima de GiB.
                 static const QRegularExpression capacidad(R"((\d+\.\d+) GiB (?:instalados|libres))");
                 auto valores = capacidad.globalMatch(textoMotor);
-                const double recomendado = id == "ram" ? 8.0 : 3.0;
+                const double recomendado = 8.0;
                 while (valores.hasNext()) {
                     if (valores.next().captured(1).toDouble() < recomendado) {
                         campo->estado = EstadoRequisito::Aviso;

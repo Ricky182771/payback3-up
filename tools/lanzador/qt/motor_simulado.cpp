@@ -172,7 +172,10 @@ int main(int argc, char **argv)
         enviar("plan", {{"detalle", "3 de 8 hilos de CPU para compilar. Hay 4096 MiB de RAM disponibles. "
                                    "El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema. "
                                    "En equipos de hasta 8 GiB se usan como máximo 3 tareas."}});
-        enviar("requisito", {{"id", "disco"}, {"ok", true}, {"detalle", "32.0 GiB libres para datos y caché. Se recomiendan 3 GiB libres."}});
+        enviar("requisito", {{"id", "disco"}, {"ok", modo != "disco-lleno"}, {"aviso", modo == "disco-justo"},
+                            {"faltantes", modo == "disco-lleno" ?
+                                QJsonArray{QJsonObject{{"destino", "datos y caché"}, {"mib", 320}}} : QJsonArray()},
+                            {"detalle", "GiB libres para datos y caché. Se recomiendan 3 GiB libres."}});
         return fin(0);
     }
     if (operacion == "jugar") {

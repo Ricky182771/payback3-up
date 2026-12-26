@@ -40,7 +40,7 @@ def estado(motor):
             "registro": registro if isinstance(registro, str) and os.path.isfile(registro) else None}
 
 
-def requisitos(motor, ui):
+def requisitos(motor, ui, ruta=None):
     if os.uname().machine != "x86_64":
         cpu = False
     else:
@@ -76,18 +76,15 @@ def requisitos(motor, ui):
     except motor.Fallo as e:
         emitir("requisito", id="ram", ok=False, detalle=str(e))
 
-    discos = {}
-    for nombre, destino in (("datos", motor.DATOS), ("caché", motor.CACHE)):
-        carpeta = Path(destino)
-        while not carpeta.exists():
-            carpeta = carpeta.parent
-        disco = carpeta.stat().st_dev
-        if disco not in discos:
-            discos[disco] = ([], shutil.disk_usage(carpeta).free)
-        discos[disco][0].append(nombre)
-    libre = ". ".join(f"{libre / (1024 * motor.MB):.1f} GiB libres para {' y '.join(nombres)}"
-                      for nombres, libre in discos.values())
-    emitir("requisito", id="disco", ok=True, detalle=libre + ". Se recomiendan 3 GiB libres.")
+    discos = motor.espacio_preparacion(ruta)
+    faltantes = motor.falta_espacio(discos)
+    justo = any(d["necesario"] and (d["libre"] < 3 * 1024 * motor.MB or
+                                      d["libre"] - d["necesario"] < 1024 * motor.MB) for d in discos)
+    libre = ". ".join(f'{d["libre"] / (1024 * motor.MB):.1f} GiB libres para {" y ".join(d["destinos"])}'
+                      for d in discos)
+    emitir("requisito", id="disco", ok=not faltantes, aviso=justo,
+           faltantes=[{"destino": destino, "mib": mib} for destino, mib in faltantes],
+           detalle=libre + ". Se recomiendan 3 GiB libres.")
 
 
 def interfaz(motor):
@@ -224,9 +221,13 @@ def ejecutar(motor, ui, accion, ruta):
         analizar_radio(motor, ui.control)
     elif accion == "requisitos":
         emitir("estado", **estado(motor))
-        requisitos(motor, ui)
+        requisitos(motor, ui, ruta)
     elif accion == "preparar":
         motor.recuperar_extraccion()
+        faltantes = motor.falta_espacio(motor.espacio_preparacion(ruta))
+        if faltantes:
+            detalle = ", ".join(f"{mib} MiB para {destino}" for destino, mib in faltantes)
+            raise motor.Fallo(f"Libera espacio para preparar el juego. Faltan {detalle}.")
         motor.preparar(ui, ruta, persistir=True)
     elif accion == "jugar":
         if motor.estado_instalacion()[0] != "lista":
@@ -310,7 +311,7 @@ def iniciar(motor, accion, ruta):
 
 
 def main(motor, args):
-    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar", "radio-analizar") or len(args) > (2 if args[0] == "preparar" else 1):
+    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar", "radio-analizar") or len(args) > (2 if args[0] in ("preparar", "requisitos") else 1):
         emitir("error", detalle="Operación desconocida del lanzador.", registro=None)
         emitir("fin", codigo=2, **estado(motor))
         return 2
