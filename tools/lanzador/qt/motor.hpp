@@ -16,7 +16,7 @@ public:
     enum class Salida { Normal, NoInicia, Protocolo, Interrumpida };
 
     explicit Motor(ComandoMotor comando, QObject *padre = nullptr);
-    void iniciar(const QString &accion, const QString &ruta);
+    void iniciar(const QString &accion, const QString &ruta = {}, const QJsonObject &peticion = {});
     void cancelar();
 
 signals:

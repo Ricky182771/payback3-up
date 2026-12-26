@@ -13,6 +13,7 @@ class QCloseEvent;
 class QComboBox;
 class QGroupBox;
 class QLabel;
+class QAction;
 class QProgressBar;
 class QPushButton;
 class QToolButton;
@@ -58,6 +59,7 @@ private:
     void cancelar();
     void abrirRegistro();
 
+    const ComandoMotor comando;
     Motor motor;
     const bool espanolSistema;
     bool espanol;
@@ -104,6 +106,10 @@ private:
     QProgressBar *avance;
     QPushButton *archivo;
     QPushButton *carpeta;
+    QToolButton *cambiarApk;
+    QAction *cambiarArchivo;
+    QAction *cambiarCarpeta;
+    QPushButton *configuracion;
     QPushButton *comprobar;
     QPushButton *verRegistro;
     QPushButton *detener;

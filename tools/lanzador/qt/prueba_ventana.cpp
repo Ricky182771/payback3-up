@@ -1,18 +1,25 @@
 #include "ventana.hpp"
+#include "configuracion.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QUrl>
@@ -91,8 +98,8 @@ private slots:
         QTRY_VERIFY(comprobar->isEnabled());
         QVERIFY(!principal->isEnabled());
         QVERIFY(impedimento->isVisible());
-        QCOMPARE(impedimento->text(), "Falta resolver: Procesador.");
-        QVERIFY(ventana.findChild<QLabel *>("cpu")->text().startsWith("Falta · "));
+        QCOMPARE(impedimento->text(), "Procesador no compatible.");
+        QVERIFY(ventana.findChild<QLabel *>("cpu")->text().startsWith("No compatible · "));
         const auto falta = ventana.findChild<QLabel *>("cpuIcono")->pixmap().toImage();
         QVERIFY(falta != listo && falta != aviso);
     }
@@ -169,6 +176,10 @@ private slots:
         auto *principal = ventana.findChild<QPushButton *>("principal");
         QTRY_VERIFY(principal->isEnabled());
         QCOMPARE(principal->text(), "&Jugar");
+        auto *cambiarApk = ventana.findChild<QToolButton *>("cambiarApk");
+        QVERIFY(cambiarApk && cambiarApk->isVisible());
+        QCOMPARE(cambiarApk->text(), "Cambiar APK…");
+        QCOMPARE(cambiarApk->menu()->actions().size(), 2);
         principal->click();
         auto *error = ventana.findChild<QLabel *>("error");
         auto *datos = ventana.findChild<QLabel *>("datosFallo");
@@ -322,6 +333,7 @@ private slots:
         QTRY_VERIFY(principal->isEnabled());
         principal->click();
         QTRY_VERIFY(QFile::exists(home->filePath("jugo")));
+        QVERIFY(!ventana.findChild<QPushButton *>("abrirConfiguracion")->isEnabled());
         QSignalSpy cerrada(&ventana, &Ventana::cerrada);
         QVERIFY(!ventana.close());
         QVERIFY(!ventana.isVisible());
@@ -360,7 +372,161 @@ private slots:
         QVERIFY(ventana.findChild<QPushButton *>("principal")->isEnabled());
     }
 
+    void configuracion()
+    {
+        Ventana ventana(comando(), {}, true);
+        ventana.show();
+        ventana.findChild<QPushButton *>("abrirConfiguracion")->click();
+        auto *dialogo = ventana.findChild<Configuracion *>();
+        QVERIFY(dialogo);
+        auto *guardar = dialogo->findChild<QPushButton *>("guardarConfig");
+        QTRY_VERIFY(guardar->isEnabled());
+        auto *tabs = dialogo->findChild<QTabWidget *>("pestanasConfig");
+        QCOMPARE(tabs->count(), 8);
+        auto *ancho = dialogo->findChild<QSpinBox *>("ventana.ancho");
+        QVERIFY(ancho);
+        ancho->setValue(1500);
+        dialogo->findChild<QPushButton *>("ventana.ancho.restablecer")->click();
+        QCOMPARE(ancho->value(), 1280);
+        auto *render = dialogo->findChild<QComboBox *>("ventana.resolucion_render");
+        auto *activa = dialogo->findChild<QLabel *>("renderActiva");
+        QVERIFY(render && activa);
+        QCOMPARE(render->currentData().toString(), "1080p");
+        QCOMPARE(activa->text(), "Activa al iniciar: Automática · Preset guardado: 1080p");
+        render->setCurrentIndex(render->findData("720p"));
+        QCOMPARE(activa->text(), "Activa al iniciar: Automática · Preset guardado: 1080p");
+
+        auto *nueva = dialogo->findChild<QCheckBox *>("interfaz.opcion_nueva");
+        QVERIFY(nueva);
+        tabs->setCurrentIndex(7);
+        nueva->setChecked(true);
+
+        tabs->setCurrentIndex(5);
+        auto *especial = dialogo->findChild<QPushButton *>("teclas.a_pie.especial");
+        auto *aviso = dialogo->findChild<QLabel *>("teclas.a_pie.especial.aviso");
+        QVERIFY(especial && aviso);
+        QCOMPARE(especial->accessibleName(), "Segundo botón");
+        asignar(especial, Qt::Key_S);
+        QCOMPARE(especial->text(), "S");
+        QVERIFY(aviso->text().isEmpty());   // S se usa solo en otro contexto.
+        asignar(especial, Qt::Key_W);
+        QCOMPARE(especial->text(), "W");
+        QVERIFY(aviso->isVisible());
+        QVERIFY(aviso->text().contains("Adelante"));
+
+        qputenv("PB3_PRUEBA_MODO", "conflicto");
+        guardar->click();
+        QTRY_VERIFY(guardar->isEnabled());
+        QVERIFY(dialogo->findChild<QLabel *>("estadoConfig")->text().contains("cambió fuera"));
+        QCOMPARE(especial->text(), "W");
+        qunsetenv("PB3_PRUEBA_MODO");
+        guardar->click();
+        QTRY_VERIFY(guardar->isEnabled());
+        QFile peticion(home->filePath("cambios"));
+        QVERIFY(peticion.open(QIODevice::ReadOnly));
+        const auto cambios = QJsonDocument::fromJson(peticion.readAll()).object();
+        QCOMPARE(cambios.size(), 3);
+        QCOMPARE(cambios.value("ventana.resolucion_render").toString(), "720p");
+        QCOMPARE(dialogo->findChild<QLabel *>("renderActiva")->text(),
+                 "Activa al iniciar: Automática · Preset guardado: 720p");
+        QCOMPARE(cambios.value("interfaz.opcion_nueva"), QJsonValue(true));
+        QCOMPARE(cambios.value("teclas.a_pie.especial"), QJsonValue(QJsonArray{"W"}));
+    }
+
+    void configuracionMotorReal()
+    {
+        const auto motor = qEnvironmentVariable("PB3_PRUEBA_CONFIG_MOTOR");
+        if (motor.isEmpty())
+            QSKIP("Motor real opcional; requiere el port empaquetado.");
+        const QDir config(home->filePath("config"));
+        QVERIFY(config.mkpath("payback3"));
+        for (const auto &nombre : {"CONFIG", "DATA", "CACHE", "STATE"})
+            qputenv(QByteArray("XDG_") + nombre + "_HOME", home->filePath(QByteArray(nombre).toLower()).toUtf8());
+        const auto ruta = config.filePath("payback3/port.toml");
+        QVERIFY(QFile::copy(qEnvironmentVariable("PB3_PRUEBA_PORT_TOML"), ruta));
+
+        Ventana ventana({motor, {}}, {}, true);
+        ventana.show();
+        ventana.findChild<QComboBox *>("tema")->setCurrentIndex(1);
+        ventana.findChild<QPushButton *>("abrirConfiguracion")->click();
+        auto *dialogo = ventana.findChild<Configuracion *>();
+        QVERIFY(dialogo);
+        auto *guardar = dialogo->findChild<QPushButton *>("guardarConfig");
+        QTRY_VERIFY(guardar->isEnabled());
+        guardar->click();
+        QTRY_VERIFY(guardar->isEnabled());
+        QCOMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "No había cambios que guardar.");
+        QFile original(qEnvironmentVariable("PB3_PRUEBA_PORT_TOML")), copia(ruta);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QVERIFY(copia.open(QIODevice::ReadOnly));
+        QCOMPARE(copia.readAll(), original.readAll());
+        copia.close();
+        QVERIFY(!QFile::exists(ruta + ".bak"));
+
+        const auto rutaCapturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        auto *tabs = dialogo->findChild<QTabWidget *>("pestanasConfig");
+        const QStringList titulos{"ventana", "juego", "gpu", "audio", "raton", "teclado", "mando", "interfaz"};
+        if (!rutaCapturas.isEmpty()) {
+            dialogo->resize(840, 760);
+            for (int i = 0; i < tabs->count(); i++) {
+                tabs->setCurrentIndex(i);
+                QApplication::processEvents();
+                QVERIFY(dialogo->grab().save(QDir(rutaCapturas).filePath(titulos[i] + ".png")));
+            }
+        }
+
+        tabs->setCurrentIndex(0);
+        auto *render = dialogo->findChild<QComboBox *>("ventana.resolucion_render");
+        QCOMPARE(render->count(), 10);
+        const auto activa = dialogo->findChild<QLabel *>("renderActiva")->text();
+        render->setCurrentIndex(render->findData("540p"));
+        dialogo->findChild<QSpinBox *>("ventana.ancho")->setValue(1040);
+        dialogo->findChild<QComboBox *>("ventana.modo")->setCurrentIndex(
+            dialogo->findChild<QComboBox *>("ventana.modo")->findData("ventana"));
+        QCOMPARE(dialogo->findChild<QLabel *>("renderActiva")->text(), activa);
+        tabs->setCurrentIndex(4);
+        auto *raton = dialogo->findChild<QCheckBox *>("raton.invertir_y");
+        raton->setChecked(!raton->isChecked());
+        tabs->setCurrentIndex(5);
+        asignar(dialogo->findChild<QPushButton *>("teclas.a_pie.especial"), Qt::Key_J);
+        guardar->click();
+        QTRY_VERIFY(guardar->isEnabled());
+        QCOMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "Configuración guardada.");
+        QFile respaldo(ruta + ".bak");
+        QVERIFY(respaldo.open(QIODevice::ReadOnly));
+        QVERIFY(original.seek(0));
+        QCOMPARE(respaldo.readAll(), original.readAll());
+        const auto salida = qEnvironmentVariable("PB3_PRUEBA_CONFIG_GUARDADA");
+        if (!salida.isEmpty())
+            QVERIFY(QFile::copy(ruta, salida));
+    }
+
 private:
+    void asignar(QPushButton *especial, Qt::Key tecla)
+    {
+        QTimer::singleShot(0, especial, [tecla] {
+            auto *dialogo = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            auto *editar = dialogo ? dialogo->findChild<QPushButton *>("cambiarAsignacion") : nullptr;
+            if (!editar) {
+                if (dialogo) dialogo->reject();
+                QFAIL("Falta el selector de asignaciones.");
+            }
+            QTimer::singleShot(0, dialogo, [tecla] {
+                auto *captura = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+                auto *area = captura ? captura->findChild<QLabel *>("capturaTecla") : nullptr;
+                if (!area) {
+                    if (captura) captura->reject();
+                    QFAIL("Falta la captura de teclas.");
+                }
+                QTest::keyClick(area, tecla);
+                if (captura->isVisible()) captura->reject();
+            });
+            editar->click();
+            dialogo->findChild<QPushButton *>("aceptarAsignaciones")->click();
+        });
+        especial->click();
+    }
+
     std::unique_ptr<QTemporaryDir> home;
     QUrl carpetaRegistro;
 };

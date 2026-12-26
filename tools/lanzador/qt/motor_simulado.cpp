@@ -69,6 +69,47 @@ int main(int argc, char **argv)
         return codigo;
     };
 
+    if (operacion == "config-leer" || operacion == "config-guardar") {
+        QJsonObject cambios;
+        if (operacion == "config-guardar") {
+            std::string linea;
+            std::getline(std::cin, linea);
+            const auto peticion = QJsonDocument::fromJson(QByteArray::fromStdString(linea)).object();
+            if (peticion.value("v") != 1 || peticion.value("revision") != "prueba")
+                return fin(2);
+            cambios = peticion.value("cambios").toObject();
+            guardar(home + "/cambios", QJsonDocument(cambios).toJson());
+            if (modo == "conflicto") {
+                enviar("error", {{"id", "conflicto"}, {"detalle", "port.toml cambió."}});
+                return fin(1);
+            }
+        }
+        QJsonArray opciones;
+        auto opcion = [&](const QString &id, const QString &tab, const QString &ctx, const QString &tipo,
+                          const QString &es, const QString &en, const QJsonValue &inicial) {
+            opciones.append(QJsonObject{{"id", id}, {"pestana", tab}, {"contexto", ctx}, {"tipo", tipo},
+                {"es", es}, {"en", en}, {"descripcion_es", es}, {"descripcion_en", en}, {"defecto", inicial},
+                {"valor", cambios.contains(id) ? cambios.value(id) : inicial}, {"min", 500}, {"max", 2400}});
+        };
+        opcion("ventana.ancho", "ventana", {}, "entero", "Ancho", "Width", 1280);
+        opcion("ventana.render_configurada", "ventana", {}, "booleano", "Usar preset", "Use preset", false);
+        opcion("ventana.escala_render", "ventana", {}, "decimal", "Escala", "Scale", 1.0);
+        QJsonArray presets;
+        for (const auto &v : {"1080p", "720p"})
+            presets.append(QJsonObject{{"valor", v}, {"es", v}, {"en", v}});
+        opciones.append(QJsonObject{{"id", "ventana.resolucion_render"}, {"pestana", "ventana"},
+            {"tipo", "seleccion"}, {"es", "Resolución de render"}, {"en", "Render resolution"},
+            {"selecciones", presets}, {"defecto", "720p"},
+            {"valor", cambios.value("ventana.resolucion_render").toString("1080p")}});
+        opcion("interfaz.opcion_nueva", "interfaz", {}, "booleano", "Nueva opción", "New option", false);
+        opcion("teclas.a_pie.especial", "teclas", "a_pie", "lista", "Segundo botón", "Second button", QJsonArray{"G"});
+        opcion("teclas.a_pie.adelante", "teclas", "a_pie", "lista", "Adelante", "Forward", QJsonArray{"W"});
+        opcion("teclas.terrestre.atras", "teclas", "terrestre", "lista", "Atrás", "Back", QJsonArray{"S"});
+        enviar("configuracion", {{"revision", "prueba"}, {"opciones", opciones}, {"errores", QJsonObject()},
+               {"scancodes", QJsonArray{"G", "W", "S"}}, {"raton", QJsonArray{"Mouse Left"}}, {"mando", QJsonArray{"a"}}});
+        return fin(0);
+    }
+
     if (operacion == "estado")
         return fin(0);
     if (operacion == "requisitos") {

@@ -1,5 +1,7 @@
 #include "ventana.hpp"
+#include "configuracion.hpp"
 
+#include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -17,6 +19,7 @@
 #include <QLabel>
 #include <QLibraryInfo>
 #include <QLocale>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -130,7 +133,7 @@ std::optional<ColaRegistro> leerRegistro(const QString &ruta)
 }
 
 Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
-    : motor(std::move(comando)), espanolSistema(espanolSistema), espanol(espanolSistema),
+    : comando(std::move(comando)), motor(this->comando), espanolSistema(espanolSistema), espanol(espanolSistema),
       paletaSistema(QApplication::palette())
 {
     setWindowTitle("Payback 3 UP");
@@ -196,9 +199,20 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     carpeta = new QPushButton;
     connect(archivo, &QPushButton::clicked, this, [this] { elegir(false); });
     connect(carpeta, &QPushButton::clicked, this, [this] { elegir(true); });
+    cambiarApk = new QToolButton;
+    cambiarApk->setObjectName("cambiarApk");
+    cambiarApk->setAutoRaise(true);
+    cambiarApk->setPopupMode(QToolButton::InstantPopup);
+    auto *tiposApk = new QMenu(cambiarApk);
+    cambiarArchivo = tiposApk->addAction(QString());
+    cambiarCarpeta = tiposApk->addAction(QString());
+    connect(cambiarArchivo, &QAction::triggered, this, [this] { elegir(false); });
+    connect(cambiarCarpeta, &QAction::triggered, this, [this] { elegir(true); });
+    cambiarApk->setMenu(tiposApk);
     auto *importacion = new QHBoxLayout;
     importacion->addWidget(archivo);
     importacion->addWidget(carpeta);
+    importacion->addWidget(cambiarApk);
     importacion->addStretch();
 
     nota = etiqueta();
@@ -279,17 +293,33 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     verRegistro = new QPushButton;
     verRegistro->setObjectName("registro");
     connect(verRegistro, &QPushButton::clicked, this, &Ventana::abrirRegistro);
+    configuracion = new QPushButton;
+    configuracion->setObjectName("abrirConfiguracion");
+    connect(configuracion, &QPushButton::clicked, this, [this] {
+        auto *dialogo = new Configuracion(this->comando, espanol, this);
+        dialogo->setLocale(locale());
+        dialogo->open();
+    });
     detener = new QPushButton;
     detener->setObjectName("cancelar");
     connect(detener, &QPushButton::clicked, this, &Ventana::cancelar);
     connect(new QShortcut(QKeySequence(Qt::Key_Escape), this), &QShortcut::activated, detener, &QPushButton::click);
     principal = new QPushButton;
     principal->setObjectName("principal");
+    principal->setStyleSheet(
+        "QPushButton#principal { padding: 7px 20px; color: white; background: #245db1;"
+        " border: 1px solid #204d8c; border-radius: 4px; font-weight: bold; }"
+        "QPushButton#principal:hover { background: #1f5099; }"
+        "QPushButton#principal:pressed { background: #173d75; }"
+        "QPushButton#principal:focus { border: 2px solid #9cbef3; padding: 6px 19px; }"
+        "QPushButton#principal:disabled { background: palette(button); color: palette(button-text);"
+        " border: 1px solid palette(mid); }");
     connect(principal, &QPushButton::clicked, this, &Ventana::activar);
     impedimento = etiqueta();
     impedimento->setObjectName("impedimento");
     impedimento->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     auto *pie = new QHBoxLayout;
+    pie->addWidget(configuracion);
     pie->addWidget(verRegistro);
     pie->addStretch();
     pie->addWidget(detener);
@@ -304,8 +334,16 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(16);
     layout->addLayout(cabecera);
-    auto *linea = new QFrame;
-    linea->setFrameStyle(QFrame::HLine | QFrame::Sunken);
+    auto *linea = new QWidget;
+    linea->setObjectName("separador");
+    linea->setAttribute(Qt::WA_StyledBackground);
+    linea->setFixedHeight(1);
+    const auto colorLinea = [linea] {
+        linea->setStyleSheet(QApplication::palette().color(QPalette::Window).lightness() > 128
+            ? "background-color: rgba(91, 106, 128, 46);" : "background-color: rgba(189, 198, 212, 58);");
+    };
+    colorLinea();
+    connect(tema, &QComboBox::currentIndexChanged, linea, colorLinea);
     layout->addWidget(linea);
     layout->addWidget(scroll, 1);
     layout->addLayout(pie);
@@ -315,8 +353,8 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     marco->addWidget(panel, 1);
     marco->addStretch(0);
 
-    QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, error, detallesFallo, datosFallo,
-                          abrirCarpetaRegistro, detallesPlan, comprobar, verRegistro, detener, principal};
+    QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, cambiarApk, error, detallesFallo, datosFallo,
+                          abrirCarpetaRegistro, detallesPlan, comprobar, configuracion, verRegistro, detener, principal};
     for (size_t i = 1; i < std::size(ordenTab); ++i)
         setTabOrder(ordenTab[i - 1], ordenTab[i]);
 
@@ -358,6 +396,10 @@ void Ventana::retraducir()
     avance->setAccessibleName(texto("Avance de la preparación", "Preparation progress"));
     archivo->setText(texto("Elegir &archivo…", "Choose &file…"));
     carpeta->setText(texto("Elegir ca&rpeta…", "Choose f&older…"));
+    cambiarApk->setText(texto("Cambiar APK…", "Change APK…"));
+    cambiarArchivo->setText(texto("Elegir archivo…", "Choose file…"));
+    cambiarCarpeta->setText(texto("Elegir carpeta…", "Choose folder…"));
+    configuracion->setText(texto("Con&figuración…", "&Settings…"));
     grupoRequisitos->setTitle(texto("Requisitos del equipo", "System requirements"));
     detallesPlan->setText(texto("Detalles", "Details"));
     detallesPlan->setAccessibleName(texto("Detalles del cálculo de hilos", "Thread calculation details"));
@@ -398,8 +440,7 @@ void Ventana::actualizarRequisitos()
         campo.icono->setPixmap(style()->standardIcon(icono).pixmap(QSize(16, 16), devicePixelRatioF()));
         auto dato = campo.dato;
         if (!espanol) {
-            dato.replace("Hace falta una CPU x86-64 con AVX2 y FMA.", "An x86-64 CPU with AVX2 and FMA is required.")
-                .replace("x86-64 con AVX2 y FMA.", "x86-64 with AVX2 and FMA.")
+            dato.replace("x86-64 con AVX2 y FMA.", "x86-64 with AVX2 and FMA.")
                 .replace("clang y lld disponibles.", "clang and lld are available.")
                 .replace("La instalación del port está incompleta. Vuelve a construirlo o reinstala el paquete.",
                          "The port installation is incomplete. Rebuild it or reinstall the package.")
@@ -410,7 +451,10 @@ void Ventana::actualizarRequisitos()
                 .replace("GiB libres para caché", "GiB free for cache")
                 .replace("Se recomiendan 3 GiB libres.", "3 GiB of free space recommended.");
         }
-        campo.detalle->setText(dato.isEmpty() ? estado : estado + " · " + dato);
+        if (QLatin1StringView(id) == "cpu" && campo.estado == EstadoRequisito::Falta)
+            campo.detalle->setText(texto("No compatible · Se requiere x86-64 con AVX2 y FMA",
+                                        "Unsupported · Requires x86-64 with AVX2 and FMA"));
+        else campo.detalle->setText(dato.isEmpty() ? estado : estado + " · " + dato);
         campo.detalle->setAccessibleName(campo.nombre->text() + ": " + campo.detalle->text());
     }
 
@@ -560,23 +604,29 @@ void Ventana::actualizar()
     nota->setVisible(cancelada);
     archivo->setEnabled(reposo);
     carpeta->setEnabled(reposo);
+    archivo->setVisible(!lista);
+    carpeta->setVisible(!lista);
+    cambiarApk->setVisible(lista);
+    cambiarApk->setEnabled(reposo);
+    configuracion->setEnabled(reposo);
     comprobar->setEnabled(reposo);
     avance->setVisible(preparando);
     detener->setVisible(preparando);
     detener->setEnabled(preparando && !cancelando);
     verRegistro->setVisible(!registro.isEmpty());
     principal->setText(lista ? texto("&Jugar", "&Play") : continuar ? texto("&Reanudar", "&Resume") : texto("&Preparar", "&Prepare"));
+    const bool cpuIncompatible = requisitos["cpu"].estado == EstadoRequisito::Falta;
     QStringList faltantes;
     for (const auto &[id, es, en] : filasRequisitos) {
         const auto clave = QString::fromLatin1(id);
         if (lista && clave != "cpu" && clave != "gpu")
             continue;
         const auto estado = requisitos[clave].estado;
-        if (estado == EstadoRequisito::Falta || estado == EstadoRequisito::Pendiente)
+        if ((estado == EstadoRequisito::Falta || estado == EstadoRequisito::Pendiente) && (clave != "cpu" || !cpuIncompatible))
             faltantes << texto(es, en);
     }
     const bool faltaRuta = !lista && !continuar && ruta.isEmpty();
-    principal->setEnabled(reposo && comprobado && faltantes.isEmpty() && !faltaRuta);
+    principal->setEnabled(reposo && comprobado && faltantes.isEmpty() && !cpuIncompatible && !faltaRuta);
 
     QStringList motivos;
     if (!reposo) {
@@ -585,13 +635,15 @@ void Ventana::actualizar()
     } else {
         if (!comprobado)
             motivos << texto("Vuelve a comprobar los requisitos.", "Check the requirements again.");
-        if (comprobado && !faltantes.isEmpty())
+        if (cpuIncompatible)
+            motivos << texto("Procesador no compatible.", "Unsupported processor.");
+        if (comprobado && !faltantes.isEmpty() && !cpuIncompatible)
             motivos << texto("Falta resolver: %1.", "Resolve: %1.").arg(faltantes.join(", "));
         if (faltaRuta)
             motivos << texto("Elige un archivo o una carpeta de APK.", "Choose an APK file or folder.");
     }
     impedimento->setText(motivos.join(' '));
-    impedimento->setVisible(!lista && !principal->isEnabled());
+    impedimento->setVisible((!lista || cpuIncompatible) && !principal->isEnabled());
 }
 
 void Ventana::elegir(bool esCarpeta)
@@ -758,7 +810,7 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
     actualizar();
     if (principal->isEnabled())
         principal->setFocus();
-    else if (archivo->isEnabled())
+    else if (archivo->isVisible() && archivo->isEnabled())
         archivo->setFocus();
 }
 

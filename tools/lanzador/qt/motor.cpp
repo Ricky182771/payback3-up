@@ -1,6 +1,7 @@
 #include "motor.hpp"
 
 #include <QCoreApplication>
+#include <QJsonArray>
 #include <QJsonDocument>
 
 #include <utility>
@@ -22,6 +23,10 @@ bool valido(const QJsonObject &datos)
     const auto tipo = datos.value("tipo");
     if (tipo == "estado" || tipo == "fin")
         return esEstado(datos) && (tipo == "estado" || datos.value("codigo").toInt(-1) >= 0);
+    if (tipo == "configuracion")
+        return datos.value("revision").isString() && datos.value("opciones").isArray() &&
+               datos.value("errores").isObject() && datos.value("scancodes").isArray() &&
+               datos.value("raton").isArray() && datos.value("mando").isArray();
     if (tipo == "requisito")
         return datos.value("id").isString() && datos.value("ok").isBool() && datos.value("detalle").isString();
     if (tipo == "etapa" || tipo == "progreso") {
@@ -51,7 +56,7 @@ Motor::Motor(ComandoMotor comando, QObject *padre)
     });
 }
 
-void Motor::iniciar(const QString &accion, const QString &ruta)
+void Motor::iniciar(const QString &accion, const QString &ruta, const QJsonObject &peticion)
 {
     pendiente.clear();
     protocoloInvalido = false;
@@ -65,6 +70,8 @@ void Motor::iniciar(const QString &accion, const QString &ruta)
     if (!ruta.isEmpty())
         argumentos << ruta;
     proceso.start(comando.ejecutable, argumentos);
+    if (!peticion.isEmpty())
+        proceso.write(QJsonDocument(peticion).toJson(QJsonDocument::Compact) + '\n');
 }
 
 void Motor::cancelar()

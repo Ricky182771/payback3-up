@@ -10,7 +10,7 @@ if(MSVC)
 endif()
 
 find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent)
-add_library(ventana STATIC motor.cpp ventana.cpp)
+add_library(ventana STATIC motor.cpp ventana.cpp configuracion.cpp captura_teclas.cpp)
 target_link_libraries(ventana PUBLIC Qt6::Widgets PRIVATE Qt6::Concurrent)
 qt_add_executable(pb3_lanzador WIN32 main.cpp)
 target_link_libraries(pb3_lanzador PRIVATE ventana)
