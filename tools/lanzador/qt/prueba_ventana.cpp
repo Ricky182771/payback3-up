@@ -5,13 +5,16 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -380,21 +383,44 @@ private slots:
         auto *dialogo = ventana.findChild<Configuracion *>();
         QVERIFY(dialogo);
         auto *guardar = dialogo->findChild<QPushButton *>("guardarConfig");
-        QTRY_VERIFY(guardar->isEnabled());
         auto *tabs = dialogo->findChild<QTabWidget *>("pestanasConfig");
-        QCOMPARE(tabs->count(), 8);
+        QTRY_COMPARE(tabs->count(), 8);
+        QVERIFY(!guardar->isEnabled());
         auto *ancho = dialogo->findChild<QSpinBox *>("ventana.ancho");
         QVERIFY(ancho);
         ancho->setValue(1500);
         dialogo->findChild<QPushButton *>("ventana.ancho.restablecer")->click();
         QCOMPARE(ancho->value(), 1280);
+        QVERIFY(!guardar->isEnabled());
+        auto *modo = dialogo->findChild<QComboBox *>("ventana.modo");
+        modo->setCurrentIndex(modo->findData("sin_bordes"));
+        QVERIFY(!ancho->isEnabled());
+        QVERIFY(!dialogo->findChild<QSpinBox *>("ventana.alto")->isEnabled());
+        QCOMPARE(dialogo->findChild<QLabel *>("ventana.ancho.aviso")->text(), "Sin bordes usa el tamaño del monitor.");
+        modo->setCurrentIndex(modo->findData("ventana"));
+        QVERIFY(ancho->isEnabled());
         auto *render = dialogo->findChild<QComboBox *>("ventana.resolucion_render");
         auto *activa = dialogo->findChild<QLabel *>("renderActiva");
         QVERIFY(render && activa);
         QCOMPARE(render->currentData().toString(), "1080p");
-        QCOMPARE(activa->text(), "Activa al iniciar: Automática · Preset guardado: 1080p");
+        QCOMPARE(activa->text(), "Resolución al iniciar · Automática");
+        auto *escala = dialogo->findChild<QDoubleSpinBox *>("ventana.escala_render");
+        QVERIFY(!escala->isEnabled());
+        QCOMPARE(escala->decimals(), 2);
+        QCOMPARE(escala->value(), 1.23);
+        render->setCurrentIndex(render->findData("personalizada"));
+        QVERIFY(escala->isEnabled());
+        auto *activarRender = dialogo->findChild<QCheckBox *>("ventana.render_configurada");
+        activarRender->setChecked(true);
+        QCOMPARE(activa->text(), "Resolución al iniciar · personalizada");
+        activarRender->setChecked(false);
         render->setCurrentIndex(render->findData("720p"));
-        QCOMPARE(activa->text(), "Activa al iniciar: Automática · Preset guardado: 1080p");
+        QCOMPARE(activa->text(), "Resolución al iniciar · Automática");
+        auto *gpu = dialogo->findChild<QComboBox *>("gpu.dispositivo");
+        QCOMPARE(gpu->currentData().toString(), "GPU anterior");
+        QCOMPARE(gpu->currentText(), "GPU anterior (valor guardado)");
+        QVERIFY(gpu->findData("GPU detectada") >= 0);
+        QCOMPARE(dialogo->findChild<QComboBox *>("juego.idioma")->currentText(), "xx_YY (valor guardado)");
 
         auto *nueva = dialogo->findChild<QCheckBox *>("interfaz.opcion_nueva");
         QVERIFY(nueva);
@@ -414,6 +440,40 @@ private slots:
         QVERIFY(aviso->isVisible());
         QVERIFY(aviso->text().contains("Adelante"));
 
+        auto *disparar = dialogo->findChild<QPushButton *>("teclas.a_pie.disparar");
+        QCOMPARE(disparar->text(), "Clic izquierdo · Espacio");
+        QTimer::singleShot(0, disparar, [] {
+            auto *editor = QApplication::activeModalWidget();
+            auto *asignaciones = editor->findChild<QListWidget *>("asignaciones");
+            const auto capturar = [editor](const char *boton, bool cancelar) {
+                QTimer::singleShot(0, editor, [cancelar] {
+                    auto *captura = QApplication::activeModalWidget();
+                    if (cancelar)
+                        captura->findChild<QPushButton *>("cancelarCaptura")->click();
+                    else
+                        QTest::keyClick(captura->findChild<QLabel *>("capturaTecla"), Qt::Key_Escape);
+                });
+                editor->findChild<QPushButton *>(boton)->click();
+            };
+            capturar("cambiarAsignacion", true);
+            QCOMPARE(asignaciones->item(0)->text(), "Clic izquierdo");
+            capturar("anadirAsignacion", false);
+            QCOMPARE(asignaciones->count(), 3);
+            QCOMPARE(asignaciones->item(2)->text(), "Escape");
+            asignaciones->setCurrentRow(1);
+            editor->findChild<QPushButton *>("quitarAsignacion")->click();
+            editor->findChild<QPushButton *>("aceptarAsignaciones")->click();
+        });
+        disparar->click();
+        QCOMPARE(disparar->text(), "Clic izquierdo · Escape");
+        QCOMPARE(dialogo->findChild<QPushButton *>("mando.a_pie.adelante")->text(), "Stick izquierdo arriba · RB");
+        QTimer::singleShot(0, dialogo, [] {
+            if (auto *pregunta = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                pregunta->button(QMessageBox::No)->click();
+        });
+        QVERIFY(!dialogo->close());
+        QVERIFY(dialogo->isVisible());
+
         qputenv("PB3_PRUEBA_MODO", "conflicto");
         guardar->click();
         QTRY_VERIFY(guardar->isEnabled());
@@ -421,16 +481,18 @@ private slots:
         QCOMPARE(especial->text(), "W");
         qunsetenv("PB3_PRUEBA_MODO");
         guardar->click();
-        QTRY_VERIFY(guardar->isEnabled());
+        QTRY_COMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "Configuración guardada.");
+        QVERIFY(!guardar->isEnabled());
         QFile peticion(home->filePath("cambios"));
         QVERIFY(peticion.open(QIODevice::ReadOnly));
         const auto cambios = QJsonDocument::fromJson(peticion.readAll()).object();
-        QCOMPARE(cambios.size(), 3);
+        QCOMPARE(cambios.size(), 4);
         QCOMPARE(cambios.value("ventana.resolucion_render").toString(), "720p");
         QCOMPARE(dialogo->findChild<QLabel *>("renderActiva")->text(),
-                 "Activa al iniciar: Automática · Preset guardado: 720p");
+                 "Resolución al iniciar · Automática");
         QCOMPARE(cambios.value("interfaz.opcion_nueva"), QJsonValue(true));
         QCOMPARE(cambios.value("teclas.a_pie.especial"), QJsonValue(QJsonArray{"W"}));
+        QCOMPARE(cambios.value("teclas.a_pie.disparar"), QJsonValue(QJsonArray{"Mouse Left", "Escape"}));
     }
 
     void configuracionMotorReal()
@@ -452,10 +514,8 @@ private slots:
         auto *dialogo = ventana.findChild<Configuracion *>();
         QVERIFY(dialogo);
         auto *guardar = dialogo->findChild<QPushButton *>("guardarConfig");
-        QTRY_VERIFY(guardar->isEnabled());
-        guardar->click();
-        QTRY_VERIFY(guardar->isEnabled());
-        QCOMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "No había cambios que guardar.");
+        QTRY_VERIFY(dialogo->findChild<QComboBox *>("ventana.resolucion_render"));
+        QVERIFY(!guardar->isEnabled());
         QFile original(qEnvironmentVariable("PB3_PRUEBA_PORT_TOML")), copia(ruta);
         QVERIFY(original.open(QIODevice::ReadOnly));
         QVERIFY(copia.open(QIODevice::ReadOnly));
@@ -478,20 +538,18 @@ private slots:
         tabs->setCurrentIndex(0);
         auto *render = dialogo->findChild<QComboBox *>("ventana.resolucion_render");
         QCOMPARE(render->count(), 10);
-        const auto activa = dialogo->findChild<QLabel *>("renderActiva")->text();
         render->setCurrentIndex(render->findData("540p"));
-        dialogo->findChild<QSpinBox *>("ventana.ancho")->setValue(1040);
         dialogo->findChild<QComboBox *>("ventana.modo")->setCurrentIndex(
             dialogo->findChild<QComboBox *>("ventana.modo")->findData("ventana"));
-        QCOMPARE(dialogo->findChild<QLabel *>("renderActiva")->text(), activa);
+        dialogo->findChild<QSpinBox *>("ventana.ancho")->setValue(1040);
         tabs->setCurrentIndex(4);
         auto *raton = dialogo->findChild<QCheckBox *>("raton.invertir_y");
         raton->setChecked(!raton->isChecked());
         tabs->setCurrentIndex(5);
         asignar(dialogo->findChild<QPushButton *>("teclas.a_pie.especial"), Qt::Key_J);
         guardar->click();
-        QTRY_VERIFY(guardar->isEnabled());
-        QCOMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "Configuración guardada.");
+        QTRY_COMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "Configuración guardada.");
+        QVERIFY(!guardar->isEnabled());
         QFile respaldo(ruta + ".bak");
         QVERIFY(respaldo.open(QIODevice::ReadOnly));
         QVERIFY(original.seek(0));

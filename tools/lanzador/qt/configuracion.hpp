@@ -24,6 +24,7 @@ private:
         QJsonObject opcion;
         QLabel *aviso;
         QPushButton *restablecer;
+        QWidget *editor = nullptr;
     };
 
     QString texto(const char *es, const char *en) const;
@@ -44,7 +45,7 @@ private:
     QJsonObject modelo, pendiente, cambios, error;
     QHash<QString, Campo> campos;
     QHash<QString, int> contextos;
-    QStringList scancodes, raton, mando;
+    QStringList scancodes, raton, mando, dispositivos;
     QString operacion;
     int codigo = -1;
     QTabWidget *pestanas;

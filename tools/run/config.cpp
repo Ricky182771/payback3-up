@@ -315,14 +315,15 @@ const std::vector<Spec>& schema() {
         for (auto height : kRenderHeights) renders.push_back({std::to_string(height) + "p", nullptr, nullptr});
         renders.push_back({"personalizada", "Personalizada", "Custom"});
         special("ventana", "resolucion_render", choice, R"("auto")", "Resolución de render", "Render resolution",
-                "El ancho sigue la proporción de la ventana. Sin preset, se usa la escala de render.",
-                "Width follows the window aspect ratio. Without a preset, the render scale applies.",
+                "Ajuste que puedes activar en Opciones > Gráficos. El ancho sigue la proporción de la ventana.",
+                "Preset you can enable under Options > Graphics. Width follows the window aspect ratio.",
                 std::move(renders), [](Config&, const Value&) {});
         add("ventana", "escala_render", decimal, "1.0", "Escala personalizada", "Custom scale",
             "Se aplica en el modo personalizado. 1,0 usa la resolución dinámica del juego.",
             "Applies in Custom mode. 1.0 uses the game's dynamic resolution.", &Config::render_scale, 0.5, 2.0);
-        add("ventana", "render_configurada", boolean, "true", "Usar resolución configurada", "Use configured resolution",
-            "Corresponde al selector de Opciones > Gráficos dentro del juego.", "Matches the selector under Options > Graphics in the game.",
+        add("ventana", "render_configurada", boolean, "true", "Aplicar el ajuste de render al iniciar", "Apply the render preset at launch",
+            "Si está desactivado, el juego inicia con resolución automática y conserva el ajuste elegido.",
+            "When disabled, the game starts with automatic resolution and keeps the selected preset.",
             &Config::render_configured);
         special("ventana", "modo", choice, R"("ventana")", "Modo de ventana", "Window mode",
                 "La pantalla completa respeta el tamaño configurado. Sin bordes usa el tamaño del monitor.",
@@ -331,15 +332,18 @@ const std::vector<Spec>& schema() {
                  {kScreenNames[2], "Sin bordes", "Borderless"}},
                 [](Config& c, const Value& v) { c.screen = std::find(std::begin(kScreenNames), std::end(kScreenNames), v.items.front()) - kScreenNames; });
         add("ventana", "dpi", integer, "0", "Densidad de la interfaz (DPI)", "Interface density (DPI)",
-            "0 adapta toda la interfaz a la resolución. La pestaña Interfaz permite ajustar solo el HUD.",
-            "0 scales the whole interface with resolution. The Interface tab can adjust the HUD on its own.", &Config::dpi, 0, 960);
+            "En Automática, toda la interfaz se adapta a la resolución. La pestaña Interfaz permite ajustar solo el HUD.",
+            "Automatic scales the whole interface with resolution. The Interface tab can adjust the HUD on its own.", &Config::dpi, 0, 960);
         add("ventana", "pausa_sin_foco", boolean, "true", "Pausar al perder el foco", "Pause on focus loss",
             "Pausa el juego y silencia el audio al cambiar de ventana.", "Pauses the game and mutes audio when switching windows.", &Config::pause_on_focus_loss);
         special("juego", "version", choice, R"("auto")", "Versión del juego", "Game version",
                 "Automática abre la versión preparada más reciente.", "Automatic opens the newest prepared version.",
                 {{"auto", "Automática", "Automatic"}, {PB3_CONFIG_VERSION, nullptr, nullptr}}, [](Config&, const Value&) {});
-        add("juego", "idioma", string, R"("en_US")", "Idioma y país", "Language and region",
-            "Código de idioma y país, por ejemplo es_MX.", "Language and country code, for example en_US.", &Config::locale);
+        add("juego", "idioma", string, R"("en_US")", "Idioma del juego", "Game language",
+            "Idioma de la interfaz dentro del juego.", "Language of the in-game interface.", &Config::locale, 0, 0,
+            {{"de_DE", "Alemán", "German"}, {"es_MX", "Español", "Spanish"}, {"fr_FR", "Francés", "French"},
+             {"id_ID", "Indonesio", "Indonesian"}, {"en_US", "Inglés", "English"}, {"it_IT", "Italiano", "Italian"},
+             {"pt_BR", "Portugués", "Portuguese"}});
         add("juego", "calidad", choice, R"("menu")", "Calidad gráfica", "Graphics quality",
             "Desde el juego conserva la elección en Opciones > Gráficos.", "In-game setting keeps the choice under Options > Graphics.", &Config::quality, 0, 0,
             {{"menu", "Desde el juego", "In-game setting"}, {"auto", "Automática", "Automatic"}, {"alta", "Alta", "High"}, {"baja", "Baja", "Low"}});

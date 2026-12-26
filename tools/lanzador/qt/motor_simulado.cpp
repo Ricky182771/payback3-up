@@ -92,10 +92,21 @@ int main(int argc, char **argv)
                 {"valor", cambios.contains(id) ? cambios.value(id) : inicial}, {"min", 500}, {"max", 2400}});
         };
         opcion("ventana.ancho", "ventana", {}, "entero", "Ancho", "Width", 1280);
+        opcion("ventana.alto", "ventana", {}, "entero", "Alto", "Height", 720);
         opcion("ventana.render_configurada", "ventana", {}, "booleano", "Usar preset", "Use preset", false);
-        opcion("ventana.escala_render", "ventana", {}, "decimal", "Escala", "Scale", 1.0);
+        opcion("juego.idioma", "juego", {}, "texto", "Idioma", "Language", "xx_YY");
+        opcion("gpu.dispositivo", "gpu", {}, "texto", "Dispositivo", "Device", "GPU anterior");
+        QJsonArray modos;
+        for (const auto &v : {"ventana", "sin_bordes"})
+            modos.append(QJsonObject{{"valor", v}, {"es", v}, {"en", v}});
+        opciones.append(QJsonObject{{"id", "ventana.modo"}, {"pestana", "ventana"}, {"tipo", "seleccion"},
+            {"es", "Modo de ventana"}, {"en", "Window mode"}, {"selecciones", modos}, {"defecto", "ventana"},
+            {"valor", cambios.value("ventana.modo").toString("ventana")}});
+        opciones.append(QJsonObject{{"id", "ventana.escala_render"}, {"pestana", "ventana"}, {"tipo", "decimal"},
+            {"es", "Escala"}, {"en", "Scale"}, {"defecto", 1.0}, {"min", 0.5}, {"max", 2.0},
+            {"valor", cambios.value("ventana.escala_render").toDouble(1.234567)}});
         QJsonArray presets;
-        for (const auto &v : {"1080p", "720p"})
+        for (const auto &v : {"1080p", "720p", "personalizada"})
             presets.append(QJsonObject{{"valor", v}, {"es", v}, {"en", v}});
         opciones.append(QJsonObject{{"id", "ventana.resolucion_render"}, {"pestana", "ventana"},
             {"tipo", "seleccion"}, {"es", "Resolución de render"}, {"en", "Render resolution"},
@@ -104,9 +115,12 @@ int main(int argc, char **argv)
         opcion("interfaz.opcion_nueva", "interfaz", {}, "booleano", "Nueva opción", "New option", false);
         opcion("teclas.a_pie.especial", "teclas", "a_pie", "lista", "Segundo botón", "Second button", QJsonArray{"G"});
         opcion("teclas.a_pie.adelante", "teclas", "a_pie", "lista", "Adelante", "Forward", QJsonArray{"W"});
+        opcion("teclas.a_pie.disparar", "teclas", "a_pie", "lista", "Disparar", "Shoot", QJsonArray{"Mouse Left", "Space"});
         opcion("teclas.terrestre.atras", "teclas", "terrestre", "lista", "Atrás", "Back", QJsonArray{"S"});
+        opcion("mando.a_pie.adelante", "mando", "a_pie", "lista", "Adelante", "Forward", QJsonArray{"lefty-", "rightshoulder"});
         enviar("configuracion", {{"revision", "prueba"}, {"opciones", opciones}, {"errores", QJsonObject()},
-               {"scancodes", QJsonArray{"G", "W", "S"}}, {"raton", QJsonArray{"Mouse Left"}}, {"mando", QJsonArray{"a"}}});
+               {"scancodes", QJsonArray{"G", "W", "S", "Space", "Escape"}}, {"raton", QJsonArray{"Mouse Left"}},
+               {"mando", QJsonArray{"a", "lefty-", "rightshoulder"}}, {"dispositivos", QJsonArray{"GPU detectada"}}});
         return fin(0);
     }
 

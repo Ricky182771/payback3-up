@@ -14,6 +14,7 @@ import errno
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import traceback
@@ -154,6 +155,11 @@ def ajustes(motor, accion):
     inicial = motor.port_toml_inicial()
     if accion == "config-leer":
         datos = configuracion.modelo(archivo, herramienta, inicial)
+        try:
+            salida = subprocess.check_output([herramienta, "gpu"], stderr=subprocess.DEVNULL, timeout=3)
+            datos["dispositivos"] = list(dict.fromkeys(salida.decode("utf-8", "replace").rstrip("\0").split("\0"))) if salida else []
+        except (OSError, subprocess.SubprocessError):
+            datos["dispositivos"] = []
     else:
         linea = sys.stdin.buffer.readline(256 * 1024 + 1)
         try:

@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
@@ -94,7 +95,7 @@ Configuracion::Configuracion(ComandoMotor comando, bool espanol, QWidget *padre)
     connect(botonRecargar, &QPushButton::clicked, this, [this] {
         if (!cambios.isEmpty() && QMessageBox::question(this, windowTitle(),
             texto("¿Descartar los cambios sin guardar y volver a leer port.toml?",
-                  "Discard unsaved changes and reload port.toml?")) != QMessageBox::Yes)
+                  "Discard unsaved changes and reload port.toml?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
             return;
         cargar();
     });
@@ -126,7 +127,8 @@ void Configuracion::reject()
     if (!operacion.isEmpty())
         return;
     if (!cambios.isEmpty() && QMessageBox::question(this, windowTitle(),
-        texto("¿Cerrar sin guardar los cambios?", "Close without saving changes?")) != QMessageBox::Yes)
+        texto("¿Cerrar sin guardar los cambios?", "Close without saving changes?"), QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No) != QMessageBox::Yes)
         return;
     QDialog::reject();
 }
@@ -144,6 +146,8 @@ void Configuracion::cargar()
 
 void Configuracion::guardar()
 {
+    if (cambios.isEmpty())
+        return;
     operacion = "config-guardar";
     pendiente = {};
     error = {};
@@ -176,15 +180,14 @@ QString Configuracion::errorMotor() const
 void Configuracion::terminar(Motor::Salida salida)
 {
     const bool guardando = operacion == "config-guardar";
-    const bool modificado = !cambios.isEmpty();
     operacion.clear();
     if (salida == Motor::Salida::Normal && codigo == 0 && !pendiente.isEmpty()) {
         modelo = std::exchange(pendiente, {});
+        if (modelo.contains("dispositivos"))
+            dispositivos = lista(modelo.value("dispositivos"));
         cambios = {};
         reconstruir();
-        aviso->setText(guardando ? (modificado ? texto("Configuración guardada.", "Settings saved.")
-                                              : texto("No había cambios que guardar.", "No changes to save."))
-                                : QString());
+        aviso->setText(guardando ? texto("Configuración guardada.", "Settings saved.") : QString());
     } else aviso->setText(errorMotor());
 
     if (!modelo.value("errores").toObject().isEmpty() && aviso->text().isEmpty())
@@ -268,12 +271,17 @@ void Configuracion::reconstruir()
             connect(contexto, &QComboBox::currentIndexChanged, this, [this, id](int i) { contextos[id] = i; });
             contenido->addWidget(pila, 1);
         } else {
-            if (id == "ventana")
-                contenido->addWidget(activa);
+            if (id == "ventana") {
+                for (const auto &item : opciones)
+                    if (item.toObject().value("id") == "ventana.modo")
+                        agregarCampo(contenido, item.toObject());
+            }
             for (const auto &item : opciones) {
                 const auto opcion = item.toObject();
-                if (opcion.value("pestana") == id)
+                if (opcion.value("pestana") == id && opcion.value("id") != "ventana.modo")
                     agregarCampo(contenido, opcion);
+                if (id == "ventana" && opcion.value("id") == "ventana.render_configurada")
+                    contenido->addWidget(activa);
             }
             contenido->addStretch();
         }
@@ -287,6 +295,7 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
     const auto id = opcion.value("id").toString();
     const auto tipo = opcion.value("tipo");
     const auto nombre = traducir(opcion);
+    const bool gamepad = opcion.value("pestana") == "mando";
     const auto descripcion = traducir(opcion, "descripcion_es", "descripcion_en");
     auto *row = new QWidget;
     auto *grid = new QGridLayout(row);
@@ -316,24 +325,33 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
         auto *spin = new QSpinBox;
         spin->setRange(opcion.value("min").toInt(), opcion.value("max").toInt());
         spin->setKeyboardTracking(false);
+        if (id == "ventana.dpi")
+            spin->setSpecialValueText(texto("Automática", "Automatic"));
         editor = spin;
         mostrar = [spin](const auto &v) { spin->setValue(v.toInt()); };
         connect(spin, &QSpinBox::valueChanged, this, [this, campo](int v) { definir(campo, v); });
     } else if (tipo == "decimal") {
         auto *spin = new QDoubleSpinBox;
-        spin->setDecimals(6);
+        spin->setDecimals(2);
         spin->setSingleStep(0.05);
         spin->setRange(opcion.value("min").toDouble(), opcion.value("max").toDouble());
         spin->setKeyboardTracking(false);
         editor = spin;
         mostrar = [spin](const auto &v) { spin->setValue(v.toDouble()); };
         connect(spin, &QDoubleSpinBox::valueChanged, this, [this, campo](double v) { definir(campo, v); });
-    } else if (tipo == "seleccion") {
+    } else if (tipo == "seleccion" || id == "juego.idioma" || id == "gpu.dispositivo") {
         auto *combo = new QComboBox;
         for (const auto &item : opcion.value("selecciones").toArray()) {
             const auto choice = item.toObject();
             combo->addItem(traducir(choice), choice.value("valor").toString());
         }
+        if (id == "gpu.dispositivo") {
+            combo->addItem(texto("Automática", "Automatic"), "auto");
+            for (const auto &gpu : dispositivos)
+                combo->addItem(gpu, gpu);
+        }
+        if (combo->findData(initial.toString()) < 0)
+            combo->addItem(texto("%1 (valor guardado)", "%1 (saved value)").arg(initial.toString()), initial.toString());
         editor = combo;
         mostrar = [combo](const auto &v) { combo->setCurrentIndex(combo->findData(v.toString())); };
         connect(combo, &QComboBox::currentIndexChanged, this, [this, campo, combo](int) {
@@ -343,8 +361,10 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
         auto *boton = new QPushButton;
         boton->setAutoDefault(false);
         editor = boton;
-        mostrar = [this, boton](const auto &v) {
-            const auto asignados = lista(v);
+        mostrar = [this, boton, gamepad](const auto &v) {
+            auto asignados = lista(v);
+            for (auto &id : asignados)
+                id = nombreAsignacion(id, gamepad, espanol);
             const auto texto = asignados.isEmpty() ? this->texto("Sin asignar", "Unassigned") : asignados.join(" · ");
             boton->setText(QString(texto).replace("&", "&&"));
             boton->setToolTip(texto);
@@ -365,6 +385,7 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
         mostrar(initial);
     }
     editor->setObjectName(id);
+    campos[id].editor = editor;
     editor->setAccessibleName(nombre);
     label->setBuddy(editor);
     editor->setToolTip(descripcion);
@@ -390,7 +411,7 @@ void Configuracion::actualizar()
     const bool ocupado = !operacion.isEmpty();
     pestanas->setEnabled(!ocupado);
     botonCerrar->setEnabled(!ocupado);
-    botonGuardar->setEnabled(!ocupado && !modelo.isEmpty());
+    botonGuardar->setEnabled(!ocupado && !cambios.isEmpty());
     botonRecargar->setEnabled(!ocupado);
     if (campos.isEmpty())
         return;
@@ -409,9 +430,23 @@ void Configuracion::actualizar()
         for (const auto &entrada : entradas)
             duenos[grupo + '.' + entrada] << traducir(campo->opcion);
     }
+    const bool sinBordes = valor(campos.value("ventana.modo")) == "sin_bordes";
+    const auto preset = campos.value("ventana.resolucion_render");
+    const auto eleccion = valor(preset).toString();
+    const bool usaPreset = valor(campos.value("ventana.render_configurada")).toBool();
+    const double escala = valor(campos.value("ventana.escala_render")).toDouble();
     for (auto campo = campos.cbegin(); campo != campos.cend(); ++campo) {
         const auto actual = valor(*campo);
         QStringList advertencias;
+        const bool dimension = campo.key() == "ventana.ancho" || campo.key() == "ventana.alto";
+        const bool usaEscala = eleccion == "personalizada" || campo.key() != "ventana.escala_render";
+        const bool editable = !(dimension && sinBordes) && usaEscala;
+        if (!usaEscala)
+            advertencias << texto("Elige Personalizada en Resolución de render para ajustar la escala.",
+                                  "Choose Custom under Render resolution to adjust the scale.");
+        else if (!editable)
+            advertencias << texto("Sin bordes usa el tamaño del monitor.", "Borderless uses the monitor size.");
+        campo->editor->setEnabled(editable);
         if (errores.contains(campo.key()) && !cambios.contains(campo.key()))
             advertencias << errores.value(campo.key()).toString();
         if (esControl(*campo)) {
@@ -421,22 +456,20 @@ void Configuracion::actualizar()
                 otras.removeOne(traducir(campo->opcion));
                 otras.sort();
                 if (!otras.isEmpty())
-                    advertencias << texto("%1 también se usa en %2", "%1 is also used for %2").arg(entrada, otras.join(", "));
+                    advertencias << texto("%1 también se usa en %2", "%1 is also used for %2")
+                                        .arg(nombreAsignacion(entrada, campo->opcion.value("pestana") == "mando", espanol),
+                                             otras.join(", "));
             }
             advertencias.removeDuplicates();
         }
         campo->aviso->setText(advertencias.join("\n"));
         campo->aviso->setVisible(!advertencias.isEmpty());
-        campo->restablecer->setEnabled(actual != campo->opcion.value("defecto") ||
-                                     (errores.contains(campo.key()) && !cambios.contains(campo.key())));
+        campo->restablecer->setEnabled(editable && (actual != campo->opcion.value("defecto") ||
+                                     (errores.contains(campo.key()) && !cambios.contains(campo.key()))));
     }
 
-    const auto preset = campos.value("ventana.resolucion_render").opcion;
-    const auto eleccion = preset.value("valor").toString();
-    const bool usaPreset = campos.value("ventana.render_configurada").opcion.value("valor").toBool();
-    const double escala = campos.value("ventana.escala_render").opcion.value("valor").toDouble();
     QString nombrePreset;
-    for (const auto &item : preset.value("selecciones").toArray()) {
+    for (const auto &item : preset.opcion.value("selecciones").toArray()) {
         if (item.toObject().value("valor") == eleccion) {
             nombrePreset = traducir(item.toObject());
             break;
@@ -444,11 +477,7 @@ void Configuracion::actualizar()
     }
     const auto automatica = texto("Automática", "Automatic");
     const bool modoAutomatico = !usaPreset || eleccion == "auto" || (eleccion == "personalizada" && escala == 1.0);
-    if (!usaPreset && eleccion != "auto")
-        activa->setText(texto("Activa al iniciar: %1 · Preset guardado: %2", "Active at launch: %1 · Saved preset: %2")
-                            .arg(automatica, nombrePreset));
-    else
-        activa->setText(texto("Activa al iniciar: %1", "Active at launch: %1").arg(modoAutomatico ? automatica : nombrePreset));
+    activa->setText(texto("Resolución al iniciar · %1", "Resolution at launch · %1").arg(modoAutomatico ? automatica : nombrePreset));
 }
 
 void Configuracion::editarLista(const Campo &campo, QWidget *origen)
@@ -462,7 +491,12 @@ void Configuracion::editarLista(const Campo &campo, QWidget *origen)
     auto *asignados = new QListWidget;
     asignados->setObjectName("asignaciones");
     asignados->setAccessibleName(texto("Asignaciones", "Bindings"));
-    asignados->addItems(lista(valor(campo)));
+    const auto mostrarAsignacion = [&](QListWidgetItem *item, const QString &entrada) {
+        item->setText(nombreAsignacion(entrada, gamepad, espanol));
+        item->setData(Qt::UserRole, entrada);
+    };
+    for (const auto &entrada : lista(valor(campo)))
+        mostrarAsignacion(new QListWidgetItem(asignados), entrada);
     if (asignados->count()) asignados->setCurrentRow(0);
     layout->addWidget(asignados);
     auto *acciones = new QHBoxLayout;
@@ -471,6 +505,7 @@ void Configuracion::editarLista(const Campo &campo, QWidget *origen)
     auto *quitar = new QPushButton(texto("Quitar", "Remove"));
     cambiar->setObjectName("cambiarAsignacion");
     anadir->setObjectName("anadirAsignacion");
+    quitar->setObjectName("quitarAsignacion");
     for (auto *boton : {cambiar, anadir, quitar}) {
         boton->setAutoDefault(false);
         acciones->addWidget(boton);
@@ -479,26 +514,38 @@ void Configuracion::editarLista(const Campo &campo, QWidget *origen)
     layout->addLayout(acciones);
 
     auto capturar = [&](bool reemplazar) {
+        auto *item = reemplazar ? asignados->currentItem() : nullptr;
+        if (reemplazar && !item)
+            return;
         QString entrada;
         bool aceptada = true;
         if (teclado) {
             entrada = capturarTecla(&dialogo, espanol, scancodes, raton);
             aceptada = !entrada.isEmpty();
         } else if (gamepad) {
-            const int inicial = reemplazar ? qMax(0, int(mando.indexOf(asignados->currentItem()->text()))) : 0;
-            entrada = QInputDialog::getItem(&dialogo, texto("Asignar mando", "Assign gamepad input"),
-                texto("Botón o eje", "Button or axis"), mando, inicial, false, &aceptada);
+            QStringList nombres;
+            for (const auto &id : mando)
+                nombres << nombreAsignacion(id, true, espanol);
+            const int inicial = item ? qMax(0, int(mando.indexOf(item->data(Qt::UserRole).toString()))) : 0;
+            const auto elegido = QInputDialog::getItem(&dialogo, texto("Asignar mando", "Assign gamepad input"),
+                texto("Botón o eje", "Button or axis"), nombres, inicial, false, &aceptada);
+            if (aceptada)
+                entrada = mando.value(nombres.indexOf(elegido));
         } else {
             entrada = QInputDialog::getText(&dialogo, dialogo.windowTitle(), texto("Valor", "Value"), QLineEdit::Normal,
-                                           reemplazar ? asignados->currentItem()->text() : QString(), &aceptada);
+                                           item ? item->data(Qt::UserRole).toString() : QString(), &aceptada);
         }
-        if (!aceptada || ((teclado || gamepad) && !asignados->findItems(entrada, Qt::MatchExactly).isEmpty()))
+        if (!aceptada)
             return;
-        if (reemplazar) asignados->currentItem()->setText(entrada);
-        else {
-            asignados->addItem(entrada);
-            asignados->setCurrentRow(asignados->count() - 1);
+        if (teclado || gamepad) {
+            for (int i = 0; i < asignados->count(); ++i)
+                if (asignados->item(i) != item && asignados->item(i)->data(Qt::UserRole) == entrada)
+                    return;
         }
+        if (!item)
+            item = new QListWidgetItem(asignados);
+        mostrarAsignacion(item, entrada);
+        asignados->setCurrentItem(item);
     };
     connect(cambiar, &QPushButton::clicked, &dialogo, [&] { capturar(true); });
     connect(anadir, &QPushButton::clicked, &dialogo, [&] { capturar(false); });
@@ -521,6 +568,6 @@ void Configuracion::editarLista(const Campo &campo, QWidget *origen)
         return;
     QJsonArray resultado;
     for (int i = 0; i < asignados->count(); i++)
-        resultado.append(asignados->item(i)->text());
+        resultado.append(asignados->item(i)->data(Qt::UserRole).toString());
     definir(campo, resultado);
 }

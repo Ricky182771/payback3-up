@@ -6,6 +6,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 #include <array>
@@ -150,13 +151,71 @@ private:
 };
 }
 
+QString nombreAsignacion(const QString &id, bool mando, bool espanol)
+{
+    static constexpr struct Nombre { const char *id, *es, *en; } botones[]{
+        {"a", "A", "A"}, {"b", "B", "B"}, {"x", "X", "X"}, {"y", "Y", "Y"},
+        {"back", "Atrás", "Back"}, {"guide", "Guía", "Guide"}, {"start", "Inicio", "Start"},
+        {"leftshoulder", "LB", "LB"}, {"rightshoulder", "RB", "RB"},
+        {"lefttrigger", "LT", "LT"}, {"righttrigger", "RT", "RT"},
+        {"leftstick", "Pulsar stick izquierdo (L3)", "Left stick click (L3)"},
+        {"rightstick", "Pulsar stick derecho (R3)", "Right stick click (R3)"},
+        {"dpup", "Cruceta arriba", "D-pad up"}, {"dpdown", "Cruceta abajo", "D-pad down"},
+        {"dpleft", "Cruceta izquierda", "D-pad left"}, {"dpright", "Cruceta derecha", "D-pad right"},
+        {"leftx", "Stick izquierdo horizontal", "Left stick horizontal"},
+        {"lefty", "Stick izquierdo vertical", "Left stick vertical"},
+        {"rightx", "Stick derecho horizontal", "Right stick horizontal"},
+        {"righty", "Stick derecho vertical", "Right stick vertical"},
+        {"leftx-", "Stick izquierdo a la izquierda", "Left stick left"},
+        {"leftx+", "Stick izquierdo a la derecha", "Left stick right"},
+        {"lefty-", "Stick izquierdo arriba", "Left stick up"}, {"lefty+", "Stick izquierdo abajo", "Left stick down"},
+        {"rightx-", "Stick derecho a la izquierda", "Right stick left"},
+        {"rightx+", "Stick derecho a la derecha", "Right stick right"},
+        {"righty-", "Stick derecho arriba", "Right stick up"}, {"righty+", "Stick derecho abajo", "Right stick down"},
+        {"touchpad", "Panel táctil", "Touchpad"},
+    };
+    static constexpr Nombre teclas[]{
+        {"Mouse Left", "Clic izquierdo", "Left click"}, {"Mouse Right", "Clic derecho", "Right click"},
+        {"Mouse Middle", "Clic central", "Middle click"}, {"Mouse X1", "Ratón 4", "Mouse 4"},
+        {"Mouse X2", "Ratón 5", "Mouse 5"}, {"Wheel Up", "Rueda arriba", "Wheel up"},
+        {"Wheel Down", "Rueda abajo", "Wheel down"}, {"Return", "Intro", "Enter"},
+        {"Escape", "Escape", "Escape"}, {"Space", "Espacio", "Space"}, {"Backspace", "Retroceso", "Backspace"},
+        {"Tab", "Tabulador", "Tab"}, {"Left", "Flecha izquierda", "Left arrow"}, {"Right", "Flecha derecha", "Right arrow"},
+        {"Up", "Flecha arriba", "Up arrow"}, {"Down", "Flecha abajo", "Down arrow"},
+        {"Left Ctrl", "Ctrl izquierdo", "Left Ctrl"}, {"Right Ctrl", "Ctrl derecho", "Right Ctrl"},
+        {"Left Shift", "Mayús izquierda", "Left Shift"}, {"Right Shift", "Mayús derecha", "Right Shift"},
+        {"Left Alt", "Alt izquierdo", "Left Alt"}, {"Right Alt", "Alt derecho", "Right Alt"},
+        {"Left GUI", "Tecla del sistema izquierda", "Left system key"}, {"Right GUI", "Tecla del sistema derecha", "Right system key"},
+        {"CapsLock", "Bloq Mayús", "Caps Lock"}, {"Numlock", "Bloq Num", "Num Lock"},
+        {"ScrollLock", "Bloq Despl", "Scroll Lock"}, {"PrintScreen", "Impr Pant", "Print Screen"},
+        {"Pause", "Pausa", "Pause"}, {"Home", "Inicio", "Home"}, {"End", "Fin", "End"},
+        {"PageUp", "Re Pág", "Page Up"}, {"PageDown", "Av Pág", "Page Down"}, {"Insert", "Insertar", "Insert"},
+        {"Delete", "Suprimir", "Delete"}, {"Application", "Menú contextual", "Context menu"},
+        {"NonUSBackslash", "Tecla junto a Mayús izquierda", "Key by left Shift"},
+        {"Mute", "Silenciar", "Mute"}, {"VolumeUp", "Subir volumen", "Volume up"},
+        {"VolumeDown", "Bajar volumen", "Volume down"},
+    };
+    for (const auto &nombre : mando ? std::span<const Nombre>(botones) : std::span<const Nombre>(teclas)) {
+        if (id == QLatin1String(nombre.id))
+            return QString::fromUtf8(espanol ? nombre.es : nombre.en);
+    }
+    if (mando && id.startsWith("paddle"))
+        return QString(espanol ? "Palanca trasera %1" : "Rear paddle %1").arg(id.mid(6));
+    if (mando && id.startsWith("misc"))
+        return QString(espanol ? "Botón adicional %1" : "Extra button %1").arg(id.mid(4));
+    if (!mando && espanol && id.startsWith("Keypad "))
+        return QString("Teclado numérico · %1").arg(nombreAsignacion(id.mid(7), false, true));
+    return id;
+}
+
 QString capturarTecla(QWidget *padre, bool espanol, const QStringList &scancodes, const QStringList &raton)
 {
     QDialog dialogo(padre);
     dialogo.setWindowTitle(espanol ? "Asignar tecla" : "Assign a key");
     auto *area = new Captura(dialogo, espanol, scancodes, raton);
     auto *botones = new QDialogButtonBox;
-    botones->addButton(espanol ? "Cancelar" : "Cancel", QDialogButtonBox::RejectRole);
+    auto *cancelar = botones->addButton(espanol ? "Cancelar captura" : "Cancel capture", QDialogButtonBox::RejectRole);
+    cancelar->setObjectName("cancelarCaptura");
     QObject::connect(botones, &QDialogButtonBox::rejected, &dialogo, &QDialog::reject);
     auto *contenido = new QVBoxLayout(&dialogo);
     contenido->addWidget(area);
