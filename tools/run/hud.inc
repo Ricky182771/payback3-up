@@ -15,6 +15,7 @@ struct {
 } g_binding_prompt;
 std::map<std::pair<int, std::string>, std::vector<std::string>> g_binding_changes;
 std::atomic<bool> g_dirty{false};                   // hay cambios que guardar en port.toml
+std::atomic<bool> g_render_dirty{false};
 std::atomic<bool> g_screen_dirty{false};            // ha cambiado el modo de ventana
 std::atomic<int> g_wheel{0};                        // rueda del ratón sobre un menú
 // Opciones > Controles, en orden.
@@ -68,6 +69,7 @@ enum : uint32_t { kOwn = 0x9000, kLabel = kOwn, kKeyText = kLabel + kBindingRows
                   kTxKeyboard = kPadText + kBindingRows, kTxPad, kTxMouseSpeed, kTxReset, kTxScreen, kTxWindowed, kTxFullscreen, kTxBorderless,
                   kTxHudSize, kTxHelpSize, kTxMapSize, kTxMinimal, kTxResetHud,
                   kTxMusicSource, kTxGameRadio, kTxLocalMusic, kTxStations, kTxMusicVolume, kTxStationStatus, kTxStationBlank,
+                  kTxRender, kTxRenderSize, kTxRenderLocked,
                   kTxContext, kTxStationEntry = kTxContext + kContextCount };
 std::vector<std::string> g_station_text;
 // Escritas para el port (M8): no copian el texto del juego; scripts/auditar_paquete.sh lo comprueba.
@@ -134,6 +136,14 @@ const char* port_phrase(uint32_t id) {
         s = g_station_text[id - kTxStationEntry];
     } else if (id == kTxStationBlank) {
         s = " ";
+    } else if (id == kTxRender) {
+        s = tr("Render resolution", "Resolución de render");
+    } else if (id == kTxRenderLocked) {
+        s = tr("Controlled by the port", "Controlada por el port");
+    } else if (id == kTxRenderSize) {
+        const auto w = rd<uint32_t>(g::kSceneExtent), h = rd<uint32_t>(g::kSceneExtent + sizeof(w));
+        s = vk_fixed_scene_scale() > 0 ? std::to_string(g_cfg.render_height ? g_cfg.render_height : h) + "p" : "Normal";
+        if (w && h) s += " (" + std::to_string(w) + "x" + std::to_string(h) + ")";
     } else if (id >= kTxMusicSource && id <= kTxStationStatus) {
         static const char* const en[] = {"Radio source", "Game radio", "Local music", "Custom stations", "Music volume (%)", "Station status"};
         static const char* const es[] = {"Fuente de radio", "Radio del juego", "Música local", "Estaciones personalizadas", "Volumen de música (%)", "Estado de estaciones"};
@@ -486,6 +496,12 @@ void draw_radio(rt::Ctx* c) {
 
 // ---- Opciones > Controles, Gráficos y Audio
 struct MenuRow { int32_t type, phrase; uint64_t a, b; };
+constexpr int kRenderRow = 2;
+int32_t g_render_value = 0, g_render_names[] = {kTxRenderSize, -1}, g_render_locked[] = {kTxRenderLocked, -1};
+int g_resolution_row[2]{};
+MenuRow g_resolution_slider[2]{};
+Uint64 g_render_warning_until = 0;    // con g_in_mu
+bool g_render_memory_warning = false;
 constexpr uint64_t kSizeSlider = 5 | kMaxScale / 5 << 8 | kMinScale / 5 << 16 | 70 / 5 << 24;   // en pasos de 5
 MenuRow g_controls[] = {{0, g::txControls, 0, 0}, {2, kTxKeyboard, 0, 0}, {2, kTxPad, 0, 0},
                         {0x27, kTxMouseSpeed, 0x0a011e01, 0},   // deslizador: bytes inicial, mínimo, máximo, paso
@@ -511,7 +527,16 @@ void install_menu() {
         int n = 0;
         while (row[n].type != 1) n++;
         g_graphics[v].assign(row, row + n + 1);
-        g_graphics[v].insert(g_graphics[v].begin() + 1, MenuRow{0x23, (int32_t)kTxScreen, p(g_screen_names), p(&g_screen)});
+        g_graphics[v].insert(g_graphics[v].begin() + 1, {
+            {0x23, kTxScreen, p(g_screen_names), p(&g_screen)},
+            {0x23, kTxRender, p(g_render_names), p(&g_render_value)}});
+        const auto resolution = std::ranges::find_if(g_graphics[v], [](const MenuRow& row) {
+            return row.b == rt::g_base + g::kGfxResolution;
+        });
+        if (resolution != g_graphics[v].end()) {
+            g_resolution_row[v] = resolution - g_graphics[v].begin();
+            g_resolution_slider[v] = *resolution;
+        }
 
         row = reinterpret_cast<const MenuRow*>(rt::g_base + kAudioMenus[v]);
         n = 0;
@@ -561,6 +586,38 @@ void install_menu() {
     g_minimal = g_cfg.minimal_hud;
     g_controls[kRowResetHud].a = g_controls[kRowReset].a = p(g_controls);
     g_speed = std::clamp((int)std::lround(g_cfg.mouse_speed * 10), 1, 30), g_invert = g_cfg.mouse_invert;
+}
+bool graphics_render(uint64_t table, int selected, bool accept) {
+    for (int v = 0; v < 2; ++v) {
+        if (table != (uint64_t)g_graphics[v].data()) continue;
+        const bool fixed = vk_fixed_scene_scale() > 0;
+        if (const int row = g_resolution_row[v]) {
+            auto& resolution = g_graphics[v][row];
+            resolution = fixed ? MenuRow{0x23, g_resolution_slider[v].phrase, (uint64_t)g_render_locked, (uint64_t)&g_render_value}
+                               : g_resolution_slider[v];
+        }
+        const bool toggle = selected == kRenderRow;
+        if (!toggle && (!fixed || selected != g_resolution_row[v])) return false;
+        const bool direction = rd<uint8_t>(g::kMenuLeft) || rd<uint8_t>(g::kMenuRight);
+        wr<uint8_t>(g::kMenuLeft, 0);
+        wr<uint8_t>(g::kMenuRight, 0);
+        if (toggle && (accept || direction) && g_cfg.fixed_render()) vk_request_render(!fixed);
+        return accept;
+    }
+    return false;
+}
+void draw_render_warning(rt::Ctx* c) {
+    std::lock_guard<std::recursive_mutex> lock(g_in_mu);
+    if (SDL_GetTicks() >= g_render_warning_until) return;
+    const char* heading = g_render_memory_warning ? tr("Not enough memory for this resolution", "Memoria insuficiente para esta resolución")
+                                                  : tr("Could not change render resolution", "No se pudo cambiar la resolución de render");
+    const HelpLines lines{{heading, ""},
+                          {tr("Previous resolution kept", "Se conserva la resolución anterior"), ""}};
+    Keep k(c);
+    const uint64_t flat = rd<int32_t>(g::kFlat);
+    rt::call(c, rt::g_base + g::fnFlat, 1);
+    draw_help_lines(c, lines, 1, photo_mode());
+    rt::call(c, rt::g_base + g::fnFlat, flat);
 }
 // Cambia las opciones "Controles" y "Gráficos" del menú abierto (hay varias tablas: principal, pausa, ayuda...) por las del port.
 void link_menus(uint64_t table) {
@@ -663,6 +720,7 @@ void draw_map_line(rt::Ctx* c) {   // los controles del modo, abajo; con la esca
 }
 // Vista previa: en las opciones del HUD de Controles, abierto desde la pausa, el HUD se dibuja detrás del menú, parado y sin atender clics ni teclas.
 bool menu_draw(rt::Ctx* c) {
+    draw_render_warning(c);
     {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
         if (g_binding_prompt.active()) {
@@ -835,6 +893,7 @@ bool menu_tick(bool accept) {   // con g_in_mu
     }
     if ((t == (uint64_t)g_station_menu[0].data() || t == (uint64_t)g_station_menu[1].data()) && t)
         g_station_text = radio::station_status(spanish());
+    if (t && graphics_render(t, sel, accept)) return true;
     if (!accept) return false;
     if ((t == (uint64_t)g_station_menu[0].data() || t == (uint64_t)g_station_menu[1].data()) && sel > 0 &&
         size_t(sel) <= std::max<size_t>(1, g_cfg.radio.station_folders.size())) return true;
@@ -858,22 +917,27 @@ bool menu_tick(bool accept) {   // con g_in_mu
 }
 // En el hilo principal: guarda los cambios en port.toml.
 void save_options_menu() {
-    if (!g_dirty.exchange(false)) return;
+    const bool render = g_render_dirty.exchange(false);
+    const bool other = g_dirty.exchange(false);
+    if (!render && !other) return;
     std::vector<Option> o;
     decltype(g_binding_changes) pending;
     {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
-        char b[16];
-        std::snprintf(b, sizeof b, "%.1f", g_cfg.mouse_speed);
-        o.push_back({"raton", "sensibilidad", b});
-        o.push_back({"radio", "fuente", std::string("\"") + radio::source_names[int(g_cfg.radio.source)] + "\""});
-        o.push_back({"radio", "volumen", std::to_string(g_cfg.radio.volume)});
-        o.push_back({"ventana", "modo", std::string("\"") + kScreenNames[g_cfg.screen] + "\""});
-        static const char* const sizes[3] = {"hud_escala", "ayuda_escala", "minimapa_escala"};
-        for (int i = 0; i < 3; i++) o.push_back({"interfaz", sizes[i], std::to_string(g_cfg.*kSizes[i])});
-        o.push_back({"interfaz", "hud_minimo", g_cfg.minimal_hud ? "true" : "false"});
-        o.push_back({"raton", "invertir_y", g_cfg.mouse_invert ? "true" : "false"});
-        pending.swap(g_binding_changes);
+        if (render) o.push_back({"ventana", "render_configurada", g_cfg.render_configured ? "true" : "false"});
+        if (other) {
+            char b[16];
+            std::snprintf(b, sizeof b, "%.1f", g_cfg.mouse_speed);
+            o.push_back({"raton", "sensibilidad", b});
+            o.push_back({"radio", "fuente", std::string("\"") + radio::source_names[int(g_cfg.radio.source)] + "\""});
+            o.push_back({"radio", "volumen", std::to_string(g_cfg.radio.volume)});
+            o.push_back({"ventana", "modo", std::string("\"") + kScreenNames[g_cfg.screen] + "\""});
+            static const char* const sizes[3] = {"hud_escala", "ayuda_escala", "minimapa_escala"};
+            for (int i = 0; i < 3; i++) o.push_back({"interfaz", sizes[i], std::to_string(g_cfg.*kSizes[i])});
+            o.push_back({"interfaz", "hud_minimo", g_cfg.minimal_hud ? "true" : "false"});
+            o.push_back({"raton", "invertir_y", g_cfg.mouse_invert ? "true" : "false"});
+            pending.swap(g_binding_changes);
+        }
     }
     for (const auto& [binding, values] : pending) {
         const auto& [scope, name] = binding;

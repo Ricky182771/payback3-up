@@ -104,6 +104,9 @@ Cierra el juego antes de cambiar `[ventana] escala_render` en `port.toml`. Para 
 | 8.2 | Abre una ventana de 1366×768 con `1.4`. En la casa inicial revisa los bordes al mover la cámara. | El registro indica el tamaño de render, cerca de 1080p, y el de la ventana. La imagen ocupa toda la ventana. |
 | 8.3 | Con `0.75` y `1.4`, cambia el tamaño de ventana, entra y sal de pantalla completa, minimiza y restaura. | La imagen vuelve a ocupar toda la ventana. Los clics físicos siguen acertando al HUD, al mapa y al menú tras cada cambio. |
 | 8.4 | Prueba `2.0` con una ventana de 640×360 antes de aumentar el tamaño. | Si Vulkan rechaza las imágenes escaladas, el registro indica el motivo y el juego sigue con escala `1.0`. |
+| 8.5 | Con `resolucion_render = "1080p"` y una ventana de 960×540, alterna **Resolución de render** en Opciones > Gráficos. Cierra y vuelve a abrir. | Alterna entre Normal y 1080p (1920x1080). Resolución (%) dice «Controlada por el port» con el preset activo. Se conserva la última elección y el preset en `port.toml`. |
+| 8.6 | Con `PB3_VK_VALIDATION=1 PB3_VK_SYNC=1`, alterna varias veces con el comando `render` de los guiones en partida, pausa y modo Foto. Repite con un preset inferior al tamaño de la ventana. | La escena cambia de tamaño, la interfaz sigue respondiendo y la validación no registra errores nuevos. |
+| 8.7 | En un perfil de pruebas, parte de Normal con un preset de 2160p y limita la VRAM con `PB3_VRAM_MB` (p. ej. 1100 a 960×540). Prueba a activarlo dos veces. | Se mantiene la resolución anterior, aparece un aviso de memoria y el registro explica el rechazo. |
 
 ## 9. Radio de usuario
 

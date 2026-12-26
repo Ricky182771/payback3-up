@@ -1020,6 +1020,7 @@ bool ctl_popup(rt::Ctx*) { return true; }
 // cercano al centro de la pantalla. La tecla se enseña en el que ganó en el frame anterior.
 // Final de DisplayControls.
 bool ctl_hud_end(rt::Ctx* c) {
+    draw_render_warning(c);
     g_trade = rd<uint64_t>(g::kTrade) != 0;
     const float u = ui_scale();
     if (g_trade) g_caps.push_back({rd<float>(g::kTradeRect + 8) - 16 * u, std::max(0.0f, rd<float>(g::kTradeRect + 4)) + 6 * u, "especial"});
@@ -1230,6 +1231,11 @@ int run_line(const std::string& line) {
         std::lock_guard<std::recursive_mutex> l(g_in_mu);
         if (s == "minimo") g_cfg.minimal_hud = g_minimal = v;
         else { const int i = s == "hud" ? 0 : s == "ayuda" ? 1 : 2; g_cfg.*kSizes[i] = g_sizes[i] = std::clamp(v, kMinScale, kMaxScale); }
+    } else if (k == "render") {
+        in >> s;
+        check();
+        if (s != "normal" && s != "configurada") throw std::runtime_error("render normal|configurada");
+        vk_request_render(s == "configurada");
     } else if (k == "textos") {   // todas las frases del juego, "número en hexadecimal, texto", a OUT/textos.tsv
         if (FILE* f = std::fopen((g_out + "/textos.tsv").c_str(), "w")) {
             for (uint64_t i = g::kPhraseFirst; i < g::kPhraseFirst + g::kPhraseCount; i++)
@@ -1391,6 +1397,24 @@ bool vehicle_radio_active() {
 
 }  // namespace radio
 
+void render_changed(bool configured, const char* reason) {
+    std::lock_guard<std::recursive_mutex> lock(g_in_mu);
+    if (reason) {
+        const std::string_view message = reason;
+        g_render_memory_warning = message.starts_with("memoria insuficiente") || message == "VK_ERROR_OUT_OF_DEVICE_MEMORY" ||
+                                  message == "VK_ERROR_OUT_OF_HOST_MEMORY";
+        g_render_warning_until = SDL_GetTicks() + 6000;
+        log(std::string("cambio de render rechazado: ") + reason);
+        return;
+    }
+    g_render_warning_until = 0;
+    if (g_cfg.render_configured != configured) {
+        g_cfg.render_configured = configured;
+        g_render_dirty = true;
+    }
+    log(configured ? "cambio de render: configurada" : "cambio de render: normal");
+}
+
 void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     set_save_pending([] { return rd<int32_t>(g::kSaving) > 0; });
     g_cfg = cfg;
@@ -1427,7 +1451,7 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
             return false;
         };
     }
-    if (cfg.may_scale_swapchain()) hook_swap_extent = [](rt::Ctx*) {
+    if (cfg.fixed_render()) hook_swap_extent = [](rt::Ctx*) {
         uint32_t w, h;
         if (vk_take_swap_extent(w, h)) {
             wr<uint32_t>(g::kSwapchainExtent, w);

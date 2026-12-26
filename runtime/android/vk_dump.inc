@@ -34,6 +34,10 @@ void dump_image(VkImage i, const VkImageCreateInfo& ci) {
 void tex_forget(VkImage i);   // vk_tex.inc
 uint64_t sp_vkDestroyImage(uint64_t* a, void* f) {
     tex_forget((VkImage)a[1]);
+    if (may_scale_swapchain()) {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_attachment_memory.erase((VkImage)a[1]);
+    }
     if (dump_on()) { std::lock_guard<std::mutex> l(g_dmu); g_dimg.erase((VkImage)a[1]); }
     FWD(f, PFN_vkDestroyImage)(reinterpret_cast<VkDevice>(a[0]), (VkImage)a[1], nullptr);
     return 0;

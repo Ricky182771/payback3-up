@@ -135,6 +135,12 @@ int main() {
     };
     rejects("[ventana]\nresolucion_render = \"810p\"\n");
     rejects("[ventana]\nresolucion_render = [\"720p\"]\n");
+    const std::string preset = "[ventana]\nresolucion_render = \"1080p\" # preset\nescala_render = 1.5\n";
+    const auto normal = host::set_option(preset, {"ventana", "render_configurada", "false"});
+    const auto saved_render = host::parse_config(normal);
+    expect(d.render_configured && !saved_render.render_configured && saved_render.render_height == 1080 &&
+           saved_render.render_scale == 1.5f && normal.find("resolucion_render = \"1080p\" # preset") != normal.npos,
+           "la selección normal conserva el preset y la escala");
     expect(plan(1920, 1080, "escala_render = 1.5\nresolucion_render = \"auto\"\n").scene_scale == 0.0f &&
            plan(1920, 1080, "resolucion_render = \"personalizada\"\nescala_render = 0.75\n").scene_scale == 0.75f &&
            plan(1920, 1080, "escala_render = 0.75\n").scene_scale == 0.75f, "precedencia de las opciones de render");

@@ -124,6 +124,11 @@ more GPU memory and scales the finished image to fit the window. The log gives t
 
 With `resolucion_render = "personalizada"` or without that key, `escala_render` keeps accepting values from `0.5` to `2.0`, with `1.0` for automatic.
 
+In *Options > Graphics > Render resolution*, switch between normal rendering and the configured preset while the game is open.
+The row shows the current scene size in pixels. With the preset active, the port controls the game's resolution percentage.
+The menu remembers the choice in `[ventana] render_configurada` and keeps the preset. If a switch exceeds the graphics memory budget,
+the game keeps the previous resolution and displays a warning.
+
 On Linux, `[gpu] dispositivo = "auto"` chooses a compatible hardware GPU and prefers a discrete GPU when available. Set it to the exact device name
 or UUID from `vulkaninfo --summary` to choose a specific GPU. Set it to `"software"` to allow a CPU Vulkan driver for testing. The game log lists the
 detected devices, the one selected and any missing capability.

@@ -19,6 +19,7 @@ frame o desde el último `espera` cumplido, así que un guion no depende de lo q
 | `lee u8\|i32\|f32 DIR...`, `hud` | Imprimen variables del juego, o los controles que hay en pantalla y la munición de los 12 huecos |
 | `pon DIR VALOR` | Escribe un `i32` en la memoria del juego (solo para provocar situaciones en pruebas) |
 | `interfaz hud\|ayuda\|minimapa\|minimo VALOR` | Cambia en marcha los tamaños (en %) y el HUD mínimo (0 o 1) de `[interfaz]` |
+| `render normal\|configurada` | Pide el mismo cambio que Opciones > Gráficos, también durante una partida o en modo Foto |
 | `menu`, `textos` | Vuelcan la tabla del menú abierto (a stderr) y todas las frases del juego (a `OUT/textos.tsv`) |
 | `fin` | Cierra el juego en orden |
 

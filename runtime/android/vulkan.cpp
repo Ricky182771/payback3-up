@@ -79,6 +79,11 @@ const std::string& stop_name() {
 bool env_on(const char* k) { const char* v = std::getenv(k); return v && *v && std::strcmp(v, "0") != 0; }
 bool rewrite() { return g_plat && g_plat->rewrite_surface; }
 bool may_scale_swapchain() { return g_plat && g_plat->may_scale_swapchain && g_plat->window_size && g_plat->render_target; }
+std::atomic<int> g_render_request{-1};   // del menú al hilo de render; ocupada hasta completar el cambio
+std::atomic<bool> g_use_configured_render{true};
+bool g_render_recreating = false;
+VkSwapchainKHR g_render_ready = VK_NULL_HANDLE;
+const char* g_render_failure = nullptr;
 bool select_physical_device() { return g_plat && !g_plat->device_selector.empty(); }
 
 // ---------------------------------------------------------------- texturas ASTC (M6; el resto, en vk_tex.inc)
@@ -642,7 +647,7 @@ uint64_t sp_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(uint64_t* a, void* f) {
             g_real_caps = *c;
             const auto real = window_extent();
             if (real.width && real.height)
-                g_plat->render_target(real.width, real.height, &c->currentExtent.width, &c->currentExtent.height);
+                g_plat->render_target(real.width, real.height, &c->currentExtent.width, &c->currentExtent.height, g_use_configured_render);
             // El juego limita su tamaño solicitado con min/max, además de consultar ANativeWindow.
             c->minImageExtent = c->maxImageExtent = c->currentExtent;
         } else if (c->currentExtent.width == 0xFFFFFFFFu && g_plat->window_size) {
@@ -766,7 +771,13 @@ uint64_t sp_vkGetDeviceQueue(uint64_t* a, void* f) {
 }
 
 // ---------------------------------------------------------------- swapchain
-struct Swap { VkFormat fmt; VkExtent2D ext; uint32_t layers; std::vector<VkImage> images; };
+struct Swap {
+    VkFormat fmt;
+    VkExtent2D ext, render;
+    uint32_t layers;
+    std::vector<VkImage> images;
+    VkSwapchainCreateInfoKHR create;
+};
 std::map<VkSwapchainKHR, Swap> g_swaps;
 std::atomic<uint64_t> g_present_extent{0};
 uint64_t pack_extent(VkExtent2D size) { return (uint64_t(size.width) << 32) | size.height; }
@@ -783,6 +794,15 @@ VkFormat swap_rb(VkFormat x) {
 }
 #include "vk_scale.inc"
 #include "vk_dump.inc"
+
+void finish_render_change(const char* reason) {
+    discard_prepared_render(g_dev);
+    g_render_recreating = false;
+    g_render_ready = VK_NULL_HANDLE;
+    g_render_failure = nullptr;
+    if (g_plat->render_changed) g_plat->render_changed(g_fixed_scene_scale > 0, reason);
+    g_render_request.store(-1);
+}
 
 uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
     VkSwapchainCreateInfoKHR ci = *reinterpret_cast<const VkSwapchainCreateInfoKHR*>(a[1]);
@@ -841,11 +861,13 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
         const auto real = window_extent();
         if (!real.width || !real.height) return RES(VK_ERROR_OUT_OF_DATE_KHR);
         ci.imageExtent = real;
-        scene_scale = g_plat->render_target(real.width, real.height, &render.width, &render.height);
+        scene_scale = g_plat->render_target(real.width, real.height, &render.width, &render.height, g_use_configured_render);
         if (!same_extent(render, real)) fallback = scale_supported(ci, render, family);
     }
     const bool blit = can_scale && !same_extent(render, ci.imageExtent) && !fallback;
-    const auto render_info = ci;
+    auto render_info = ci;
+    render_info.pNext = nullptr;
+    render_info.pQueueFamilyIndices = nullptr;
     if (blit) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkResult r = FWD(f, PFN_vkCreateSwapchainKHR)(device_handle, &ci, nullptr, reinterpret_cast<VkSwapchainKHR*>(a[3]));
     s += std::string("\n  = ") + string_VkResult(r);
@@ -870,29 +892,47 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
                 fallback = result == VK_SUCCESS ? "swapchain sin imágenes" : string_VkResult(result);
             }
         }
+        const auto effective = scaled.images.empty() ? ci.imageExtent : render;
         if (can_scale) {
             g_fixed_scene_scale = fallback ? 0.0f : scene_scale;
-            const auto effective = scaled.images.empty() ? ci.imageExtent : render;
             const auto guest = reinterpret_cast<const VkSwapchainCreateInfoKHR*>(a[1])->imageExtent;
             if (!same_extent(effective, guest)) t_swap_extent = effective;
             if (g_plat->render_size) g_plat->render_size(effective.width, effective.height);
             if (fallback) log(fmt("resolucion_render %ux%u: se usa Automática (%s)", render.width, render.height, fallback));
             else if (blit) log(fmt("resolucion_render: %ux%u -> %ux%u (blit)", render.width, render.height,
                                    ci.imageExtent.width, ci.imageExtent.height));
-            else log(fmt("resolucion_render: escena fija %.6f, composición %ux%u", scene_scale, effective.width, effective.height));
+            else if (scene_scale > 0) log(fmt("resolucion_render: escena fija %.6f, composición %ux%u", scene_scale, effective.width, effective.height));
+            else log(fmt("resolucion_render: normal, composición %ux%u", effective.width, effective.height));
         }
-        std::lock_guard<std::mutex> l(g_mu);
-        g_swaps[handle] = {ci.imageFormat, ci.imageExtent, ci.imageArrayLayers, std::move(real_images)};
-        g_present_extent.store(pack_extent(ci.imageExtent), std::memory_order_relaxed);
-        if (!scaled.images.empty()) {
-            g_scaled_peak = std::max(g_scaled_peak, g_scaled_bytes);
-            for (const auto& img : scaled.images) {
-                g_scaled_images.insert(img.image);
-                g_swap_images.insert(img.image);
+        {
+            std::lock_guard<std::mutex> l(g_mu);
+            g_swaps[handle] = {ci.imageFormat, ci.imageExtent, effective, ci.imageArrayLayers, std::move(real_images), render_info};
+            g_attachment_base = effective;
+            g_present_extent.store(pack_extent(ci.imageExtent), std::memory_order_relaxed);
+            if (!scaled.images.empty()) {
+                g_scaled_peak = std::max(g_scaled_peak, g_scaled_bytes);
+                for (const auto& img : scaled.images) {
+                    g_scaled_images.insert(img.image);
+                    g_swap_images.insert(img.image);
+                }
+                g_scaled_swaps.emplace(handle, std::move(scaled));
+                g_have_scaled_swaps.store(true, std::memory_order_relaxed);
             }
-            g_scaled_swaps.emplace(handle, std::move(scaled));
-            g_have_scaled_swaps.store(true, std::memory_order_relaxed);
         }
+        if (g_render_recreating) {
+            if (fallback) g_use_configured_render = false;
+            g_render_ready = handle;
+            g_render_failure = fallback;
+        } else if (fallback && g_plat->render_changed) g_plat->render_changed(false, fallback);
+    } else if (g_render_recreating) {
+        g_use_configured_render = g_fixed_scene_scale > 0;
+        if (g_plat->render_size && ci.oldSwapchain) {
+            std::lock_guard<std::mutex> lock(g_mu);
+            if (auto it = g_swaps.find(ci.oldSwapchain); it != g_swaps.end())
+                g_plat->render_size(it->second.render.width, it->second.render.height);
+        }
+        if (g_plat->request_surface_resize) g_plat->request_surface_resize();
+        finish_render_change(string_VkResult(r));
     }
     return RES(r);
 }
@@ -1079,6 +1119,9 @@ uint64_t sp_vkCreateImage(uint64_t* a, void* f) {
         std::lock_guard<std::mutex> l(g_mu);
         auto& g = g_img_agg[ci->format];
         dump_image(image, *ci);
+        const auto attachments = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+        if (may_scale_swapchain() && ci->imageType == VK_IMAGE_TYPE_2D && (ci->usage & attachments))
+            g_attachment_memory[image] = {{ci->extent.width, ci->extent.height}, g_attachment_base, mr.size};
         if (AstcFmt af = astc_fmt(asked); af.bw) g_tex[image] = {*ci, af};
         if (ci->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) g_copy_sources[image] = {ci->format, ci->arrayLayers};
         g.bytes += mr.size, g.maxone = std::max<uint64_t>(g.maxone, mr.size);
@@ -1263,6 +1306,51 @@ void capture(VkQueue q, VkPresentInfoKHR& info, double t_ms, const VkSemaphore* 
     vkFreeMemory(g_dev, mem, nullptr);
 }
 
+bool prepare_render_change(VkSwapchainKHR handle, VkExtent2D real) {
+    const int requested = g_render_request.load();
+    if (requested < 0 || !real.width || !real.height) return false;
+    if (g_render_recreating) {
+        if (g_render_ready != handle) return !g_render_ready;
+        finish_render_change(g_render_failure);
+        return false;
+    }
+    Swap swap;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (auto it = g_swaps.find(handle); it != g_swaps.end()) swap = it->second;
+        else return false;
+    }
+    if (!same_extent(real, swap.ext)) return false;   // primero se atiende el cambio de tamaño de SDL
+    VkExtent2D render{};
+    const float scale = g_plat->render_target(real.width, real.height, &render.width, &render.height, requested);
+    const bool recreate = !same_extent(render, swap.render);
+    if (recreate && !same_extent(render, real)) {
+        uint32_t family;
+        const char* reason = scale_supported(swap.create, render, family);
+        if (!reason) {
+            g_prepared_render.extent = render;
+            g_prepared_render.format = swap.create.imageFormat;
+            g_prepared_render.usage = scaled_image_info(swap.create, render).usage;
+            const auto result = allocate_scaled_images(g_dev, swap.create, render, static_cast<uint32_t>(swap.images.size()), g_prepared_render.swap);
+            reason = result == VK_SUCCESS ? check_render_memory(swap, render) : string_VkResult(result);
+        }
+        if (reason) {
+            finish_render_change(reason);
+            return false;
+        }
+    }
+    g_use_configured_render = requested;
+    g_render_recreating = recreate;
+    if (g_render_recreating) {
+        if (g_plat->render_size) g_plat->render_size(render.width, render.height);
+        if (g_plat->request_surface_resize) g_plat->request_surface_resize();
+    } else {
+        g_fixed_scene_scale = scale;
+        finish_render_change(nullptr);
+    }
+    return false;
+}
+
 uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
     auto* pi = reinterpret_cast<const VkPresentInfoKHR*>(a[1]);
     VkPresentInfoKHR info = *pi;
@@ -1318,8 +1406,10 @@ uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
                                   result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR ||
                                   result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT;
     }
-    if (may_scale_swapchain() && result == VK_SUCCESS) {
+    if (may_scale_swapchain() && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
         const auto real = window_extent();
+        if (info.swapchainCount == 1 && prepare_render_change(info.pSwapchains[0], real))
+            return RES(VK_SUBOPTIMAL_KHR);
         // Wayland puede presentar el búfer anterior después de redimensionar la ventana.
         if (real.width && real.height && pack_extent(real) != g_present_extent.load(std::memory_order_relaxed))
             return RES(VK_SUBOPTIMAL_KHR);
@@ -1507,13 +1597,19 @@ void* vk_real_proc(uint64_t instance, const char* name) {
 void set_vk_platform(const VkPlatform* p) {
     g_plat = p;
     if (p && p->window_size && p->render_target) {
+        g_use_configured_render = p->render_configured;
         const auto real = window_extent();
         VkExtent2D render;
         if (real.width && real.height)
-            g_fixed_scene_scale = p->render_target(real.width, real.height, &render.width, &render.height);
+            g_fixed_scene_scale = p->render_target(real.width, real.height, &render.width, &render.height, g_use_configured_render);
     }
 }
 float vk_fixed_scene_scale() { return g_fixed_scene_scale; }
+void vk_request_render(bool configured) {
+    if (!may_scale_swapchain()) return;
+    int idle = -1;
+    g_render_request.compare_exchange_strong(idle, configured);
+}
 bool vk_take_swap_extent(uint32_t& w, uint32_t& h) {
     if (!t_swap_extent.width) return false;
     w = t_swap_extent.width;
