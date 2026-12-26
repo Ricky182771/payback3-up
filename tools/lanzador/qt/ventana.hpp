@@ -4,18 +4,24 @@
 
 #include <QHash>
 #include <QPalette>
+#include <QTranslator>
 #include <QWidget>
 
+#include <optional>
+
 class QCloseEvent;
+class QComboBox;
+class QGroupBox;
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QToolButton;
 
 class Ventana : public QWidget {
     Q_OBJECT
 
 public:
-    Ventana(ComandoMotor comando, const QString &ruta, bool espanol);
+    Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema);
     void arrancar();
 
 signals:
@@ -25,12 +31,24 @@ protected:
     void closeEvent(QCloseEvent *evento) override;
 
 private:
+    enum class EstadoRequisito { Pendiente, Listo, Aviso, Falta };
+    enum class Fallo { Ninguno, Motor, Protocolo, Interrupcion, Operacion };
+
     struct Requisito {
+        QLabel *nombre;
+        QLabel *icono;
         QLabel *detalle;
-        bool disponible = false;
+        EstadoRequisito estado = EstadoRequisito::Pendiente;
+        QString dato;
     };
 
     QString texto(const char *es, const char *en) const;
+    QString textoActividad() const;
+    QString textoError() const;
+    void cambiarIdioma(int opcion);
+    void retraducir();
+    void limpiarAvisos();
+    void actualizarRequisitos();
     void actualizar();
     void elegir(bool carpeta);
     void activar();
@@ -41,28 +59,48 @@ private:
     void abrirRegistro();
 
     Motor motor;
-    const bool espanol;
+    const bool espanolSistema;
+    bool espanol;
+    QTranslator controles;
     const QPalette paletaSistema;
     QJsonObject estado;
+    QJsonObject actividad;
     QHash<QString, Requisito> requisitos;
     QString accion;
     QString rutaNueva;
     QString ultimaCarpeta;
-    QString mensaje;
-    QString aviso;
+    Fallo fallo = Fallo::Ninguno;
+    QString mensajeMotor;
+    QString planMotor;
     QString registro;
+    QString registroJuego;
+    std::optional<int> codigoJuego;
     int resultado = -1;
+    bool cancelada = false;
     bool comprobado = false;
     bool cancelando = false;
     bool cerrando = false;
 
+    QLabel *afiliacion;
     QLabel *version;
+    QLabel *etiquetaTema;
+    QLabel *etiquetaIdioma;
+    QComboBox *tema;
+    QComboBox *idioma;
     QLabel *titulo;
     QLabel *detalle;
     QLabel *seleccion;
     QLabel *error;
+    QWidget *panelFallo;
+    QLabel *datosFallo;
+    QToolButton *detallesFallo;
+    QPushButton *abrirCarpetaRegistro;
     QLabel *nota;
+    QGroupBox *grupoRequisitos;
     QLabel *plan;
+    QLabel *calculo;
+    QToolButton *detallesPlan;
+    QLabel *impedimento;
     QProgressBar *avance;
     QPushButton *archivo;
     QPushButton *carpeta;

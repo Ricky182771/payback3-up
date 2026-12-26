@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -9,7 +10,12 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <QToolButton>
+#include <QUrl>
 #include <QtTest>
 
 #include <algorithm>
@@ -37,8 +43,175 @@ private slots:
         qputenv("PB3_PRUEBA_HOME", home->path().toUtf8());
         qputenv("HOME", home->path().toUtf8());
         qputenv("USERPROFILE", home->path().toUtf8());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home->filePath("ajustes"));
         qunsetenv("PB3_PRUEBA_MODO");
         qunsetenv("PB3_PRUEBA_ETAPA");
+    }
+
+    void cleanup()
+    {
+        QDesktopServices::unsetUrlHandler("file");
+    }
+
+    void requisitosYPlan()
+    {
+        Ventana ventana(comando(), home->filePath("original.apk"), true);
+        ventana.show();
+        ventana.arrancar();
+        auto *principal = ventana.findChild<QPushButton *>("principal");
+        auto *impedimento = ventana.findChild<QLabel *>("impedimento");
+        QCOMPARE(impedimento->text(), "Comprobando los requisitos…");
+        QTRY_VERIFY(principal->isEnabled());
+        QVERIFY(!impedimento->isVisible());
+        for (const auto &id : {"cpu", "gpu", "herramientas", "disco", "ram"}) {
+            auto *estado = ventana.findChild<QLabel *>(id);
+            const auto estadoEsperado = estado->objectName() == "ram" ? "Aviso · " : "Listo · ";
+            QVERIFY(estado->text().startsWith(estadoEsperado));
+            QVERIFY(!ventana.findChild<QLabel *>(estado->objectName() + "Icono")->pixmap().isNull());
+        }
+        auto *plan = ventana.findChild<QLabel *>("plan");
+        QCOMPARE(plan->text(), "Se usarán 3 de 8 hilos para compilar");
+        auto *detalles = ventana.findChild<QToolButton *>("detallesPlan");
+        auto *calculo = ventana.findChild<QLabel *>("calculo");
+        QVERIFY(detalles->isVisible());
+        QVERIFY(!calculo->isVisible());
+        detalles->setFocus();
+        QTest::keyClick(detalles, Qt::Key_Space);
+        QVERIFY(calculo->isVisible());
+        QVERIFY(calculo->text().contains("600 MiB por tarea"));
+        QTest::keyClick(detalles, Qt::Key_Space);
+        QVERIFY(!calculo->isVisible());
+
+        const auto listo = ventana.findChild<QLabel *>("cpuIcono")->pixmap().toImage();
+        const auto aviso = ventana.findChild<QLabel *>("ramIcono")->pixmap().toImage();
+        QVERIFY(listo != aviso);
+        qputenv("PB3_PRUEBA_MODO", "falta");
+        auto *comprobar = ventana.findChild<QPushButton *>("comprobar");
+        comprobar->click();
+        QTRY_VERIFY(comprobar->isEnabled());
+        QVERIFY(!principal->isEnabled());
+        QVERIFY(impedimento->isVisible());
+        QCOMPARE(impedimento->text(), "Falta resolver: Procesador.");
+        QVERIFY(ventana.findChild<QLabel *>("cpu")->text().startsWith("Falta · "));
+        const auto falta = ventana.findChild<QLabel *>("cpuIcono")->pixmap().toImage();
+        QVERIFY(falta != listo && falta != aviso);
+    }
+
+    void idiomaPersistente()
+    {
+        {
+            Ventana ventana(comando(), {}, false);
+            ventana.show();
+            ventana.arrancar();
+            auto *comprobar = ventana.findChild<QPushButton *>("comprobar");
+            QTRY_VERIFY(comprobar->isEnabled());
+            auto *idioma = ventana.findChild<QComboBox *>("idioma");
+            auto *version = ventana.findChild<QLabel *>("version");
+            auto *afiliacion = ventana.findChild<QLabel *>("afiliacion");
+            auto *impedimento = ventana.findChild<QLabel *>("impedimento");
+            auto *principal = ventana.findChild<QPushButton *>("principal");
+            auto *plan = ventana.findChild<QLabel *>("plan");
+            auto *tema = ventana.findChild<QComboBox *>("tema");
+            tema->setFocus();
+            QTest::keyClick(tema, Qt::Key_Tab);
+            QVERIFY(idioma->hasFocus());
+            QCOMPARE(idioma->currentText(), "System");
+            QCOMPARE(idioma->itemText(1), "Español");
+            QCOMPARE(idioma->itemText(2), "English");
+            QCOMPARE(version->text(), "Supported APK version: 3.0.5");
+            QCOMPARE(afiliacion->text(), "Unofficial port. Not affiliated with Apex Designs.");
+            QCOMPARE(plan->text(), "3 of 8 threads will be used to compile");
+            QVERIFY(!principal->isEnabled());
+            QCOMPARE(impedimento->text(), "Choose an APK file or folder.");
+
+            idioma->setCurrentIndex(1);
+            QCOMPARE(version->text(), "Versión de APK admitida: 3.0.5");
+            QCOMPARE(afiliacion->text(), "Port no oficial. No está afiliado a Apex Designs.");
+            QCOMPARE(impedimento->text(), "Elige un archivo o una carpeta de APK.");
+            QCOMPARE(principal->text(), "&Preparar");
+        }
+        {
+            Ventana ventana(comando(), {}, false);
+            auto *idioma = ventana.findChild<QComboBox *>("idioma");
+            QCOMPARE(idioma->currentText(), "Español");
+            QCOMPARE(ventana.findChild<QPushButton *>("principal")->text(), "&Preparar");
+            idioma->setCurrentIndex(2);
+        }
+        {
+            Ventana ventana(comando(), {}, true);
+            auto *idioma = ventana.findChild<QComboBox *>("idioma");
+            QCOMPARE(idioma->currentText(), "English");
+            QCOMPARE(ventana.findChild<QPushButton *>("principal")->text(), "&Prepare");
+            idioma->setCurrentIndex(0);
+            QCOMPARE(idioma->currentText(), "Sistema");
+            QCOMPARE(ventana.findChild<QPushButton *>("principal")->text(), "&Preparar");
+        }
+        Ventana ventana(comando(), {}, false);
+        QCOMPARE(ventana.findChild<QComboBox *>("idioma")->currentText(), "System");
+    }
+
+    void recibirCarpeta(const QUrl &url)
+    {
+        carpetaRegistro = url;
+    }
+
+    void cierreJuego()
+    {
+        qputenv("PB3_PRUEBA_MODO", "cierre-juego");
+        QFile pasos(home->filePath("pasos"));
+        QVERIFY(pasos.open(QIODevice::WriteOnly));
+        QCOMPARE(pasos.write("1234567"), 7);
+        pasos.close();
+
+        Ventana ventana(comando(), {}, true);
+        ventana.show();
+        ventana.arrancar();
+        auto *principal = ventana.findChild<QPushButton *>("principal");
+        QTRY_VERIFY(principal->isEnabled());
+        QCOMPARE(principal->text(), "&Jugar");
+        principal->click();
+        auto *error = ventana.findChild<QLabel *>("error");
+        auto *datos = ventana.findChild<QLabel *>("datosFallo");
+        auto *detalles = ventana.findChild<QToolButton *>("detallesFallo");
+        auto *abrirCarpeta = ventana.findChild<QPushButton *>("abrirCarpetaRegistro");
+        QTRY_VERIFY(error->isVisible());
+        QCOMPARE(error->text(), "El juego se cerró inesperadamente");
+        QVERIFY(detalles->isVisible());
+        QVERIFY(!datos->isVisible());
+        QVERIFY(!abrirCarpeta->isVisible());
+        detalles->click();
+        QVERIFY(datos->isVisible());
+        QCOMPARE(datos->text(), QString("Código de salida: -11\nRegistro: %1").arg(home->filePath("registro á.txt")));
+        QVERIFY(abrirCarpeta->isVisible());
+
+        ventana.findChild<QComboBox *>("idioma")->setCurrentIndex(2);
+        QCOMPARE(error->text(), "The game closed unexpectedly");
+        QCOMPARE(datos->text(), QString("Exit code: -11\nLog: %1").arg(home->filePath("registro á.txt")));
+        QDesktopServices::setUrlHandler("file", this, "recibirCarpeta");
+        abrirCarpeta->click();
+        QCOMPARE(carpetaRegistro, QUrl::fromLocalFile(home->path()));
+        detalles->click();
+        QVERIFY(!datos->isVisible());
+        QTRY_VERIFY(principal->isEnabled());
+    }
+
+    void contenidoCentrado()
+    {
+        Ventana ventana(comando(), {}, true);
+        ventana.show();
+        ventana.arrancar();
+        QTRY_VERIFY(ventana.findChild<QPushButton *>("comprobar")->isEnabled());
+        auto *panel = ventana.findChild<QWidget *>("panel");
+        ventana.resize(1400, 700);
+        QTRY_COMPARE(panel->width(), 760);
+        QCOMPARE(panel->x(), (ventana.width() - panel->width()) / 2);
+        for (int i : {1, 2}) {
+            ventana.findChild<QComboBox *>("idioma")->setCurrentIndex(i);
+            ventana.resize(420, 390);
+            QTRY_COMPARE(ventana.width(), 420);
+            QCOMPARE(panel->width(), 420 - 48);
+            QCOMPARE(ventana.findChild<QScrollArea *>()->horizontalScrollBar()->maximum(), 0);
+        }
     }
 
     void cancelarYReanudar_data()
@@ -189,6 +362,7 @@ private slots:
 
 private:
     std::unique_ptr<QTemporaryDir> home;
+    QUrl carpetaRegistro;
 };
 
 QTEST_MAIN(PruebaVentana)

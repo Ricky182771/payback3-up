@@ -2,9 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
-#include <QLibraryInfo>
 #include <QLocale>
-#include <QTranslator>
 
 int main(int argc, char **argv)
 {
@@ -15,9 +13,6 @@ int main(int argc, char **argv)
     app.setQuitOnLastWindowClosed(false);
 
     const bool espanol = QLocale::system().language() == QLocale::Spanish;
-    QTranslator controles;
-    if (espanol && controles.load(QLocale::system(), "qtbase", "_", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
-        app.installTranslator(&controles);
     QCommandLineParser argumentos;
     argumentos.addHelpOption();
     argumentos.addOption({"motor", espanol ? "Ruta al motor del lanzador." : "Path to the launcher engine.", "path"});

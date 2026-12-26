@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -14,18 +15,57 @@
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QLabel>
+#include <QLibraryInfo>
+#include <QLocale>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
+#include <QSettings>
 #include <QShortcut>
 #include <QStandardPaths>
+#include <QStyle>
+#include <QToolButton>
+#include <QUrl>
 #include <QtConcurrentRun>
 
+#include <iterator>
 #include <optional>
 #include <utility>
 
 namespace {
+constexpr struct {
+    const char *id;
+    const char *es;
+    const char *en;
+} filasRequisitos[] = {
+    {"cpu", "Procesador", "Processor"}, {"gpu", "Vulkan", "Vulkan"},
+    {"herramientas", "Compilador", "Compiler"}, {"ram", "Memoria", "Memory"}, {"disco", "Disco", "Disk"},
+};
+
+QSettings ajustesLanzador()
+{
+    return QSettings(QSettings::IniFormat, QSettings::UserScope, "payback3", "lanzador-qt");
+}
+
+QToolButton *desplegable(const QString &nombre, QWidget *contenido)
+{
+    auto *boton = new QToolButton;
+    boton->setObjectName(nombre);
+    boton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    boton->setArrowType(Qt::RightArrow);
+    boton->setCheckable(true);
+    boton->setAutoRaise(true);
+    boton->setFocusPolicy(Qt::StrongFocus);
+    contenido->hide();
+    QObject::connect(boton, &QToolButton::toggled, contenido, [boton, contenido](bool abierto) {
+        boton->setArrowType(abierto ? Qt::DownArrow : Qt::RightArrow);
+        contenido->setVisible(abierto);
+    });
+    return boton;
+}
+
 QLabel *etiqueta(const QString &texto = {})
 {
     auto *label = new QLabel(texto);
@@ -89,8 +129,9 @@ std::optional<ColaRegistro> leerRegistro(const QString &ruta)
 }
 }
 
-Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanol)
-    : motor(std::move(comando)), espanol(espanol), paletaSistema(QApplication::palette())
+Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
+    : motor(std::move(comando)), espanolSistema(espanolSistema), espanol(espanolSistema),
+      paletaSistema(QApplication::palette())
 {
     setWindowTitle("Payback 3 UP");
     resize(680, 600);
@@ -102,24 +143,43 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanol)
 
     auto *marca = etiqueta(windowTitle());
     destacar(marca, 8);
+    afiliacion = etiqueta();
+    afiliacion->setObjectName("afiliacion");
     version = etiqueta();
-    auto *tema = new QComboBox;
+    version->setObjectName("version");
+    tema = new QComboBox;
     tema->setObjectName("tema");
-    tema->addItems({texto("Sistema", "System"), texto("Claro", "Light"), texto("Oscuro", "Dark")});
-    auto *etiquetaTema = etiqueta(texto("&Tema", "&Theme"));
+    tema->addItems({"", "", ""});
+    etiquetaTema = etiqueta();
     etiquetaTema->setBuddy(tema);
     connect(tema, &QComboBox::currentIndexChanged, this, [this](int opcion) {
         QApplication::setPalette(opcion == 0 ? paletaSistema : paletaTema(opcion == 2));
+        actualizarRequisitos();
     });
+
+    idioma = new QComboBox;
+    idioma->setObjectName("idioma");
+    idioma->addItem(QString(), "sistema");
+    idioma->addItem("Español", "es");
+    idioma->addItem("English", "en");
+    etiquetaIdioma = etiqueta();
+    etiquetaIdioma->setBuddy(idioma);
+    idioma->setCurrentIndex(qMax(0, idioma->findData(ajustesLanzador().value("idioma", "sistema"))));
+    auto *preferencias = new QGridLayout;
+    preferencias->addWidget(etiquetaTema, 0, 0);
+    preferencias->addWidget(tema, 0, 1);
+    preferencias->addWidget(etiquetaIdioma, 1, 0);
+    preferencias->addWidget(idioma, 1, 1);
 
     auto *identidad = new QVBoxLayout;
     identidad->setSpacing(2);
     identidad->addWidget(marca);
+    identidad->addWidget(afiliacion);
     identidad->addWidget(version);
     auto *cabecera = new QHBoxLayout;
+    cabecera->setSpacing(16);
     cabecera->addLayout(identidad, 1);
-    cabecera->addWidget(etiquetaTema);
-    cabecera->addWidget(tema);
+    cabecera->addLayout(preferencias);
 
     titulo = etiqueta();
     destacar(titulo, 4);
@@ -131,10 +191,9 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanol)
     avance = new QProgressBar;
     avance->setObjectName("avance");
     avance->setTextVisible(false);
-    avance->setAccessibleName(texto("Avance de la preparación", "Preparation progress"));
 
-    archivo = new QPushButton(texto("Elegir &archivo…", "Choose &file…"));
-    carpeta = new QPushButton(texto("Elegir ca&rpeta…", "Choose f&older…"));
+    archivo = new QPushButton;
+    carpeta = new QPushButton;
     connect(archivo, &QPushButton::clicked, this, [this] { elegir(false); });
     connect(carpeta, &QPushButton::clicked, this, [this] { elegir(true); });
     auto *importacion = new QHBoxLayout;
@@ -149,31 +208,53 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanol)
     error->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     destacar(error);
 
-    auto *grupo = new QGroupBox(texto("Requisitos del equipo", "System requirements"));
-    auto *tabla = new QGridLayout(grupo);
+    panelFallo = new QWidget;
+    auto *contenidoFallo = new QVBoxLayout(panelFallo);
+    contenidoFallo->setContentsMargins(12, 0, 0, 0);
+    datosFallo = etiqueta();
+    datosFallo->setObjectName("datosFallo");
+    datosFallo->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    abrirCarpetaRegistro = new QPushButton;
+    abrirCarpetaRegistro->setObjectName("abrirCarpetaRegistro");
+    connect(abrirCarpetaRegistro, &QPushButton::clicked, this, [this] {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(registroJuego).absolutePath()));
+    });
+    contenidoFallo->addWidget(datosFallo);
+    contenidoFallo->addWidget(abrirCarpetaRegistro, 0, Qt::AlignLeft);
+    detallesFallo = desplegable("detallesFallo", panelFallo);
+
+    grupoRequisitos = new QGroupBox;
+    auto *tabla = new QGridLayout(grupoRequisitos);
     tabla->setContentsMargins(14, 14, 14, 14);
-    tabla->setHorizontalSpacing(20);
+    tabla->setHorizontalSpacing(10);
     tabla->setVerticalSpacing(8);
-    const std::pair<const char *, QString> filas[] = {
-        {"cpu", texto("Procesador", "Processor")}, {"gpu", "Vulkan"},
-        {"herramientas", texto("Compilador", "Compiler")}, {"ram", texto("Memoria", "Memory")},
-        {"disco", texto("Disco", "Disk")},
-    };
     int fila = 0;
-    for (const auto &[id, nombre] : filas) {
-        auto *campo = etiqueta();
-        campo->setObjectName(QString::fromLatin1(id));
-        tabla->addWidget(etiqueta(nombre), fila, 0, Qt::AlignTop);
-        tabla->addWidget(campo, fila++, 1);
-        requisitos.insert(QString::fromLatin1(id), {campo});
+    for (const auto &requisito : filasRequisitos) {
+        const auto id = QString::fromLatin1(requisito.id);
+        auto *nombre = etiqueta();
+        auto *icono = new QLabel;
+        auto *detalle = etiqueta();
+        icono->setObjectName(id + "Icono");
+        detalle->setObjectName(id);
+        tabla->addWidget(nombre, fila, 0, Qt::AlignTop);
+        tabla->addWidget(icono, fila, 1, Qt::AlignTop);
+        tabla->addWidget(detalle, fila++, 2);
+        requisitos.insert(id, {nombre, icono, detalle});
     }
-    tabla->setColumnStretch(1, 1);
+    tabla->setColumnStretch(2, 1);
     plan = etiqueta();
-    tabla->addWidget(plan, fila++, 0, 1, 2);
-    comprobar = new QPushButton(texto("Volver a &comprobar", "&Check again"));
+    plan->setObjectName("plan");
+    calculo = etiqueta();
+    calculo->setObjectName("calculo");
+    detallesPlan = desplegable("detallesPlan", calculo);
+    tabla->setRowMinimumHeight(fila++, 4);
+    tabla->addWidget(plan, fila++, 0, 1, 3);
+    tabla->addWidget(detallesPlan, fila++, 0, 1, 3, Qt::AlignLeft);
+    tabla->addWidget(calculo, fila++, 0, 1, 3);
+    comprobar = new QPushButton;
     comprobar->setObjectName("comprobar");
     connect(comprobar, &QPushButton::clicked, this, [this] { arrancar(); });
-    tabla->addWidget(comprobar, fila, 0, 1, 2, Qt::AlignLeft);
+    tabla->addWidget(comprobar, fila, 0, 1, 3, Qt::AlignLeft);
 
     auto *cuerpo = new QWidget;
     auto *contenido = new QVBoxLayout(cuerpo);
@@ -185,32 +266,42 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanol)
     contenido->addLayout(importacion);
     contenido->addWidget(nota);
     contenido->addWidget(error);
+    contenido->addWidget(detallesFallo, 0, Qt::AlignLeft);
+    contenido->addWidget(panelFallo);
     contenido->addSpacing(6);
-    contenido->addWidget(grupo);
+    contenido->addWidget(grupoRequisitos);
     contenido->addStretch();
     auto *scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     scroll->setWidget(cuerpo);
 
-    verRegistro = new QPushButton(texto("Ver re&gistro", "View &log"));
+    verRegistro = new QPushButton;
     verRegistro->setObjectName("registro");
     connect(verRegistro, &QPushButton::clicked, this, &Ventana::abrirRegistro);
-    detener = new QPushButton(texto("Ca&ncelar", "Ca&ncel"));
+    detener = new QPushButton;
     detener->setObjectName("cancelar");
     connect(detener, &QPushButton::clicked, this, &Ventana::cancelar);
     connect(new QShortcut(QKeySequence(Qt::Key_Escape), this), &QShortcut::activated, detener, &QPushButton::click);
     principal = new QPushButton;
     principal->setObjectName("principal");
     connect(principal, &QPushButton::clicked, this, &Ventana::activar);
+    impedimento = etiqueta();
+    impedimento->setObjectName("impedimento");
+    impedimento->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     auto *pie = new QHBoxLayout;
     pie->addWidget(verRegistro);
     pie->addStretch();
     pie->addWidget(detener);
+    pie->addWidget(impedimento, 1);
     pie->addWidget(principal);
 
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(24, 20, 24, 18);
+    auto *panel = new QWidget;
+    panel->setObjectName("panel");
+    panel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    panel->setMaximumWidth(760);
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(16);
     layout->addLayout(cabecera);
     auto *linea = new QFrame;
@@ -218,21 +309,192 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanol)
     layout->addWidget(linea);
     layout->addWidget(scroll, 1);
     layout->addLayout(pie);
+    auto *marco = new QHBoxLayout(this);
+    marco->setContentsMargins(24, 20, 24, 18);
+    marco->addStretch(0);
+    marco->addWidget(panel, 1);
+    marco->addStretch(0);
 
-    setTabOrder(tema, archivo);
-    setTabOrder(archivo, carpeta);
-    setTabOrder(carpeta, comprobar);
-    setTabOrder(comprobar, verRegistro);
-    setTabOrder(verRegistro, detener);
-    setTabOrder(detener, principal);
+    QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, error, detallesFallo, datosFallo,
+                          abrirCarpetaRegistro, detallesPlan, comprobar, verRegistro, detener, principal};
+    for (size_t i = 1; i < std::size(ordenTab); ++i)
+        setTabOrder(ordenTab[i - 1], ordenTab[i]);
+
     connect(&motor, &Motor::mensaje, this, &Ventana::recibir);
     connect(&motor, &Motor::terminado, this, &Ventana::finalizar);
-    actualizar();
+    connect(idioma, &QComboBox::currentIndexChanged, this, [this](int opcion) {
+        ajustesLanzador().setValue("idioma", idioma->itemData(opcion));
+        cambiarIdioma(opcion);
+    });
+    cambiarIdioma(idioma->currentIndex());
 }
 
 QString Ventana::texto(const char *es, const char *en) const
 {
     return QString::fromUtf8(espanol ? es : en);
+}
+
+void Ventana::cambiarIdioma(int opcion)
+{
+    espanol = opcion == 0 ? espanolSistema : idioma->itemData(opcion) == "es";
+    qApp->removeTranslator(&controles);
+    const auto locale = opcion == 0 ? QLocale::system() : QLocale(espanol ? QLocale::Spanish : QLocale::English);
+    setLocale(locale);
+    if (espanol && controles.load(locale, "qtbase", "_", QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+        qApp->installTranslator(&controles);
+    retraducir();
+}
+
+void Ventana::retraducir()
+{
+    afiliacion->setText(texto("Port no oficial. No está afiliado a Apex Designs.",
+                             "Unofficial port. Not affiliated with Apex Designs."));
+    etiquetaTema->setText(texto("&Tema", "&Theme"));
+    etiquetaIdioma->setText(texto("&Idioma", "&Language"));
+    idioma->setItemText(0, texto("Sistema", "System"));
+    tema->setItemText(0, texto("Sistema", "System"));
+    tema->setItemText(1, texto("Claro", "Light"));
+    tema->setItemText(2, texto("Oscuro", "Dark"));
+    avance->setAccessibleName(texto("Avance de la preparación", "Preparation progress"));
+    archivo->setText(texto("Elegir &archivo…", "Choose &file…"));
+    carpeta->setText(texto("Elegir ca&rpeta…", "Choose f&older…"));
+    grupoRequisitos->setTitle(texto("Requisitos del equipo", "System requirements"));
+    detallesPlan->setText(texto("Detalles", "Details"));
+    detallesPlan->setAccessibleName(texto("Detalles del cálculo de hilos", "Thread calculation details"));
+    detallesFallo->setText(texto("Detalles", "Details"));
+    detallesFallo->setAccessibleName(texto("Detalles del cierre del juego", "Game exit details"));
+    abrirCarpetaRegistro->setText(texto("Abrir carpeta del registro", "Open log folder"));
+    comprobar->setText(texto("Volver a &comprobar", "&Check again"));
+    verRegistro->setText(texto("Ver re&gistro", "View &log"));
+    detener->setText(texto("Ca&ncelar", "Ca&ncel"));
+    actualizarRequisitos();
+    actualizar();
+}
+
+void Ventana::actualizarRequisitos()
+{
+    for (const auto &[id, es, en] : filasRequisitos) {
+        const auto &campo = requisitos[id];
+        campo.nombre->setText(texto(es, en));
+        auto icono = QStyle::SP_MessageBoxInformation;
+        auto estado = accion == "requisitos" ? texto("Comprobando…", "Checking…")
+                                             : texto("Sin comprobar", "Unchecked");
+        switch (campo.estado) {
+        case EstadoRequisito::Pendiente:
+            break;
+        case EstadoRequisito::Listo:
+            icono = QStyle::SP_DialogApplyButton;
+            estado = texto("Listo", "Ready");
+            break;
+        case EstadoRequisito::Aviso:
+            icono = QStyle::SP_MessageBoxWarning;
+            estado = texto("Aviso", "Warning");
+            break;
+        case EstadoRequisito::Falta:
+            icono = QStyle::SP_MessageBoxCritical;
+            estado = texto("Falta", "Missing");
+            break;
+        }
+        campo.icono->setPixmap(style()->standardIcon(icono).pixmap(QSize(16, 16), devicePixelRatioF()));
+        auto dato = campo.dato;
+        if (!espanol) {
+            dato.replace("Hace falta una CPU x86-64 con AVX2 y FMA.", "An x86-64 CPU with AVX2 and FMA is required.")
+                .replace("x86-64 con AVX2 y FMA.", "x86-64 with AVX2 and FMA.")
+                .replace("clang y lld disponibles.", "clang and lld are available.")
+                .replace("La instalación del port está incompleta. Vuelve a construirlo o reinstala el paquete.",
+                         "The port installation is incomplete. Rebuild it or reinstall the package.")
+                .replace("BC7 disponible.", "BC7 available.")
+                .replace("GiB instalados. Se recomiendan 8 GiB.", "GiB installed. 8 GiB recommended.")
+                .replace("GiB libres para datos y caché", "GiB free for data and cache")
+                .replace("GiB libres para datos", "GiB free for data")
+                .replace("GiB libres para caché", "GiB free for cache")
+                .replace("Se recomiendan 3 GiB libres.", "3 GiB of free space recommended.");
+        }
+        campo.detalle->setText(dato.isEmpty() ? estado : estado + " · " + dato);
+        campo.detalle->setAccessibleName(campo.nombre->text() + ": " + campo.detalle->text());
+    }
+
+    // El protocolo v1 envía el plan como texto. Conserva el original si no coincide con el formato conocido.
+    static const QRegularExpression formato(R"(^(\d+) de (\d+) hilos de CPU para compilar\. ?)");
+    const auto hilos = formato.match(planMotor);
+    const bool conocido = hilos.hasMatch();
+    const auto resumen = conocido
+        ? texto("Se usarán %1 de %2 hilos para compilar", "%1 of %2 threads will be used to compile")
+              .arg(hilos.captured(1), hilos.captured(2))
+        : QString();
+    plan->setText(resumen);
+    plan->setVisible(conocido);
+    detallesPlan->setVisible(!planMotor.isEmpty());
+    auto calculoOriginal = conocido ? planMotor.mid(hilos.capturedEnd()) : planMotor;
+    if (!espanol && conocido) {
+        calculoOriginal.replace("Hay ", "There are ")
+            .replace("MiB de RAM disponibles.", "MiB of RAM available.")
+            .replace("El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema.",
+                     "The calculation uses 600 MiB per job and reserves 1024 MiB for the system.")
+            .replace("Con la RAM disponible se intentará compilar con una sola tarea.",
+                     "Given the available RAM, compilation will try to use a single job.")
+            .replace("En equipos de hasta 8 GiB se usan como máximo 3 tareas.",
+                     "Systems with up to 8 GiB use at most 3 jobs.")
+            .replace("PB3_TRABAJOS solicita ", "PB3_TRABAJOS requests ");
+    }
+    calculo->setText(calculoOriginal);
+    calculo->setVisible(!planMotor.isEmpty() && detallesPlan->isChecked());
+}
+
+QString Ventana::textoActividad() const
+{
+    if (cancelando)
+        return texto("Guardando las etapas terminadas…", "Keeping the completed steps…");
+    if (actividad.isEmpty())
+        return texto("Iniciando…", "Starting…");
+
+    auto detalleMotor = actividad.value("detalle").toString();
+    if (actividad.value("tipo") == "progreso") {
+        if (!espanol)
+            detalleMotor.replace(" de ", " of ").replace(" texturas", " textures");
+        return detalleMotor;
+    }
+    const QHash<QString, QString> etapas{
+        {"verificar", texto("Verificando los APK…", "Checking the APKs…")},
+        {"requisitos", texto("Comprobando los requisitos…", "Checking requirements…")},
+        {"extraer", texto("Extrayendo el juego…", "Extracting the game…")},
+        {"generar", texto("Generando el C++…", "Generating C++…")},
+        {"compilar", texto("Recompilando el juego…", "Recompiling the game…")},
+        {"enlazar", texto("Enlazando el juego…", "Linking the game…")},
+        {"texturas", texto("Convirtiendo texturas a BC7…", "Converting textures to BC7…")},
+        {"jugar", texto("Abriendo el juego…", "Starting the game…")},
+    };
+    return etapas.value(actividad.value("id").toString(), detalleMotor);
+}
+
+QString Ventana::textoError() const
+{
+    if (codigoJuego)
+        return texto("El juego se cerró inesperadamente", "The game closed unexpectedly");
+    switch (fallo) {
+    case Fallo::Motor:
+        return texto("No se pudo iniciar el motor. %1", "Could not start the engine. %1").arg(mensajeMotor);
+    case Fallo::Protocolo:
+        return texto("El motor envió un mensaje inválido o incompleto.", "The engine sent an invalid or incomplete message.");
+    case Fallo::Interrupcion:
+        return texto("El motor se cerró inesperadamente. Puedes volver a intentarlo.",
+                     "The engine exited unexpectedly. You can try again.");
+    case Fallo::Operacion:
+        return texto("La operación terminó con el código %1.", "The operation ended with code %1.").arg(resultado);
+    case Fallo::Ninguno:
+        return mensajeMotor;
+    }
+    return {};
+}
+
+void Ventana::limpiarAvisos()
+{
+    fallo = Fallo::Ninguno;
+    mensajeMotor.clear();
+    registroJuego.clear();
+    codigoJuego.reset();
+    cancelada = false;
+    detallesFallo->setChecked(false);
 }
 
 void Ventana::actualizar()
@@ -267,19 +529,35 @@ void Ventana::actualizar()
             detalle->setText(texto("Elige un archivo .apk, .apks o .xapk, o la carpeta que contiene todos los APK.",
                                    "Choose an .apk, .apks or .xapk file, or the folder containing all the APKs."));
         }
+    } else {
+        titulo->setText(texto("Actualizando el estado…", "Updating status…"));
     }
+    if (!reposo)
+        detalle->setText(textoActividad());
 
     QStringList admitidas;
     for (const auto &admitida : estado.value("admitidas").toArray())
         admitidas << admitida.toString();
-    if (!admitidas.isEmpty())
-        version->setText(texto("Versión de APK admitida  %1", "Supported APK version  %1").arg(admitidas.join(", ")));
+    version->setText(admitidas.isEmpty() ? QString()
+        : texto("Versión de APK admitida: %1", "Supported APK version: %1").arg(admitidas.join(", ")));
+    version->setVisible(!admitidas.isEmpty());
     seleccion->setText(ruta);
     seleccion->setVisible(!ruta.isEmpty());
-    error->setText(mensaje);
-    error->setVisible(reposo && !mensaje.isEmpty());
-    nota->setText(aviso);
-    nota->setVisible(!aviso.isEmpty());
+    error->setText(textoError());
+    error->setVisible(reposo && !error->text().isEmpty());
+    const bool cierreJuego = reposo && codigoJuego.has_value();
+    if (cierreJuego) {
+        auto datos = texto("Código de salida: %1", "Exit code: %1").arg(*codigoJuego);
+        if (!registroJuego.isEmpty())
+            datos += texto("\nRegistro: %1", "\nLog: %1").arg(registroJuego);
+        datosFallo->setText(datos);
+        abrirCarpetaRegistro->setVisible(!registroJuego.isEmpty());
+    }
+    detallesFallo->setVisible(cierreJuego);
+    panelFallo->setVisible(cierreJuego && detallesFallo->isChecked());
+    nota->setText(texto("Preparación cancelada. Puedes reanudarla cuando quieras.",
+                       "Preparation cancelled. You can resume it at any time."));
+    nota->setVisible(cancelada);
     archivo->setEnabled(reposo);
     carpeta->setEnabled(reposo);
     comprobar->setEnabled(reposo);
@@ -288,10 +566,32 @@ void Ventana::actualizar()
     detener->setEnabled(preparando && !cancelando);
     verRegistro->setVisible(!registro.isEmpty());
     principal->setText(lista ? texto("&Jugar", "&Play") : continuar ? texto("&Reanudar", "&Resume") : texto("&Preparar", "&Prepare"));
-    const auto disponible = [this](const QString &id) { return requisitos.value(id).disponible; };
-    const bool apto = comprobado && disponible("cpu") && disponible("gpu") &&
-                      (lista || (disponible("herramientas") && disponible("ram")));
-    principal->setEnabled(reposo && apto && (lista || continuar || !ruta.isEmpty()));
+    QStringList faltantes;
+    for (const auto &[id, es, en] : filasRequisitos) {
+        const auto clave = QString::fromLatin1(id);
+        if (lista && clave != "cpu" && clave != "gpu")
+            continue;
+        const auto estado = requisitos[clave].estado;
+        if (estado == EstadoRequisito::Falta || estado == EstadoRequisito::Pendiente)
+            faltantes << texto(es, en);
+    }
+    const bool faltaRuta = !lista && !continuar && ruta.isEmpty();
+    principal->setEnabled(reposo && comprobado && faltantes.isEmpty() && !faltaRuta);
+
+    QStringList motivos;
+    if (!reposo) {
+        motivos << (accion == "requisitos" ? texto("Comprobando los requisitos…", "Checking requirements…")
+                                           : texto("Espera a que termine la operación.", "Wait for the operation to finish."));
+    } else {
+        if (!comprobado)
+            motivos << texto("Vuelve a comprobar los requisitos.", "Check the requirements again.");
+        if (comprobado && !faltantes.isEmpty())
+            motivos << texto("Falta resolver: %1.", "Resolve: %1.").arg(faltantes.join(", "));
+        if (faltaRuta)
+            motivos << texto("Elige un archivo o una carpeta de APK.", "Choose an APK file or folder.");
+    }
+    impedimento->setText(motivos.join(' '));
+    impedimento->setVisible(!lista && !principal->isEnabled());
 }
 
 void Ventana::elegir(bool esCarpeta)
@@ -312,8 +612,7 @@ void Ventana::elegir(bool esCarpeta)
     connect(dialogo, &QFileDialog::fileSelected, this, [this](const QString &ruta) {
         rutaNueva = ruta;
         ultimaCarpeta = QFileInfo(ruta).absolutePath();
-        mensaje.clear();
-        aviso.clear();
+        limpiarAvisos();
         actualizar();
         principal->setFocus();
     });
@@ -339,19 +638,18 @@ void Ventana::iniciar(const QString &operacion, const QString &ruta)
         return;
     accion = operacion;
     resultado = -1;
-    if (accion != "estado") {
-        mensaje.clear();
-        aviso.clear();
-    }
+    actividad = {};
+    if (accion != "estado")
+        limpiarAvisos();
     if (accion == "requisitos") {
         comprobado = false;
         for (auto &campo : requisitos) {
-            campo.disponible = false;
-            campo.detalle->setText(texto("Comprobando…", "Checking…"));
+            campo.estado = EstadoRequisito::Pendiente;
+            campo.dato.clear();
         }
-        plan->clear();
+        planMotor.clear();
+        actualizarRequisitos();
     }
-    detalle->setText(texto("Iniciando…", "Starting…"));
     avance->setRange(0, 0);
     actualizar();
     if (accion == "preparar")
@@ -375,27 +673,30 @@ void Ventana::recibir(const QJsonObject &datos)
             resultado = datos.value("codigo").toInt();
     } else if (tipo == "requisito") {
         if (auto campo = requisitos.find(id); campo != requisitos.end()) {
-            campo->disponible = datos.value("ok").toBool();
-            campo->detalle->setText((campo->disponible ? texto("Disponible · ", "Available · ") :
-                                                       texto("Revisar · ", "Check · ")) + textoMotor);
+            campo->dato = textoMotor;
+            campo->estado = datos.value("ok").toBool() ? EstadoRequisito::Listo : EstadoRequisito::Falta;
+            if (campo->estado == EstadoRequisito::Listo && (id == "ram" || id == "disco")) {
+                // Los valores publicados por v1 están redondeados a una décima de GiB.
+                static const QRegularExpression capacidad(R"((\d+\.\d+) GiB (?:instalados|libres))");
+                auto valores = capacidad.globalMatch(textoMotor);
+                const double recomendado = id == "ram" ? 8.0 : 3.0;
+                while (valores.hasNext()) {
+                    if (valores.next().captured(1).toDouble() < recomendado) {
+                        campo->estado = EstadoRequisito::Aviso;
+                        break;
+                    }
+                }
+            }
+            actualizarRequisitos();
         }
     } else if (tipo == "plan") {
-        plan->setText(textoMotor);
+        planMotor = textoMotor;
+        actualizarRequisitos();
     } else if (tipo == "etapa") {
         if (id == "verificar" && !rutaNueva.isEmpty())
             estado.insert("ruta", std::exchange(rutaNueva, {}));
         if (!cancelando) {
-            const QHash<QString, QString> etapas{
-                {"verificar", texto("Verificando los APK…", "Checking the APKs…")},
-                {"requisitos", texto("Comprobando los requisitos…", "Checking requirements…")},
-                {"extraer", texto("Extrayendo el juego…", "Extracting the game…")},
-                {"generar", texto("Generando el C++…", "Generating C++…")},
-                {"compilar", texto("Recompilando el juego…", "Recompiling the game…")},
-                {"enlazar", texto("Enlazando el juego…", "Linking the game…")},
-                {"texturas", texto("Convirtiendo texturas a BC7…", "Converting textures to BC7…")},
-                {"jugar", texto("Abriendo el juego…", "Starting the game…")},
-            };
-            detalle->setText(etapas.value(id, textoMotor));
+            actividad = datos;
             avance->setRange(0, 0);
         }
     } else if (tipo == "progreso" && !cancelando) {
@@ -404,14 +705,19 @@ void Ventana::recibir(const QJsonObject &datos)
         const auto fraccion = total > 0 ? double(qMin(hecho, total)) / double(total) : 1.0;
         avance->setRange(0, 100);
         avance->setValue(qRound(100 * fraccion));
-        if (!textoMotor.isEmpty()) {
-            auto contador = textoMotor;
-            if (!espanol)
-                contador.replace(" de ", " of ").replace(" texturas", " textures");
-            detalle->setText(contador);
-        }
+        if (!textoMotor.isEmpty())
+            actividad = datos;
     } else if (tipo == "error") {
-        mensaje = textoMotor.section('\n', 0, 0);
+        mensajeMotor = textoMotor.section('\n', 0, 0);
+        if (accion == "jugar") {
+            // El código del juego viene en el diagnóstico. El de «fin» corresponde al motor.
+            static const QRegularExpression formato(R"(^El juego se ha cerrado con un error \((-?\d+)\)\. Registro: )");
+            const auto cierre = formato.match(mensajeMotor);
+            if (cierre.hasMatch()) {
+                codigoJuego = cierre.captured(1).toInt();
+                registroJuego = datos.value("registro").toString();
+            }
+        }
     }
     actualizar();
 }
@@ -425,22 +731,25 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         return;
     }
 
-    if (salida == Motor::Salida::NoInicia) {
-        mensaje = texto("No se pudo iniciar el motor. %1", "Could not start the engine. %1").arg(detalleMotor);
-    } else if (salida == Motor::Salida::Protocolo) {
-        mensaje = texto("El motor envió un mensaje inválido o incompleto.", "The engine sent an invalid or incomplete message.");
-    } else if (salida == Motor::Salida::Interrumpida && mensaje.isEmpty()) {
-        mensaje = texto("El motor se cerró inesperadamente. Puedes volver a intentarlo.",
-                        "The engine exited unexpectedly. You can try again.");
-    } else if (salida == Motor::Salida::Normal && pedido && resultado == 130) {
-        aviso = texto("Preparación cancelada. Puedes reanudarla cuando quieras.",
-                      "Preparation cancelled. You can resume it at any time.");
-    } else if (salida == Motor::Salida::Normal && resultado != 0 && mensaje.isEmpty()) {
-        mensaje = texto("La operación terminó con el código %1.", "The operation ended with code %1.").arg(resultado);
+    if (!codigoJuego) {
+        if (salida == Motor::Salida::NoInicia) {
+            fallo = Fallo::Motor;
+            mensajeMotor = detalleMotor;
+        } else if (salida == Motor::Salida::Protocolo) {
+            fallo = Fallo::Protocolo;
+        } else if (salida == Motor::Salida::Interrumpida && mensajeMotor.isEmpty()) {
+            fallo = Fallo::Interrupcion;
+        } else if (salida == Motor::Salida::Normal && pedido && resultado == 130) {
+            cancelada = true;
+        } else if (salida == Motor::Salida::Normal && resultado != 0 && mensajeMotor.isEmpty()) {
+            fallo = Fallo::Operacion;
+        }
     }
 
-    if (operacion == "requisitos")
+    if (operacion == "requisitos") {
         comprobado = salida == Motor::Salida::Normal && resultado == 0;
+        actualizarRequisitos();
+    }
     if ((operacion == "preparar" || operacion == "jugar") &&
         (salida == Motor::Salida::Protocolo || salida == Motor::Salida::Interrumpida)) {
         iniciar("estado");
@@ -458,7 +767,6 @@ void Ventana::cancelar()
     if (accion.isEmpty() || cancelando)
         return;
     cancelando = true;
-    detalle->setText(texto("Guardando las etapas terminadas…", "Keeping the completed steps…"));
     avance->setRange(0, 0);
     actualizar();
     motor.cancelar();

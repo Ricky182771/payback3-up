@@ -73,12 +73,27 @@ int main(int argc, char **argv)
         return fin(0);
     if (operacion == "requisitos") {
         enviar("estado", estado());
-        for (const auto &id : {"cpu", "gpu", "herramientas", "ram", "disco"})
-            enviar("requisito", {{"id", id}, {"ok", true}, {"detalle", "Prueba"}});
+        const bool cpu = modo != "falta";
+        enviar("requisito", {{"id", "cpu"}, {"ok", cpu}, {"detalle", cpu ? "x86-64 con AVX2 y FMA."
+                                                                        : "Hace falta una CPU x86-64 con AVX2 y FMA."}});
+        enviar("requisito", {{"id", "gpu"}, {"ok", true}, {"detalle", "Vulkan 1.3 · BC7 disponible."}});
+        enviar("requisito", {{"id", "herramientas"}, {"ok", true}, {"detalle", "clang y lld disponibles."}});
+        enviar("requisito", {{"id", "ram"}, {"ok", true}, {"detalle", "6.5 GiB instalados. Se recomiendan 8 GiB."}});
+        enviar("plan", {{"detalle", "3 de 8 hilos de CPU para compilar. Hay 4096 MiB de RAM disponibles. "
+                                   "El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema. "
+                                   "En equipos de hasta 8 GiB se usan como máximo 3 tareas."}});
+        enviar("requisito", {{"id", "disco"}, {"ok", true}, {"detalle", "32.0 GiB libres para datos y caché. Se recomiendan 3 GiB libres."}});
         return fin(0);
     }
     if (operacion == "jugar") {
         guardar(home + "/jugo", "1");
+        if (modo == "cierre-juego") {
+            guardar(ficheroLog, "Diagnóstico simulado");
+            enviar("error", {{"detalle", QString("El juego se ha cerrado con un error (-11). Registro: %1\n\nDiagnóstico simulado")
+                                            .arg(ficheroLog)},
+                             {"registro", ficheroLog}});
+            return fin(1);
+        }
         if (modo == "jugando")
             std::this_thread::sleep_for(std::chrono::milliseconds(600));
         return fin(hecho == etapas.size() ? 0 : 1);
