@@ -32,11 +32,12 @@ def emitir(tipo, **datos):
 
 def estado(motor):
     fase, version = motor.estado_instalacion()
-    ruta = motor.importacion_pendiente().get("ruta")
+    importacion = motor.importacion_pendiente()
+    ruta = importacion.get("ruta")
     previo = motor.leer_json(os.path.join(motor.ESTADO, "ultimo-fallo.json"))
     registro = previo.get("registro")
     return {"fase": fase, "version": version, "admitidas": list(motor.versiones_admitidas()),
-            "port": motor.VERSION_PORT, "ruta": ruta,
+            "port": motor.VERSION_PORT, "ruta": ruta, "adb": importacion.get("origen") == "adb",
             "registro": registro if isinstance(registro, str) and os.path.isfile(registro) else None}
 
 
@@ -261,7 +262,7 @@ MANTENIMIENTO = ("mantenimiento-listar", "mantenimiento-carpeta", "mantenimiento
 ACCESOS = ("accesos-estado", "accesos-crear", "accesos-quitar")
 CON_PETICION = ("mantenimiento-carpeta", "mantenimiento-restaurar", "mantenimiento-plan", "mantenimiento-aplicar",
                 "accesos-crear", "accesos-quitar")
-GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS)
+GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS, "adb-importar")
 
 
 def ejecutar(motor, ui, accion, ruta, pedido):
@@ -276,6 +277,9 @@ def ejecutar(motor, ui, accion, ruta, pedido):
     elif accion in ACCESOS:
         import accesos
         emitir("accesos", **accesos.gestionar(motor, accion, pedido.get("destino", "")))
+    elif accion == "adb-importar":
+        import importar_adb
+        importar_adb.importar(motor, ui)
     elif accion == "requisitos":
         emitir("estado", **estado(motor))
         requisitos(motor, ui, ruta)

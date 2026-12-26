@@ -17,6 +17,7 @@ class QLabel;
 class QAction;
 class QProgressBar;
 class QPushButton;
+class QScrollArea;
 class QToolButton;
 
 class Ventana : public QWidget {
@@ -75,12 +76,14 @@ private:
     QString ultimaCarpeta;
     Fallo fallo = Fallo::Ninguno;
     QString mensajeMotor;
+    QString idError;
     QString planMotor;
     QString registro;
     QString registroJuego;
     std::optional<int> codigoJuego;
     int resultado = -1;
     bool cancelada = false;
+    bool importacionCancelada = false;
     bool comprobado = false;
     bool cancelando = false;
     bool cerrando = false;
@@ -106,11 +109,14 @@ private:
     QToolButton *detallesPlan;
     QLabel *impedimento;
     QProgressBar *avance;
+    QScrollArea *scroll;
     QPushButton *archivo;
     QPushButton *carpeta;
+    QPushButton *telefono;
     QToolButton *cambiarApk;
     QAction *cambiarArchivo;
     QAction *cambiarCarpeta;
+    QAction *cambiarTelefono;
     QPushButton *configuracion;
     QPushButton *mantenimiento;
     QPushButton *comprobar;

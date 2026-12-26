@@ -47,7 +47,7 @@ An x86-64 CPU with AVX2 and FMA and a GPU with Vulkan and BC7 textures.
 
 ```sh
 sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
-  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers android-tools \
+  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers \
   libvorbis-devel opusfile-devel taglib-devel
 ```
 
@@ -78,6 +78,9 @@ take from the same RAM. Keep about 3 GB of disk space free for the whole process
 ## Getting the game files
 
 Use your own copy, installed from the Play Store. The game is split into several APK files and you need all of them.
+In the Linux launcher, use **Import from phone** to copy and verify the APKs over USB. ADB is optional. Install the
+package named **android-tools** on Fedora or **adb** on Debian and Ubuntu through your package manager.
+The launcher saves verified APKs in its data directory under the XDG data home.
 
 On the phone, enable *Developer options* (tap *Build number* seven times) and *USB debugging*, connect the cable and accept the prompt. Then, on the PC (Git Bash or any shell with `adb`):
 

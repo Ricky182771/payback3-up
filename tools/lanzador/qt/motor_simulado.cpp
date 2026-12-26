@@ -60,6 +60,7 @@ int main(int argc, char **argv)
         const auto fase = hecho == etapas.size() ? "lista" : ruta.isEmpty() ? "sin_apk" : "pendiente";
         return QJsonObject{{"fase", fase}, {"version", "3.0.5"}, {"admitidas", QJsonArray{"3.0.5"}},
                            {"ruta", hecho == etapas.size() ? QString() : ruta},
+                           {"adb", QFile::exists(home + "/adb")},
                            {"registro", QFile::exists(ficheroLog) ? ficheroLog : QString()}};
     };
     const auto fin = [&](int codigo) {
@@ -175,7 +176,22 @@ int main(int argc, char **argv)
         enviar("requisito", {{"id", "disco"}, {"ok", modo != "disco-lleno"}, {"aviso", modo == "disco-justo"},
                             {"faltantes", modo == "disco-lleno" ?
                                 QJsonArray{QJsonObject{{"destino", "datos y caché"}, {"mib", 320}}} : QJsonArray()},
-                            {"detalle", "GiB libres para datos y caché. Se recomiendan 3 GiB libres."}});
+                            {"detalle", (modo == "disco-lleno" ? "0.6" : modo == "disco-justo" ? "1.8" : "32.0") +
+                                QString(" GiB libres para datos y caché. Se recomiendan 3 GiB libres.")}});
+        return fin(0);
+    }
+    if (operacion == "adb-importar") {
+        enviar("etapa", {{"id", "adb-detectar"}, {"detalle", "Buscando el teléfono"}});
+        if (modo == "adb-sin-adb") {
+            enviar("error", {{"id", "adb_sin_adb"}, {"detalle", "Instala ADB para importar por USB."}});
+            return fin(1);
+        }
+        enviar("progreso", {{"id", "adb-copiar"}, {"detalle", "1 / 3 APK"}, {"hecho", 1}, {"total", 3}});
+        if (modo == "adb-cancelar")
+            return fin(std::cin.get() == EOF ? 130 : 1);
+        ruta = "/datos-de-prueba/APK importados";
+        guardar(ficheroRuta, ruta.toUtf8());
+        guardar(home + "/adb", "1");
         return fin(0);
     }
     if (operacion == "jugar") {

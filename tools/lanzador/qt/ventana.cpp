@@ -198,8 +198,11 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
 
     archivo = new QPushButton;
     carpeta = new QPushButton;
+    telefono = new QPushButton;
+    telefono->setObjectName("importarTelefono");
     connect(archivo, &QPushButton::clicked, this, [this] { elegir(false); });
     connect(carpeta, &QPushButton::clicked, this, [this] { elegir(true); });
+    connect(telefono, &QPushButton::clicked, this, [this] { iniciar("adb-importar"); });
     cambiarApk = new QToolButton;
     cambiarApk->setObjectName("cambiarApk");
     cambiarApk->setAutoRaise(true);
@@ -207,14 +210,19 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     auto *tiposApk = new QMenu(cambiarApk);
     cambiarArchivo = tiposApk->addAction(QString());
     cambiarCarpeta = tiposApk->addAction(QString());
+    cambiarTelefono = tiposApk->addAction(QString());
     connect(cambiarArchivo, &QAction::triggered, this, [this] { elegir(false); });
     connect(cambiarCarpeta, &QAction::triggered, this, [this] { elegir(true); });
+    connect(cambiarTelefono, &QAction::triggered, this, [this] { iniciar("adb-importar"); });
     cambiarApk->setMenu(tiposApk);
     auto *importacion = new QHBoxLayout;
     importacion->addWidget(archivo);
     importacion->addWidget(carpeta);
     importacion->addWidget(cambiarApk);
     importacion->addStretch();
+    auto *origen = new QVBoxLayout;
+    origen->addLayout(importacion);
+    origen->addWidget(telefono, 0, Qt::AlignLeft);
 
     nota = etiqueta();
     nota->setObjectName("aviso");
@@ -278,7 +286,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     for (auto *widget : {titulo, detalle, seleccion})
         contenido->addWidget(widget);
     contenido->addWidget(avance);
-    contenido->addLayout(importacion);
+    contenido->addLayout(origen);
     contenido->addWidget(nota);
     contenido->addWidget(error);
     contenido->addWidget(detallesFallo, 0, Qt::AlignLeft);
@@ -286,7 +294,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     contenido->addSpacing(6);
     contenido->addWidget(grupoRequisitos);
     contenido->addStretch();
-    auto *scroll = new QScrollArea;
+    scroll = new QScrollArea;
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     scroll->setWidget(cuerpo);
@@ -335,6 +343,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     herramientas->addWidget(verRegistro);
     herramientas->addStretch();
     pie->addWidget(detener);
+    pie->addStretch();
     pie->addWidget(impedimento, 1);
     pie->addWidget(principal);
 
@@ -366,7 +375,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     marco->addWidget(panel, 1);
     marco->addStretch(0);
 
-    QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, cambiarApk, error, detallesFallo, datosFallo,
+    QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, telefono, cambiarApk, error, detallesFallo, datosFallo,
                           abrirCarpetaRegistro, detallesPlan, comprobar, configuracion, mantenimiento, verRegistro, detener, principal};
     for (size_t i = 1; i < std::size(ordenTab); ++i)
         setTabOrder(ordenTab[i - 1], ordenTab[i]);
@@ -409,9 +418,11 @@ void Ventana::retraducir()
     avance->setAccessibleName(texto("Avance de la preparación", "Preparation progress"));
     archivo->setText(texto("Elegir &archivo…", "Choose &file…"));
     carpeta->setText(texto("Elegir ca&rpeta…", "Choose f&older…"));
+    telefono->setText(texto("Importar del teléfono…", "Import from phone…"));
     cambiarApk->setText(texto("Cambiar APK…", "Change APK…"));
     cambiarArchivo->setText(texto("Elegir archivo…", "Choose file…"));
     cambiarCarpeta->setText(texto("Elegir carpeta…", "Choose folder…"));
+    cambiarTelefono->setText(telefono->text());
     configuracion->setText(texto("Con&figuración…", "&Settings…"));
     mantenimiento->setText(texto("&Mantenimiento…", "&Maintenance…"));
     grupoRequisitos->setTitle(texto("Requisitos del equipo", "System requirements"));
@@ -511,6 +522,8 @@ void Ventana::actualizarRequisitos()
 
 QString Ventana::textoActividad() const
 {
+    if (cancelando && accion == "adb-importar")
+        return texto("Eliminando la copia temporal…", "Discarding the temporary copy…");
     if (cancelando)
         return texto("Guardando las etapas terminadas…", "Keeping the completed steps…");
     if (actividad.isEmpty())
@@ -531,6 +544,8 @@ QString Ventana::textoActividad() const
         {"enlazar", texto("Enlazando el juego…", "Linking the game…")},
         {"texturas", texto("Convirtiendo texturas a BC7…", "Converting textures to BC7…")},
         {"jugar", texto("Abriendo el juego…", "Starting the game…")},
+        {"adb-detectar", texto("Buscando el teléfono con ADB…", "Looking for the phone with ADB…")},
+        {"adb-copiar", texto("Copiando y verificando los APK del teléfono…", "Copying and verifying the phone APKs…")},
     };
     return etapas.value(actividad.value("id").toString(), detalleMotor);
 }
@@ -550,6 +565,21 @@ QString Ventana::textoError() const
     case Fallo::Operacion:
         return texto("La operación terminó con el código %1.", "The operation ended with code %1.").arg(resultado);
     case Fallo::Ninguno:
+        if (!espanol && idError.startsWith("adb_")) {
+            static const QHash<QString, QString> mensajes{
+                {"adb_sin_adb", "Install ADB for USB import. The package is android-tools on Fedora or adb on Debian and Ubuntu."},
+                {"adb_sin_telefono", "Connect your phone by USB and enable USB debugging."},
+                {"adb_varios", "Multiple ADB devices are connected. Leave only the phone you want to use connected."},
+                {"adb_sin_autorizar", "Unlock your phone and approve the USB debugging request."},
+                {"adb_no_disponible", "ADB found a device that is unavailable. Check the connection and USB permissions."},
+                {"adb_sin_juego", "Payback 3 is not installed on the phone."},
+                {"adb_version", "The version installed on the phone is unsupported by this port."},
+                {"adb_partes", "The APK set is incomplete or does not match the supported version. Import again."},
+                {"adb_desconexion", "Lost communication with the phone or ADB. Check the USB cable and try again."},
+                {"adb_servidor", "The local ADB server is unavailable or outdated. Check Android Platform Tools."},
+            };
+            return mensajes.value(idError, mensajeMotor);
+        }
         return mensajeMotor;
     }
     return {};
@@ -559,9 +589,11 @@ void Ventana::limpiarAvisos()
 {
     fallo = Fallo::Ninguno;
     mensajeMotor.clear();
+    idError.clear();
     registroJuego.clear();
     codigoJuego.reset();
     cancelada = false;
+    importacionCancelada = false;
     detallesFallo->setChecked(false);
 }
 
@@ -571,12 +603,18 @@ void Ventana::actualizar()
     const auto ruta = rutaNueva.isEmpty() ? estado.value("ruta").toString() : rutaNueva;
     const bool reposo = accion.isEmpty();
     const bool preparando = accion == "preparar";
+    const bool importando = accion == "adb-importar";
+    const bool operacionCancelable = preparando || importando;
     const bool lista = fase == "lista" && rutaNueva.isEmpty();
     const bool continuar = fase == "pendiente" && rutaNueva.isEmpty();
+    const bool desdeTelefono = continuar && estado.value("adb").toBool();
 
     if (preparando) {
         titulo->setText(cancelando ? texto("Cancelando preparación…", "Cancelling preparation…")
                                    : texto("Preparando el juego", "Preparing the game"));
+    } else if (importando) {
+        titulo->setText(cancelando ? texto("Cancelando importación…", "Cancelling import…")
+                                   : texto("Importando del teléfono", "Importing from phone"));
     } else if (accion == "requisitos") {
         titulo->setText(texto("Comprobando el equipo…", "Checking your system…"));
     } else if (accion == "jugar") {
@@ -586,6 +624,9 @@ void Ventana::actualizar()
             titulo->setText(texto("Listo para jugar", "Ready to play"));
             detalle->setText(texto("Payback 3 %1 está preparado en este equipo.", "Payback 3 %1 is ready on this computer.")
                                  .arg(estado.value("version").toString()));
+        } else if (desdeTelefono) {
+            titulo->setText(texto("APK del teléfono importados", "Phone APKs imported"));
+            detalle->setText(texto("Prepara el juego con la copia verificada.", "Prepare the game from the verified copy."));
         } else if (continuar) {
             titulo->setText(texto("Preparación pendiente", "Preparation pending"));
             detalle->setText(texto("Reanuda la preparación desde el último paso guardado.", "Resume preparation from the last saved step."));
@@ -623,11 +664,14 @@ void Ventana::actualizar()
     }
     detallesFallo->setVisible(cierreJuego);
     panelFallo->setVisible(cierreJuego && detallesFallo->isChecked());
-    nota->setText(texto("Preparación cancelada. Puedes reanudarla cuando quieras.",
-                       "Preparation cancelled. You can resume it at any time."));
-    nota->setVisible(cancelada);
+    nota->setText(importacionCancelada ? texto("Importación cancelada.", "Import cancelled.") :
+        texto("Preparación cancelada. Puedes reanudarla cuando quieras.",
+              "Preparation cancelled. You can resume it at any time."));
+    nota->setVisible(cancelada || importacionCancelada);
     archivo->setEnabled(reposo);
     carpeta->setEnabled(reposo);
+    telefono->setEnabled(reposo);
+    telefono->setVisible(!lista);
     archivo->setVisible(!lista);
     carpeta->setVisible(!lista);
     cambiarApk->setVisible(lista);
@@ -635,11 +679,11 @@ void Ventana::actualizar()
     configuracion->setEnabled(reposo);
     mantenimiento->setEnabled(reposo);
     comprobar->setEnabled(reposo);
-    avance->setVisible(preparando);
-    detener->setVisible(preparando);
-    detener->setEnabled(preparando && !cancelando);
+    avance->setVisible(operacionCancelable);
+    detener->setVisible(operacionCancelable);
+    detener->setEnabled(operacionCancelable && !cancelando);
     verRegistro->setVisible(!registro.isEmpty());
-    principal->setText(lista ? texto("&Jugar", "&Play") : continuar ? texto("&Reanudar", "&Resume") : texto("&Preparar", "&Prepare"));
+    principal->setText(lista ? texto("&Jugar", "&Play") : continuar && !desdeTelefono ? texto("&Reanudar", "&Resume") : texto("&Preparar", "&Prepare"));
     const bool cpuIncompatible = requisitos["cpu"].estado == EstadoRequisito::Falta;
     QStringList faltantes;
     for (const auto &[id, es, en] : filasRequisitos) {
@@ -662,8 +706,17 @@ void Ventana::actualizar()
             motivos << texto("Vuelve a comprobar los requisitos.", "Check the requirements again.");
         if (cpuIncompatible)
             motivos << texto("Procesador no compatible.", "Unsupported processor.");
-        if (comprobado && !faltantes.isEmpty() && !cpuIncompatible)
-            motivos << texto("Falta resolver: %1.", "Resolve: %1.").arg(faltantes.join(", "));
+        if (comprobado && !faltantes.isEmpty() && !cpuIncompatible) {
+            if (!lista && !faltantesDisco.isEmpty()) {
+                const auto mib = faltantesDisco.first().toObject().value("mib").toInteger();
+                motivos << (faltantesDisco.size() == 1 ?
+                    texto("Faltan %1 MiB libres.", "%1 MiB more space required.").arg(mib) :
+                    texto("Falta espacio en los discos.", "More disk space required."));
+                faltantes.removeAll(texto("Disco", "Disk"));
+            }
+            if (!faltantes.isEmpty())
+                motivos << texto("Falta resolver: %1.", "Resolve: %1.").arg(faltantes.join(", "));
+        }
         if (faltaRuta)
             motivos << texto("Elige un archivo o una carpeta de APK.", "Choose an APK file or folder.");
     }
@@ -728,8 +781,10 @@ void Ventana::iniciar(const QString &operacion, const QString &ruta)
     }
     avance->setRange(0, 0);
     actualizar();
-    if (accion == "preparar")
+    if (accion == "preparar" || accion == "adb-importar") {
         detener->setFocus();
+        scroll->ensureWidgetVisible(titulo, 0, 0);
+    }
     motor.iniciar(accion, ruta);
 }
 
@@ -789,6 +844,7 @@ void Ventana::recibir(const QJsonObject &datos)
         if (!textoMotor.isEmpty())
             actividad = datos;
     } else if (tipo == "error") {
+        idError = id;
         mensajeMotor = textoMotor.section('\n', 0, 0);
         if (accion == "jugar") {
             // El código del juego viene en el diagnóstico. El de «fin» corresponde al motor.
@@ -821,7 +877,8 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         } else if (salida == Motor::Salida::Interrumpida && mensajeMotor.isEmpty()) {
             fallo = Fallo::Interrupcion;
         } else if (salida == Motor::Salida::Normal && pedido && resultado == 130) {
-            cancelada = true;
+            importacionCancelada = operacion == "adb-importar";
+            cancelada = !importacionCancelada;
         } else if (salida == Motor::Salida::Normal && resultado != 0 && mensajeMotor.isEmpty()) {
             fallo = Fallo::Operacion;
         }
@@ -831,7 +888,12 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         comprobado = salida == Motor::Salida::Normal && resultado == 0;
         actualizarRequisitos();
     }
-    if ((operacion == "preparar" || operacion == "jugar") &&
+    if (operacion == "adb-importar" && salida == Motor::Salida::Normal && resultado == 0) {
+        rutaNueva.clear();
+        arrancar();
+        return;
+    }
+    if ((operacion == "preparar" || operacion == "jugar" || operacion == "adb-importar") &&
         (salida == Motor::Salida::Protocolo || salida == Motor::Salida::Interrumpida)) {
         iniciar("estado");
         return;

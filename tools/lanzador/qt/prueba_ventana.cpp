@@ -118,10 +118,11 @@ private slots:
     void espacioEnDisco()
     {
         qputenv("PB3_PRUEBA_MODO", "disco-lleno");
-        Ventana ventana(comando(), home->filePath("entrada"), true);
+        Ventana ventana(comando(), "/datos-de-prueba/entrada", true);
         ventana.show();
         ventana.arrancar();
         auto *principal = ventana.findChild<QPushButton *>("principal");
+        ventana.findChild<QComboBox *>("tema")->setCurrentIndex(1);
         auto *disco = ventana.findChild<QLabel *>("disco");
         auto *comprobar = ventana.findChild<QPushButton *>("comprobar");
         QTRY_VERIFY(comprobar->isEnabled());
@@ -213,7 +214,7 @@ private slots:
         auto *cambiarApk = ventana.findChild<QToolButton *>("cambiarApk");
         QVERIFY(cambiarApk && cambiarApk->isVisible());
         QCOMPARE(cambiarApk->text(), "Cambiar APK…");
-        QCOMPARE(cambiarApk->menu()->actions().size(), 2);
+        QCOMPARE(cambiarApk->menu()->actions().size(), 3);
         principal->click();
         auto *error = ventana.findChild<QLabel *>("error");
         auto *datos = ventana.findChild<QLabel *>("datosFallo");
@@ -306,6 +307,46 @@ private slots:
         QTest::keyClick(principal, Qt::Key_Space);
         QTRY_VERIFY(QFile::exists(home->filePath("jugo")));
         QTRY_VERIFY(principal->isEnabled());
+    }
+
+    void importacionDesdeTelefono()
+    {
+        Ventana ventana(comando(), {}, true);
+        ventana.show();
+        ventana.arrancar();
+        ventana.findChild<QComboBox *>("tema")->setCurrentIndex(1);
+        auto *importar = ventana.findChild<QPushButton *>("importarTelefono");
+        auto *error = ventana.findChild<QLabel *>("error");
+        auto *avance = ventana.findChild<QProgressBar *>("avance");
+        auto *principal = ventana.findChild<QPushButton *>("principal");
+        auto *ajustes = ventana.findChild<QPushButton *>("abrirMantenimiento");
+        const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        QTRY_VERIFY(importar->isEnabled());
+
+        qputenv("PB3_PRUEBA_MODO", "adb-sin-adb");
+        importar->click();
+        QTRY_VERIFY(error->text().contains("Instala ADB"));
+        QVERIFY(error->isVisible());
+        qputenv("PB3_PRUEBA_MODO", "adb-cancelar");
+        importar->click();
+        QTRY_COMPARE(avance->value(), 33);
+        QVERIFY(!principal->isEnabled());
+        QVERIFY(!ajustes->isEnabled());
+        if (!capturas.isEmpty())
+            QVERIFY(ventana.grab().save(QDir(capturas).filePath("importacion-adb-en-curso.png")));
+        QTest::keyClick(&ventana, Qt::Key_Escape);
+        auto *aviso = ventana.findChild<QLabel *>("aviso");
+        QTRY_COMPARE(aviso->text(), "Importación cancelada.");
+        QVERIFY(aviso->isVisible());
+        QVERIFY(ventana.findChild<QLabel *>("seleccion")->text().isEmpty());
+
+        qputenv("PB3_PRUEBA_MODO", "adb-ok");
+        importar->click();
+        QTRY_VERIFY(principal->isEnabled());
+        QCOMPARE(principal->text(), "&Preparar");
+        QCOMPARE(ventana.findChild<QLabel *>("seleccion")->text(), "/datos-de-prueba/APK importados");
+        if (!capturas.isEmpty())
+            QVERIFY(ventana.grab().save(QDir(capturas).filePath("importacion-adb-lista.png")));
     }
 
     void errorConRegistro()
@@ -403,7 +444,7 @@ private slots:
         dialogo->selectFile(ruta);
         QTRY_VERIFY(QMetaObject::invokeMethod(dialogo, "accept"));
         QTRY_COMPARE(ventana.findChild<QLabel *>("seleccion")->text(), ruta);
-        QVERIFY(ventana.findChild<QPushButton *>("principal")->isEnabled());
+        QTRY_VERIFY(ventana.findChild<QPushButton *>("principal")->isEnabled());
     }
 
     void configuracion()
