@@ -560,6 +560,7 @@ struct Controls {
     Mode mode = NONE;
     float x = 0, y = 0, pedal = 0, up = 0;   // y: -1 adelante;  pedal: 1 acelera
     bool fire = false, aim = false;          // aim: además orienta al jugador hacia la cámara
+    bool vehicle_fire = false;
     float yaw = 0, pitch = 0;                // giro de la cámara, en 1/16 de grado
     bool foot_release = false, released = false;
 } g_c;
@@ -672,7 +673,10 @@ bool ctl_begin(rt::Ctx* c) {
             n.fire = false;
         }
         if (busy) n.fire = aim = false;
-        n.aim = (n.fire || aim) && (foot || n.mode == STICK || (ask(c, g::fnCanShoot, type) & 0xff));
+        if (n.fire || aim) {
+            n.vehicle_fire = !foot && (ask(c, g::fnCanShoot, type) & 0xff);
+            n.aim = foot || n.mode == STICK || n.vehicle_fire;
+        }
         wr<int32_t>(g::kScheme, 2);   // los otros esquemas reparten distinto los toques; aquí solo estorban
     }
     g_mouse_x = g_mouse_y = 0;
@@ -879,7 +883,7 @@ uint32_t weapon_button(uint64_t o) {   // con g_in_mu; espera a que salga el arm
 bool ctl_end(rt::Ctx* c) {
     static uint64_t firing_object = 0;
     static ControlContext firing_context = ControlContext::foot;
-    static bool tap_set = false;
+    static bool firing_vehicle = false, tap_set = false;
     static float steer = 0;
     wr<int32_t>(g::kMoveFinger, -1);
     wr<int32_t>(g::kFireFinger, -1);
@@ -907,11 +911,14 @@ bool ctl_end(rt::Ctx* c) {
     if (o && !g_c.foot_release) {
         const bool on_release = g_c.mode == FOOT ? foot_release_weapon(rt::ld<int32_t>(o + g::oWeapon))
                                                   : vehicle_release_weapon(o);
-        if (on_release ? firing_object == o && firing_context == g_context && !g_c.fire : g_c.fire)
-            b |= g_c.mode == DRIVE && g_c.aim ? 0x400000 : 0x2000;
+        if (on_release ? firing_object == o && firing_context == g_context && !g_c.fire : g_c.fire) {
+            // El lector táctil elige el bit por el tipo del objeto controlado, también al soltar.
+            b |= (on_release ? firing_vehicle : g_c.vehicle_fire) ? 0x400000 : 0x2000;
+        }
     }
     firing_object = !g_c.foot_release && g_c.fire ? o : 0;
     firing_context = g_context;
+    firing_vehicle = g_c.vehicle_fire;
     b |= weapon_button(o);
     if (g_trade && pressed("interactuar")) wr<uint64_t>(g::kTrade, 0);   // la misma tecla abre y cierra el panel
     if (pressed("mapa")) wr<uint8_t>(g::kOpenMap, 1);
