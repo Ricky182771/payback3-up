@@ -87,6 +87,17 @@ set(GEN_ROOT ${CMAKE_SOURCE_DIR}/generated/${TARGET})
 set(GEN_COMUN ${CMAKE_SOURCE_DIR}/generated/comun)
 set(GEN_DIR ${GEN_ROOT}/recomp)
 
+if(SDL3_FOUND)
+  add_library(port_config STATIC tools/run/config.cpp)
+  target_compile_definitions(port_config PRIVATE PB3_CONFIG_VERSION="${TARGET}")
+  target_link_libraries(port_config PUBLIC ${SDL3_TARGET})
+  if(WIN32)
+    target_include_directories(port_config PRIVATE runtime)
+  endif()
+  add_executable(pb3_config tools/run/config_cli.cpp)
+  target_link_libraries(pb3_config PRIVATE port_config)
+endif()
+
 # Opciones para el código traducido:
 #  -ffp-contract=off  : el compilador NO puede fusionar a*b+c por su cuenta (bit-exactitud);
 #                       las FMA del ARM se emiten explícitamente con std::fma.
@@ -103,6 +114,9 @@ set(RT_SRCS runtime/loader.cpp runtime/shims.cpp runtime/threads.cpp runtime/for
 if(WIN32)
   # Capa POSIX compartida por runtime y por las herramientas (bc7cache usa kill/fsync, etc.).
   add_library(wincompat STATIC runtime/win/win_posix.cpp)
+endif()
+if(TARGET port_config AND WIN32)
+  target_link_libraries(port_config PRIVATE wincompat)
 endif()
 set(RT_INC runtime tools/common ${GEN_ROOT} ${GEN_ROOT}/m3)   # target.hpp; m3: java_target.inc
 add_library(rt STATIC ${RT_SRCS})
@@ -336,16 +350,16 @@ if(EXISTS ${FULL_TABLE})
   add_library(user_radio STATIC tools/run/radio/decoder.cpp tools/run/radio/library.cpp tools/run/radio/player.cpp)
   target_include_directories(user_radio SYSTEM PRIVATE ${TERCEROS}/dr_libs)
   target_link_libraries(user_radio PRIVATE Threads::Threads ${SDL3_TARGET} ${RADIO_LINK})
-  add_executable(pb3_m4 tools/run/pb3_m4.cpp tools/run/config.cpp tools/run/input.cpp tools/run/audio.cpp tools/run/photo.cpp)
-  target_link_libraries(pb3_m4 PRIVATE pb3 bc7conv user_radio ${SDL3_TARGET} ${PNG_TARGET})
+  add_executable(pb3_m4 tools/run/pb3_m4.cpp tools/run/input.cpp tools/run/audio.cpp tools/run/photo.cpp)
+  target_link_libraries(pb3_m4 PRIVATE pb3 bc7conv user_radio port_config ${SDL3_TARGET} ${PNG_TARGET})
     list(APPEND FULL_EXES pb3_m4)
     # M8: pb3_cache va en el paquete, así que enlaza con libpb3.so (la del usuario) y no con guest_lzma: no lleva código del juego.
     add_executable(pb3_cache tools/bc7/pb3_cache.cpp tools/bc7/amct.cpp)
     target_link_libraries(pb3_cache PRIVATE bc7conv pb3)
     list(APPEND FULL_EXES pb3_cache)
-    add_executable(test_config tests/test_config.cpp tools/run/config.cpp)
+    add_executable(test_config tests/test_config.cpp)
     target_include_directories(test_config PRIVATE tools/run)
-    target_link_libraries(test_config PRIVATE pb3 ${SDL3_TARGET})
+    target_link_libraries(test_config PRIVATE port_config)
     add_executable(test_photo tests/test_photo.cpp tools/run/photo.cpp)
     target_include_directories(test_photo PRIVATE tools/run)
     target_link_libraries(test_photo PRIVATE pb3 ${SDL3_TARGET} ${PNG_TARGET})

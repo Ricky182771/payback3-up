@@ -25,25 +25,25 @@ constexpr int kMinScale = 20, kMaxScale = 250;      // [interfaz], en %
 inline constexpr std::array<uint32_t, 8> kRenderHeights{480, 540, 720, 900, 1080, 1440, 1800, 2160};
 struct Config {
     using Bindings = std::map<std::string, std::vector<std::string>, std::less<>>;
-    int width = 1280, height = 720, dpi = 0;   // dpi 0: el del perfil de la resolución
-    float render_scale = 1.0f;
+    int width{}, height{}, dpi{};   // dpi 0: el del perfil de la resolución
+    float render_scale{};
     uint32_t render_height = 0;
-    bool render_configured = true;
-    int screen = WINDOWED;
-    bool pause_on_focus_loss = true;
-    bool audio = true;
+    bool render_configured{};
+    int screen{};
+    bool pause_on_focus_loss{};
+    bool audio{};
     radio::Settings radio;
-    float mouse_speed = 1;
-    bool mouse_invert = false;
-    int wheel_step = 40;                       // [raton] rueda: desplazamiento de una lista por paso de rueda, en dp
-    int hud_scale = 70, help_scale = 70, minimap_scale = 70;   // [interfaz], en % del tamaño que elige el juego
-    bool minimal_hud = false;
-    std::string locale = "en_US";
-    std::string quality = "menu";              // ajustes gráficos al arrancar
-    int mem_mb = 3906, gpu_mb = 2600;
-    std::string cached = "all";                // PB3_VK_CACHED (vk_mem.inc)
-    std::string textures = "bc7";              // PB3_TEXTURAS (vk_tex.inc)
-    std::string gpu_device = "auto";
+    float mouse_speed{};
+    bool mouse_invert{};
+    int wheel_step{};                       // [raton] rueda: desplazamiento de una lista por paso de rueda, en dp
+    int hud_scale{}, help_scale{}, minimap_scale{};   // [interfaz], en % del tamaño que elige el juego
+    bool minimal_hud{};
+    std::string locale;
+    std::string quality;              // ajustes gráficos al arrancar
+    int mem_mb{}, gpu_mb{};
+    std::string cached;                // PB3_VK_CACHED (vk_mem.inc)
+    std::string textures;              // PB3_TEXTURAS (vk_tex.inc)
+    std::string gpu_device;
     Bindings keys, pad;                         // secciones originales de port.toml
     std::array<std::array<Bindings, 2>, kContextCount> controls;   // por contexto: teclado y ratón, mando
     const std::vector<std::string>& bindings(ControlContext context, bool key, std::string_view action) const;
@@ -57,9 +57,12 @@ struct RenderPlan {
 };
 RenderPlan render_plan(uint32_t width, uint32_t height, uint32_t fixed_height, float scale);
 // Subconjunto de TOML: [sección], clave = "texto" | entero | true/false | ["a", "b"], y #. Lanza
-// std::runtime_error con la línea si algo no se entiende o la clave no existe. Las escalas de [interfaz] fuera de
+// std::runtime_error si hay valores inválidos. Las claves desconocidas se conservan. Las escalas de [interfaz] fuera de
 // kMinScale..kMaxScale se recortan, con un aviso en el registro.
 Config parse_config(const std::string& text);
+std::string config_defaults();
+std::string config_model(const std::string& text);   // JSON: esquema y valores efectivos
+std::string config_edit(const std::string& text, const std::string& patch);   // cambios TOML, validados
 // Lee el fichero (lo crea con los valores por defecto, comentados, si no existe) y pone las variables
 // PB3_* que correspondan sin pisar las que ya estén en el entorno. path vacío o /dev/null: valores por defecto.
 Config load_config(const std::string& path);

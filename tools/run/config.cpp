@@ -1,241 +1,59 @@
-// config.cpp — ~/.config/payback3/port.toml (M5, tarea 6). Cada opción está explicada en kDefault, que es
-// también el fichero que se crea la primera vez.
+// Configuración del port y modelo que publica el motor del lanzador.
 #include <sys/stat.h>
 #ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
 #include <windows.h>
 #endif
 
 #include <algorithm>
-#include <cctype>
-#include <climits>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <stdexcept>
-#include <string_view>
+#include <type_traits>
 #include <utility>
 
-#include "android/android.hpp"
 #include "host.hpp"
-#include "target.hpp"
 
 namespace host {
 const char* const kScreenNames[3] = {"ventana", "completa", "sin_bordes"};
 namespace {
 
-const char kDefault[] = R"(# Payback 3 recompilado: configuración del port. Lo que falte vale lo que se ve aquí.
-
-[ventana]
-ancho = 1280                # tamaño de la ventana en píxeles
-alto = 720
-escala_render = 1.0         # de 0.5 a 2.0. Con 1.0 el juego conserva su resolución dinámica habitual
-# resolucion_render = "auto" # auto, 480p, 540p, 720p, 900p, 1080p, 1440p, 1800p, 2160p o personalizada
-                            # si falta o es "personalizada", se usa escala_render
-render_configurada = true   # la elección de Opciones > Gráficos: true usa el preset, false usa la resolución normal
-modo = "ventana"            # "ventana", "completa" (a ancho x alto, ampliada al monitor) o "sin_bordes" (a la resolución
-                            # del monitor). También en Opciones > Gráficos
-dpi = 0                     # 0: el que corresponde a la resolución (720p -> 320, 1080p -> 480); cambia el tamaño de toda
-                            # la interfaz, menús incluidos. Para el HUD, mejor [interfaz]
-pausa_sin_foco = true       # pausa el juego y calla el sonido al cambiar de ventana
-
-# Tamaños en % del que elige el juego para un teléfono, de 20 a 250. También en Opciones > Controles.
-[interfaz]
-hud_escala = 70             # lo que hay en pantalla durante la partida, con las etiquetas de las teclas
-ayuda_escala = 70           # el panel de controles (F1)
-minimapa_escala = 70        # el minimapa, aparte del resto del HUD
-hud_minimo = false          # true: sin el botón de pausa ni los del vehículo (salir, sirena, radio, luces...); las teclas siguen
-
-[juego]
-version = "auto"            # con varias versiones del juego preparadas, cuál abre scripts/jugar.sh, p. ej. "3.0.5"; "auto" = la
-                            # del .so que se le dé o, sin él, la más nueva
-idioma = "en_US"            # idioma y país que ve el juego, p. ej. "es_MX"
-calidad = "menu"            # gráficos al arrancar: "menu" = lo elegido en Opciones > Gráficos (lo guarda el juego),
-                            # "auto" = el juego los baja si no llega a los fps pedidos, "alta" o "baja" = fijos
-memoria_mb = 3906           # MemTotal que ve el juego. < 4096: su modo de poca memoria; < 3235: se niega a arrancar.
-                            # Con 4096 o más carga las texturas al doble de resolución: 1 GB más de GPU con "bc7" y más de
-                            # 3,9 GB con "astc_emulado" (no cabe en 6 GB). A 1280x720 no se nota.
-
-[gpu]
-dispositivo = "auto"       # auto: prefiere GPU dedicada; también nombre exacto, UUID o "software" (Linux)
-texturas = "bc7"            # la GPU de PC no lee las texturas ASTC del juego: "bc7" las convierte (caché en ~/.cache/payback3),
-                            # "astc_emulado" lo deja al driver (1 GB más de GPU), "rgba8" sin comprimir (depuración)
-limite_mb = 2600            # el juego recibe "sin memoria" al pasar de aquí; protege al escritorio. Con "bc7" usa unos 900
-memoria_cpu = "all"         # memoria que la CPU ve con caché: "0" como la elige el juego, "read" solo la que lee, "all"
-
-[audio]
-activado = true
-
-[radio]
-fuente = "juego"
-volumen = 100
-carpeta = ""               # vacía: carpeta Música del sistema
-incluir_subcarpetas = true
-orden = "alfabetico"       # o "aleatorio"
-carpetas_estaciones = []
-nombres_estaciones = []    # en el mismo orden, vacío: nombre de la carpeta
-
-[raton]
-sensibilidad = 1.0          # giro de la cámara: 1.0 son 360 grados cada 5760 puntos del ratón
-invertir_y = false
-rueda = 40                  # con una lista abierta (AIR DROP, BUY AMMO), lo que la desplaza cada paso de la rueda, en puntos
-                            # de la interfaz (a 720p, 2 píxeles cada uno), de 10 a 400
-
-# Teclas por su posición en un teclado US (nombres de SDL: "W", "Space", "Left Shift", "Up"...), botones del
-# ratón ("Mouse Left", "Mouse Right", "Mouse Middle", "Mouse X1", "Mouse X2") y rueda ("Wheel Up", "Wheel Down").
-# Jugando, el ratón mueve la cámara; en los menús es el puntero.
-# [teclas] y [mando] dan la base. Las secciones .a_pie, .terrestre, .aeronave, .foto y .pausa
-# pueden cambiar una acción en ese contexto. Por ejemplo, [teclas.terrestre] con frenar = ["Space"].
-# En aeronaves, subir hereda saltar. A pie, el mando suma los valores de acelerar a disparar
-# y de frenar a apuntar, salvo que se indique disparar o apuntar en [mando.a_pie].
-[teclas]
-adelante = ["W"]            # a pie, andar; en vehículo, acelerar
-atras = ["S"]               # en vehículo, frenar y marcha atrás
-izquierda = ["A"]
-derecha = ["D"]
-acelerar = []               # acelerar y frenar en vehículos terrestres
-frenar = []
-disparar = ["Mouse Left", "Left Ctrl"]
-apuntar = ["Mouse Right"]   # apunta sin disparar
-saltar = ["Space"]          # en helicóptero y avión, subir
-bajar = ["Left Shift"]      # en helicóptero y avión, bajar
-entrar = ["E", "Return"]    # subir al vehículo cercano o bajar
-interactuar = ["F"]         # reclutar gente, aceptar eventos y lo demás que sale con un icono en el mundo
-arma = ["Q", "Wheel Down"]  # siguiente arma
-arma_anterior = ["Wheel Up"]
-mapa = ["M"]
-claxon = ["H"]              # claxon o sirena
-radio = ["R"]               # siguiente emisora
-asiento = ["X"]             # cambiar de asiento
-encargo = ["T"]             # trabajo del vehículo (taxi, policía...)
-especial = ["G"]            # segundo botón (otro asiento, intercambio de munición...) o función propia del vehículo
-extra1 = ["1"]              # otros botones que tienen algunos vehículos
-extra2 = ["2"]
-extra3 = ["3"]
-reaparecer = ["Backspace"]  # en las carreras, volver al punto de control (destruye el vehículo)
-pausa = ["Escape"]          # pausa, y volver en los menús
-ayuda = ["F1"]              # enseña u oculta los controles
-solo_mapa = ["Tab"]         # en la pausa: el mapa solo, sin menú (y volver)
-cursor = ["Left Alt"]       # mientras se pulsa, suelta el ratón para usar el puntero durante la partida
-perspectiva = ["V"]         # siguiente vista de la cámara a pie o en vehículo
-camara_izquierda = ["Left"]
-camara_derecha = ["Right"]
-camara_arriba = ["Up"]
-camara_abajo = ["Down"]
-
-# Controles con el modo Foto abierto.
-foto_adelante = ["W"]
-foto_atras = ["S"]
-foto_izquierda = ["A"]
-foto_derecha = ["D"]
-foto_bajar = ["Q"]
-foto_subir = ["E"]
-foto_rapido = ["Left Shift"]
-foto_lento = ["Left Ctrl"]
-foto_mirar_izquierda = []
-foto_mirar_derecha = []
-foto_mirar_arriba = []
-foto_mirar_abajo = []
-foto_zoom_mas = ["Wheel Up"]
-foto_zoom_menos = ["Wheel Down"]
-foto_ajuste_siguiente = ["Tab"]
-foto_ajuste_anterior = []
-foto_ajuste_mas = ["Right"]
-foto_ajuste_menos = ["Left"]
-foto_interfaz = ["H"]
-foto_guardar = ["Return"]
-foto_salir = ["Escape"]
-foto_cursor = ["Left Alt"]
-
-# Botones (a, b, x, y, leftshoulder, dpup, start...), gatillos (lefttrigger, righttrigger) o medio eje (leftx+).
-[mando]
-adelante = ["lefty-"]
-atras = ["lefty+"]
-izquierda = ["leftx-"]
-derecha = ["leftx+"]
-acelerar = ["righttrigger"]
-frenar = ["lefttrigger"]
-disparar = ["rightshoulder"]
-apuntar = []
-saltar = ["a"]
-bajar = ["b"]
-entrar = ["y"]
-interactuar = ["x"]
-arma = ["leftshoulder"]
-arma_anterior = []
-mapa = ["back"]
-claxon = ["leftstick"]
-radio = ["dpdown"]
-asiento = ["rightstick"]
-encargo = ["dpup"]
-especial = ["dpleft"]
-extra1 = ["dpright"]
-extra2 = []
-extra3 = []
-reaparecer = []
-pausa = ["start"]
-ayuda = []
-solo_mapa = ["y"]
-cursor = []
-perspectiva = []
-camara_izquierda = ["rightx-"]
-camara_derecha = ["rightx+"]
-camara_arriba = ["righty-"]
-camara_abajo = ["righty+"]
-foto_adelante = ["lefty-"]
-foto_atras = ["lefty+"]
-foto_izquierda = ["leftx-"]
-foto_derecha = ["leftx+"]
-foto_bajar = ["lefttrigger"]
-foto_subir = ["righttrigger"]
-foto_rapido = ["rightshoulder"]
-foto_lento = ["leftshoulder"]
-foto_mirar_izquierda = ["rightx-"]
-foto_mirar_derecha = ["rightx+"]
-foto_mirar_arriba = ["righty-"]
-foto_mirar_abajo = ["righty+"]
-foto_zoom_mas = []
-foto_zoom_menos = []
-foto_ajuste_siguiente = ["dpdown"]
-foto_ajuste_anterior = ["dpup"]
-foto_ajuste_mas = ["dpright"]
-foto_ajuste_menos = ["dpleft"]
-foto_interfaz = ["x"]
-foto_guardar = ["a"]
-foto_salir = ["b"]
-foto_cursor = []
-)";
-
+enum class Form { bare, string, list };
 struct Value {
     size_t begin, end;
+    Form form = Form::bare;
     std::vector<std::string> items;
     std::vector<std::string_view> comments;
+    double number = 0;
 };
 
 struct Entry {
     std::string section, key;
     size_t end;
-    std::optional<Value> value;
+    std::optional<std::pair<size_t, size_t>> value;
 };
 
 struct Parser {
-    const std::string& text;
+    std::string_view text;
     size_t pos = 0;
     int line = 1;
     std::string section;
 
-    explicit Parser(const std::string& s) : text(s) {}
+    explicit Parser(std::string_view s) : text(s) {
+        if (text.starts_with("\xef\xbb\xbf")) pos = 3;
+    }
     [[noreturn]] void fail(const std::string& m) const { throw std::runtime_error("línea " + std::to_string(line) + ": " + m); }
     char peek() const { return pos < text.size() ? text[pos] : '\0'; }
     void ws() { while (peek() == ' ' || peek() == '\t' || peek() == '\r') pos++; }
     void next_line() {
         size_t end = text.find('\n', pos);
-        pos = end == std::string::npos ? text.size() : end + 1;
+        pos = end == std::string_view::npos ? text.size() : end + 1;
         line++;
     }
     void array_ws(Value& value) {
@@ -246,47 +64,145 @@ struct Parser {
             if (text[start] == '#') {
                 size_t end = pos;
                 while (text[end - 1] == '\n' || text[end - 1] == '\r') end--;
-                value.comments.emplace_back(text.data() + start, end - start);
+                value.comments.push_back(text.substr(start, end - start));
             }
             ws();
         }
     }
-    std::string item() {
-        std::string v;
-        if (peek() == '"') {
-            for (pos++; pos < text.size() && peek() != '"' && peek() != '\n'; pos++) {
-                if (peek() == '\\' && pos + 1 < text.size() && text[pos + 1] != '\n') pos++;
-                v += peek();
-            }
-            if (peek() != '"') fail("falta la comilla final");
-            pos++;
-        } else {
-            while (std::isalnum((unsigned char)peek()) || peek() == '-' || peek() == '_' || peek() == '.') v += text[pos++];
-            if (v.empty()) fail("falta el valor");
+    std::string string() {
+        const char quote = text[pos++];
+        std::string out;
+        while (pos < text.size() && peek() != quote && peek() != '\n' && peek() != '\r') {
+            char c = text[pos++];
+            if (quote == '"' && c == '\\') {
+                if (pos == text.size()) fail("escape incompleto");
+                c = text[pos++];
+                switch (c) {
+                case '"': case '\\': break;
+                case 'b': c = '\b'; break;
+                case 'f': c = '\f'; break;
+                case 'n': c = '\n'; break;
+                case 'r': c = '\r'; break;
+                case 't': c = '\t'; break;
+                case 'u': case 'U': {
+                    const auto digits = c == 'u' ? 4u : 8u;
+                    uint32_t code = 0;
+                    if (text.size() - pos < digits) fail("escape Unicode incompleto");
+                    auto end = text.data() + pos + digits;
+                    auto result = std::from_chars(text.data() + pos, end, code, 16);
+                    if (result.ec != std::errc{} || result.ptr != end || code > 0x10ffff ||
+                        (code >= 0xd800 && code <= 0xdfff)) fail("escape Unicode inválido");
+                    pos += digits;
+                    if (code < 0x80) out += char(code);
+                    else {
+                        if (code >= 0x10000) {
+                            out += char(0xf0 | (code >> 18));
+                            out += char(0x80 | ((code >> 12) & 63));
+                        } else if (code >= 0x800) out += char(0xe0 | (code >> 12));
+                        else out += char(0xc0 | (code >> 6));
+                        if (code >= 0x800) out += char(0x80 | ((code >> 6) & 63));
+                        out += char(0x80 | (code & 63));
+                    }
+                    continue;
+                }
+                default: fail("escape de texto inválido");
+                }
+            } else if (static_cast<unsigned char>(c) < 32 && c != '\t') fail("carácter de control en el texto");
+            out += c;
         }
-        return v;
+        if (peek() != quote) fail("falta la comilla final");
+        pos++;
+        return out;
+    }
+    std::string path() {
+        std::string result;
+        do {
+            ws();
+            if (peek() == '"' || peek() == '\'') {
+                auto component = string();
+                // Un punto entre comillas forma parte del nombre, no de la ruta.
+                if (component.find_first_of(".[]") != std::string::npos) result += '\0';
+                result += component;
+            } else {
+                const auto start = pos;
+                while (std::isalnum(static_cast<unsigned char>(peek())) || peek() == '_' || peek() == '-') pos++;
+                if (pos == start) fail("se esperaba una clave");
+                result += text.substr(start, pos - start);
+            }
+            ws();
+            if (peek() != '.') return result;
+            result += text[pos++];
+        } while (true);
     }
     Value read_value() {
         ws();
-        Value value{pos, pos, {}, {}};
+        Value value{pos, pos};
         if (peek() == '[') {
+            value.form = Form::list;
             pos++;
             array_ws(value);
-            while (pos < text.size() && peek() != ']') {
-                value.items.push_back(item());
+            while (peek() != ']') {
+                if (peek() != '"' && peek() != '\'') fail("se esperaba texto entre comillas en la lista");
+                value.items.push_back(string());
                 array_ws(value);
-                if (peek() == ']' || pos == text.size()) break;
+                if (peek() == ']') break;
                 if (peek() != ',') fail("se esperaba , o ]");
                 pos++;
                 array_ws(value);
             }
-            if (peek() != ']') fail("falta ]");
             pos++;
-        } else value.items.push_back(item());
+        } else if (peek() == '"' || peek() == '\'') {
+            value.form = Form::string;
+            value.items.push_back(string());
+        } else {
+            const auto start = pos;
+            while (pos < text.size() && peek() != '#' && !std::isspace(static_cast<unsigned char>(peek()))) pos++;
+            if (pos == start) fail("falta el valor");
+            value.items.emplace_back(text.substr(start, pos - start));
+        }
         value.end = pos;
         ws();
         if (pos < text.size() && peek() != '#' && peek() != '\n') fail("sobra texto tras el valor");
         return value;
+    }
+    // Localiza los límites sin interpretar valores de opciones que este port no conoce.
+    std::pair<size_t, size_t> raw_value() {
+        ws();
+        const size_t start = pos;
+        std::string closes;
+        while (pos < text.size()) {
+            const char c = peek();
+            if (c == '#' || c == '\n') {
+                if (closes.empty()) break;
+                next_line();
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                const std::string delimiter(3, c);
+                if (!text.substr(pos).starts_with(delimiter)) { string(); continue; }
+                pos += 3;
+                while (pos < text.size() && !text.substr(pos).starts_with(delimiter)) {
+                    if (c == '"' && peek() == '\\') pos++;
+                    if (peek() == '\n') line++;
+                    if (pos < text.size()) pos++;
+                }
+                if (pos == text.size()) fail("falta el cierre del texto");
+                pos += 3;
+                for (int i = 0; i < 2 && peek() == c; i++) pos++;
+                continue;
+            }
+            if (c == '[' || c == '{') closes += c == '[' ? ']' : '}';
+            if (c == ']' || c == '}') {
+                if (closes.empty() || closes.back() != c) fail("cierre de valor inesperado");
+                closes.pop_back();
+            }
+            pos++;
+        }
+        if (!closes.empty()) fail(std::string("falta ") + closes.back());
+        size_t end = pos;
+        while (end > start && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r')) end--;
+        if (end == start) fail("falta el valor");
+        return {start, end};
     }
     bool next(Entry& entry) {
         ws();
@@ -295,20 +211,26 @@ struct Parser {
             ws();
         }
         if (pos == text.size()) return false;
-
-        const size_t eol = text.find('\n', pos);
         if (peek() == '[') {
-            size_t end = text.find(']', pos);
-            if (end == std::string::npos || end > eol) fail("falta ]");
-            section = text.substr(pos + 1, end - pos - 1);
+            pos++;
+            const bool array = peek() == '[';
+            if (array) pos++;
+            section = path();
+            if (peek() != ']') fail("falta ]");
+            pos++;
+            if (array) {
+                if (peek() != ']') fail("falta ]");
+                pos++;
+                section = "[" + section + "]";
+            }
+            ws();
+            if (pos < text.size() && peek() != '#' && peek() != '\n') fail("sobra texto tras la sección");
             entry = {section, {}, 0, std::nullopt};
         } else {
-            size_t eq = text.find('=', pos);
-            if (eq == std::string::npos || eq > eol) fail("se esperaba clave = valor");
-            std::string key = text.substr(pos, eq - pos);
-            key.resize(key.find_last_not_of(" \t") + 1);
-            pos = eq + 1;
-            entry = {section, std::move(key), 0, read_value()};
+            auto key = path();
+            if (peek() != '=') fail("se esperaba clave = valor");
+            pos++;
+            entry = {section, std::move(key), 0, raw_value()};
         }
         next_line();
         entry.end = pos;
@@ -316,26 +238,266 @@ struct Parser {
     }
 };
 
-int to_int(const std::string& k, const std::string& v, int lo, int hi) {
-    char* e = nullptr;
-    long n = std::strtol(v.c_str(), &e, 10);
-    if (!e || *e || n < lo || n > hi) throw std::runtime_error(k + ": se esperaba un entero entre " + std::to_string(lo) + " y " + std::to_string(hi));
-    return (int)n;
+std::string full_id(const Entry& e) {
+    return e.section.empty() ? e.key : e.section + "." + e.key;
 }
-float to_float(const std::string& k, const std::string& v, float lo, float hi) {
-    char* e = nullptr;
-    float f = std::strtof(v.c_str(), &e);
-    if (!e || *e || !(f >= lo && f <= hi)) throw std::runtime_error(k + ": se esperaba un número entre " + std::to_string(lo) + " y " + std::to_string(hi));
-    return f;
+
+enum class Kind { boolean, integer, decimal, string, choice, list };
+struct Choice { std::string value; const char *es, *en; };
+struct Spec {
+    std::string section, key;
+    Kind kind;
+    std::string initial;
+    const char *es, *en, *detail_es, *detail_en;
+    double min = 0, max = 0;
+    std::vector<Choice> choices;
+    std::function<void(Config&, const Value&)> apply;
+    bool visible = true;
+    bool clamp = false;
+};
+
+bool is_binding(std::string_view section) {
+    return section == "teclas" || section == "mando" || section.starts_with("teclas.") || section.starts_with("mando.");
 }
-int to_percent(const std::string& k, const std::string& v) {
-    const int n = to_int(k, v, INT_MIN, INT_MAX), r = std::clamp(n, kMinScale, kMaxScale);
-    if (r != n) rt::android::log("port.toml: " + k + " = " + v + " está fuera de " + std::to_string(kMinScale) + " a " + std::to_string(kMaxScale) + "; se usa " + std::to_string(r));
-    return r;
+
+std::string quote_text(std::string_view value) {
+    std::string out = "\"";
+    for (unsigned char c : value) {
+        switch (c) {
+        case '\\': out += "\\\\"; break;
+        case '"': out += "\\\""; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (c < 32 || c == 127) {
+                constexpr char hex[] = "0123456789abcdef";
+                out += "\\u00";
+                out += hex[c >> 4];
+                out += hex[c & 15];
+            } else out += static_cast<char>(c);
+        }
+    }
+    return out + '"';
 }
-bool to_bool(const std::string& k, const std::string& v) {
-    if (v != "true" && v != "false") throw std::runtime_error(k + ": se esperaba true o false");
-    return v == "true";
+
+std::string id(const Spec& s) { return s.section + "." + s.key; }
+const auto enabled = [](const Value& v) { return v.items.front() == "true"; };
+const auto number = [](const Value& v) { return v.number; };
+
+const std::vector<Spec>& schema() {
+    static const auto all = [] {
+        using enum Kind;
+        std::vector<Spec> options;
+        auto add = [&](const char* section, const char* key, Kind kind, const char* initial,
+                       const char* es, const char* en, const char* des, const char* den,
+                       auto member, double min = 0, double max = 0,
+                       std::vector<Choice> choices = {}, bool clamp = false) {
+            options.push_back({section, key, kind, initial, es, en, des, den, min, max, std::move(choices),
+                [member, min, max, clamp](Config& c, const Value& v) {
+                    using T = std::remove_cvref_t<decltype(c.*member)>;
+                    if constexpr (std::is_same_v<T, std::string>) c.*member = v.items.front();
+                    else if constexpr (std::is_same_v<T, bool>) c.*member = enabled(v);
+                    else c.*member = static_cast<T>(clamp ? std::clamp(number(v), min, max) : number(v));
+                }, true, clamp});
+        };
+        auto special = [&](const char* section, const char* key, Kind kind, const char* initial,
+                           const char* es, const char* en, const char* des, const char* den,
+                           std::vector<Choice> choices, auto apply) {
+            options.push_back({section, key, kind, initial, es, en, des, den, 0, 0, std::move(choices), apply});
+        };
+        add("ventana", "ancho", integer, "1280", "Ancho", "Width", "Ancho de la ventana en píxeles.", "Window width in pixels.", &Config::width, 640, 7680);
+        add("ventana", "alto", integer, "720", "Alto", "Height", "Alto de la ventana en píxeles.", "Window height in pixels.", &Config::height, 360, 4320);
+        std::vector<Choice> renders{{"auto", "Automática", "Automatic"}};
+        for (auto height : kRenderHeights) renders.push_back({std::to_string(height) + "p", nullptr, nullptr});
+        renders.push_back({"personalizada", "Personalizada", "Custom"});
+        special("ventana", "resolucion_render", choice, R"("auto")", "Resolución de render", "Render resolution",
+                "El ancho sigue la proporción de la ventana. Sin preset, se usa la escala de render.",
+                "Width follows the window aspect ratio. Without a preset, the render scale applies.",
+                std::move(renders), [](Config&, const Value&) {});
+        add("ventana", "escala_render", decimal, "1.0", "Escala personalizada", "Custom scale",
+            "Se aplica en el modo personalizado. 1,0 usa la resolución dinámica del juego.",
+            "Applies in Custom mode. 1.0 uses the game's dynamic resolution.", &Config::render_scale, 0.5, 2.0);
+        add("ventana", "render_configurada", boolean, "true", "Usar resolución configurada", "Use configured resolution",
+            "Corresponde al selector de Opciones > Gráficos dentro del juego.", "Matches the selector under Options > Graphics in the game.",
+            &Config::render_configured);
+        special("ventana", "modo", choice, R"("ventana")", "Modo de ventana", "Window mode",
+                "La pantalla completa respeta el tamaño configurado. Sin bordes usa el tamaño del monitor.",
+                "Fullscreen uses the configured size. Borderless uses the monitor size.",
+                {{kScreenNames[0], "Ventana", "Windowed"}, {kScreenNames[1], "Pantalla completa", "Fullscreen"},
+                 {kScreenNames[2], "Sin bordes", "Borderless"}},
+                [](Config& c, const Value& v) { c.screen = std::find(std::begin(kScreenNames), std::end(kScreenNames), v.items.front()) - kScreenNames; });
+        add("ventana", "dpi", integer, "0", "Densidad de la interfaz (DPI)", "Interface density (DPI)",
+            "0 adapta toda la interfaz a la resolución. La pestaña Interfaz permite ajustar solo el HUD.",
+            "0 scales the whole interface with resolution. The Interface tab can adjust the HUD on its own.", &Config::dpi, 0, 960);
+        add("ventana", "pausa_sin_foco", boolean, "true", "Pausar al perder el foco", "Pause on focus loss",
+            "Pausa el juego y silencia el audio al cambiar de ventana.", "Pauses the game and mutes audio when switching windows.", &Config::pause_on_focus_loss);
+        special("juego", "version", choice, R"("auto")", "Versión del juego", "Game version",
+                "Automática abre la versión preparada más reciente.", "Automatic opens the newest prepared version.",
+                {{"auto", "Automática", "Automatic"}, {PB3_CONFIG_VERSION, nullptr, nullptr}}, [](Config&, const Value&) {});
+        add("juego", "idioma", string, R"("en_US")", "Idioma y país", "Language and region",
+            "Código de idioma y país, por ejemplo es_MX.", "Language and country code, for example en_US.", &Config::locale);
+        add("juego", "calidad", choice, R"("menu")", "Calidad gráfica", "Graphics quality",
+            "Desde el juego conserva la elección en Opciones > Gráficos.", "In-game setting keeps the choice under Options > Graphics.", &Config::quality, 0, 0,
+            {{"menu", "Desde el juego", "In-game setting"}, {"auto", "Automática", "Automatic"}, {"alta", "Alta", "High"}, {"baja", "Baja", "Low"}});
+        add("juego", "memoria_mb", integer, "3906", "Memoria del juego (MB)", "Game memory (MB)",
+            "Con menos de 4096 MB, el juego usa texturas más pequeñas.", "Below 4096 MB, the game uses smaller textures.", &Config::mem_mb, 3235, 65536);
+        add("gpu", "dispositivo", string, R"("auto")", "Dispositivo", "Device",
+            "En Linux: auto prefiere la GPU dedicada. También admite el nombre exacto, UUID o software.",
+            "On Linux: auto prefers a discrete GPU. Also accepts an exact name, UUID or software.", &Config::gpu_device);
+        add("gpu", "texturas", choice, R"("bc7")", "Formato de texturas", "Texture format",
+            "BC7 convierte y guarda las texturas en caché. ASTC emulado usa más memoria. RGBA8 es para depuración.",
+            "BC7 converts and caches textures. Emulated ASTC uses more memory. RGBA8 is for debugging.", &Config::textures, 0, 0,
+            {{"bc7", "BC7", "BC7"}, {"astc_emulado", "ASTC emulado", "Emulated ASTC"}, {"rgba8", "RGBA8", "RGBA8"}});
+        add("gpu", "limite_mb", integer, "2600", "Límite de memoria (MB)", "Memory limit (MB)",
+            "Limita la memoria de vídeo que puede reservar el juego.", "Limits how much video memory the game can allocate.", &Config::gpu_mb, 512, 65536);
+        add("gpu", "memoria_cpu", choice, R"("all")", "Caché de memoria visible a CPU", "CPU-visible memory caching",
+            "Controla qué memoria visible a la CPU se asigna con caché.", "Controls which CPU-visible allocations are cached.", &Config::cached, 0, 0,
+            {{"0", "Desde el juego", "In-game setting"}, {"read", "Lecturas", "Reads"}, {"all", "Toda", "All"}});
+        add("audio", "activado", boolean, "true", "Activar audio", "Enable audio",
+            "Activa la salida de sonido del port.", "Enables sound output from the port.", &Config::audio);
+        add("raton", "sensibilidad", decimal, "1.0", "Sensibilidad", "Sensitivity",
+            "A 1,0 la cámara gira 360 grados por cada 5760 puntos del ratón.",
+            "At 1.0, the camera turns 360 degrees per 5760 mouse counts.", &Config::mouse_speed, 0.05, 20);
+        add("raton", "invertir_y", boolean, "false", "Invertir eje vertical", "Invert vertical axis",
+            "Invierte el movimiento vertical de la cámara.", "Reverses vertical camera movement.", &Config::mouse_invert);
+        add("raton", "rueda", integer, "40", "Desplazamiento de rueda", "Scroll wheel step",
+            "Distancia que mueve una lista en el juego cada paso de la rueda, en puntos de interfaz.",
+            "Distance a game list scrolls per wheel step, in interface points.", &Config::wheel_step, 10, 400);
+        add("interfaz", "hud_escala", integer, "70", "Escala del HUD (%)", "HUD scale (%)",
+            "Tamaño de la interfaz durante la partida, incluidas las etiquetas de los controles.",
+            "Size of the in-game HUD, including control labels.", &Config::hud_scale, kMinScale, kMaxScale, {}, true);
+        add("interfaz", "ayuda_escala", integer, "70", "Escala de la ayuda (%)", "Controls help scale (%)",
+            "Tamaño del panel de controles (F1 por defecto).", "Size of the controls overlay (F1 by default).", &Config::help_scale, kMinScale, kMaxScale, {}, true);
+        add("interfaz", "minimapa_escala", integer, "70", "Escala del minimapa (%)", "Minimap scale (%)",
+            "Tamaño del minimapa, independiente del resto del HUD.", "Size of the minimap, independent of the rest of the HUD.",
+            &Config::minimap_scale, kMinScale, kMaxScale, {}, true);
+        add("interfaz", "hud_minimo", boolean, "false", "HUD mínimo", "Minimal HUD",
+            "Oculta botones de pausa y del vehículo. Las asignaciones siguen activas.",
+            "Hides pause and vehicle buttons. Bindings still work.", &Config::minimal_hud);
+        // La radio conserva sus opciones de archivo. Sus controles de configuración pertenecen a otra pantalla.
+        auto radio = [&](const char* key, Kind kind, const char* initial, const char* es, const char* en,
+                         auto apply, double min = 0, double max = 0, std::vector<Choice> choices = {}) {
+            options.push_back({"radio", key, kind, initial, es, en, es, en, min, max, std::move(choices), apply, false});
+        };
+        radio("fuente", choice, R"("juego")", "Fuente de radio", "Radio source", [](Config& c, const Value& v) {
+            c.radio.source = static_cast<radio::Source>(std::find(std::begin(radio::source_names), std::end(radio::source_names),
+                                                                 v.items.front()) - radio::source_names);
+        }, 0, 0, {{radio::source_names[0], "Juego", "Game"}, {radio::source_names[1], "Local", "Local"},
+                  {radio::source_names[2], "Estaciones", "Stations"}});
+        radio("volumen", integer, "100", "Volumen de radio", "Radio volume", [](Config& c, const Value& v) { c.radio.volume = number(v); }, 0, 100);
+        radio("carpeta", string, "\"\"", "Carpeta local (vacía: Música del sistema)", "Local folder (empty: system Music folder)",
+              [](Config& c, const Value& v) { c.radio.folder = v.items.front(); });
+        radio("incluir_subcarpetas", boolean, "true", "Incluir subcarpetas", "Include subfolders",
+              [](Config& c, const Value& v) { c.radio.recursive = enabled(v); });
+        radio("orden", choice, R"("alfabetico")", "Orden de reproducción", "Playback order",
+              [](Config& c, const Value& v) { c.radio.shuffle = v.items.front() == "aleatorio"; }, 0, 0,
+              {{"alfabetico", "Alfabético", "Alphabetical"}, {"aleatorio", "Aleatorio", "Shuffle"}});
+        radio("carpetas_estaciones", list, "[]", "Carpetas de estaciones", "Station folders",
+              [](Config& c, const Value& v) { c.radio.station_folders = v.items; });
+        radio("nombres_estaciones", list, "[]", "Nombres en el orden de las carpetas", "Names in folder order",
+              [](Config& c, const Value& v) { c.radio.station_names = v.items; });
+        for (bool key : {true, false}) {
+            for (const auto& action : kActions) {
+                const char* initial = key ? action.keys : action.pad;
+                if (initial)
+                    options.push_back({key ? "teclas" : "mando", action.name, list, initial,
+                        action.es, action.en, action.es, action.en, 0, 0, {},
+                        [key, name = action.name](Config& c, const Value& v) { (key ? c.keys : c.pad)[name] = v.items; }, false});
+            }
+            for (int i = 0; i < kContextCount; i++) {
+                const auto context = static_cast<ControlContext>(i);
+                for (const auto& action : kActions) {
+                    if (!(action.when & context_bit(context))) continue;
+                    options.push_back({binding_section(context, key), action.name, list, {},
+                        action.es, action.en, action.es, action.en, 0, 0, {},
+                        [key, i, name = action.name](Config& c, const Value& v) { c.controls[i][key ? 0 : 1][name] = v.items; },
+                        context != ControlContext::pause});
+                }
+            }
+        }
+        return options;
+    }();
+    return all;
+}
+
+const Spec* find_spec(const std::string& section, const std::string& key) {
+    const auto& specs = schema();
+    const auto it = std::ranges::find_if(specs, [&](const Spec& s) { return s.section == section && s.key == key; });
+    return it == specs.end() ? nullptr : &*it;
+}
+
+const std::vector<std::string>& mouse_names() {
+    static const std::vector<std::string> names{"Mouse Left", "Mouse Right", "Mouse Middle", "Mouse X1", "Mouse X2", "Wheel Up", "Wheel Down"};
+    return names;
+}
+
+std::string canonical_binding(std::string_view name, bool key) {
+    const std::string text(name);
+    if (key) {
+        if (std::ranges::find(mouse_names(), text) != mouse_names().end()) return text;
+        return SDL_GetScancodeName(SDL_GetScancodeFromName(text.c_str()));
+    }
+    const bool half = !text.empty() && (text.back() == '+' || text.back() == '-');
+    const auto axis = SDL_GetGamepadAxisFromString((half ? text.substr(0, text.size() - 1) : text).c_str());
+    if (axis != SDL_GAMEPAD_AXIS_INVALID)
+        return std::string(SDL_GetGamepadStringForAxis(axis)) + (half ? text.substr(text.size() - 1) : "");
+    const char* button = SDL_GetGamepadStringForButton(SDL_GetGamepadButtonFromString(text.c_str()));
+    return !half && button ? button : "";
+}
+
+void validate(const Spec& s, Value& v, bool strict) {
+    const auto fail = [&](const char* reason) { throw std::runtime_error(id(s) + ": " + reason); };
+    if (s.kind == Kind::list) {
+        if (v.form != Form::list) fail("se esperaba una lista de textos");
+        if (is_binding(s.section)) {
+            for (auto& item : v.items) {
+                const auto name = canonical_binding(item, s.section.starts_with("teclas"));
+                if (name.empty()) throw std::runtime_error(id(s) + ": no existe " + quote_text(item));
+                item = name;
+            }
+        }
+        return;
+    }
+    if (v.form == Form::list) fail("se esperaba un valor único");
+    const auto& item = v.items.front();
+    if (s.kind == Kind::boolean) {
+        if (v.form != Form::bare || (item != "true" && item != "false")) fail("se esperaba true o false");
+    } else if (s.kind == Kind::integer || s.kind == Kind::decimal) {
+        size_t end = 0;
+        const bool integer = s.kind == Kind::integer;
+        double n = 0;
+        if (v.form != Form::bare) fail("se esperaba un número");
+        {
+            // from_chars no depende de LC_NUMERIC y no cambia la interpretación en la ventana.
+            const char* start = item.data() + item.starts_with('+');
+            const char* finish = item.data() + item.size();
+            if (integer) {
+                int value;
+                const auto result = std::from_chars(start, finish, value);
+                if (result.ec != std::errc{}) fail("se esperaba un entero");
+                n = value;
+                end = result.ptr - item.data();
+            } else {
+                const auto result = std::from_chars(start, finish, n, std::chars_format::general);
+                if (result.ec != std::errc{}) fail("se esperaba un número");
+                end = result.ptr - item.data();
+            }
+        }
+        if (end != item.size() || !std::isfinite(n)) fail(integer ? "se esperaba un entero" : "se esperaba un número");
+        v.number = n;
+        if (n < s.min || n > s.max) {
+            if (strict || !s.clamp) throw std::runtime_error(id(s) + ": fuera del intervalo " +
+                std::to_string(s.min) + "–" + std::to_string(s.max));
+            if (!strict) std::fprintf(stderr, "[config] %s: %s fuera del intervalo; se ajusta al límite\n", id(s).c_str(), item.c_str());
+        }
+    } else {
+        if (v.form != Form::string) fail("se esperaba texto entre comillas");
+        if (s.kind == Kind::choice && std::ranges::find(s.choices, item, &Choice::value) == s.choices.end())
+            fail("valor fuera de la lista");
+        if (s.key == "idioma" && (item.size() != 5 || item[2] != '_')) fail("se esperaba algo como \"es_MX\"");
+        if (s.key == "dispositivo" && item.empty()) fail("se esperaba auto, software, un nombre o un UUID");
+    }
 }
 
 }  // namespace
@@ -371,39 +533,6 @@ const std::vector<std::string>& Config::bindings(ControlContext context, bool ke
 }
 
 namespace {
-void check_bindings(const std::string& k, const std::vector<std::string>& v, bool keys) {
-    for (const std::string& n : v) {
-        bool half = !n.empty() && (n.back() == '+' || n.back() == '-');
-        static const std::set<std::string> mouse = {"Mouse Left", "Mouse Right", "Mouse Middle", "Mouse X1", "Mouse X2", "Wheel Up", "Wheel Down"};
-        bool ok = keys ? mouse.count(n) || SDL_GetScancodeFromName(n.c_str()) != SDL_SCANCODE_UNKNOWN
-                  : half ? SDL_GetGamepadAxisFromString(n.substr(0, n.size() - 1).c_str()) != SDL_GAMEPAD_AXIS_INVALID
-                         : SDL_GetGamepadButtonFromString(n.c_str()) != SDL_GAMEPAD_BUTTON_INVALID ||
-                               SDL_GetGamepadAxisFromString(n.c_str()) != SDL_GAMEPAD_AXIS_INVALID;
-        if (!ok) throw std::runtime_error(k + ": no existe \"" + n + "\"");
-    }
-}
-bool apply_controls(Config& c, const std::string& section, const std::string& name, const std::string& k,
-                    const std::vector<std::string>& values, bool defaults) {
-    if ((section == "teclas" || section == "mando") && (defaults || c.keys.contains(name))) {
-        const bool key = section == "teclas";
-        check_bindings(k, values, key);
-        (key ? c.keys : c.pad)[name] = values;
-        return true;
-    }
-    if (!section.starts_with("teclas.") && !section.starts_with("mando.")) return false;
-    const bool key = section.starts_with("teclas.");
-    for (int i = 0; i < kContextCount; ++i) {
-        const auto context = static_cast<ControlContext>(i);
-        if (section != binding_section(context, key)) continue;
-        for (const auto& action : kActions) {
-            if (name != action.name || !(action.when & context_bit(context))) continue;
-            check_bindings(k, values, key);
-            c.controls[i][key ? 0 : 1][name] = values;
-            return true;
-        }
-    }
-    return false;
-}
 void inherit_controls(Config& c) {
     for (int i = 0; i < kContextCount; ++i) {
         const auto context = static_cast<ControlContext>(i);
@@ -421,109 +550,179 @@ void inherit_controls(Config& c) {
         }
     }
 }
-void apply_config(Config& c, const std::string& text, bool defaults) {
-    std::map<std::string, std::vector<std::string>> options;
+using Values = std::map<std::string, Value, std::less<>>;
+struct ReadConfig {
+    Config config;
+    Values values;
+    std::map<std::string, std::string, std::less<>> errors;
+};
+
+Value read_spec(const Spec& spec, std::string_view text, bool strict = false) {
+    auto value = Parser(text).read_value();
+    validate(spec, value, strict);
+    return value;
+}
+
+ReadConfig read_config(const std::string& text, bool editable = false) {
+    ReadConfig result;
+    for (const auto& spec : schema()) {
+        if (!spec.initial.empty()) spec.apply(result.config, read_spec(spec, spec.initial));
+    }
     Parser parser(text);
     for (Entry entry; parser.next(entry);) {
-        if (entry.value) {
-            std::string key = entry.section.empty() ? entry.key : entry.section + "." + entry.key;
-            if (key == "ventana.resolucion_render" && text[entry.value->begin] != '"')
-                throw std::runtime_error(key + ": se esperaba un preset entre comillas");
-            if (key == "gpu.dispositivo" && text[entry.value->begin] != '"')
-                throw std::runtime_error(key + ": se esperaba un nombre o UUID entre comillas");
-            options[std::move(key)] = std::move(entry.value->items);
+        if (!entry.value) continue;
+        auto key = full_id(entry);
+        const auto dot = key.rfind('.');
+        if (dot == key.npos) continue;
+        const auto* spec = find_spec(key.substr(0, dot), key.substr(dot + 1));
+        if (!spec) continue;
+        const auto [begin, end] = *entry.value;
+        try {
+            auto value = read_spec(*spec, std::string_view(text).substr(begin, end - begin));
+            spec->apply(result.config, value);
+            result.values.insert_or_assign(key, std::move(value));
+        } catch (const std::runtime_error& err) {
+            if (!editable) throw;
+            result.errors[key] = err.what();
         }
     }
-    const auto resolution = options.extract("ventana.resolucion_render");
-    for (auto& [k, v] : options) {
-        const std::string s = v.empty() ? std::string() : v[0];
-        const size_t dot = k.rfind('.');
-        const std::string sec = k.substr(0, dot), name = dot == std::string::npos ? "" : k.substr(dot + 1);
-        if (k == "ventana.ancho") c.width = to_int(k, s, 640, 7680);
-        else if (k == "ventana.alto") c.height = to_int(k, s, 360, 4320);
-        else if (k == "ventana.escala_render") c.render_scale = to_float(k, s, 0.5f, 2.0f);
-        else if (k == "ventana.render_configurada") c.render_configured = to_bool(k, s);
-        else if (k == "ventana.modo") {
-            const auto m = std::find(std::begin(kScreenNames), std::end(kScreenNames), s);
-            if (m == std::end(kScreenNames)) throw std::runtime_error(k + ": \"ventana\", \"completa\" o \"sin_bordes\"");
-            c.screen = (int)(m - kScreenNames);
-        }
-        else if (k == "ventana.dpi") c.dpi = to_int(k, s, 0, 960);
-        else if (k == "ventana.pausa_sin_foco") c.pause_on_focus_loss = to_bool(k, s);
-        else if (k == "juego.version") {
-            if (s != "auto" && s != g::kVersion) throw std::runtime_error("juego.version = \"" + s + "\", pero este programa es el de la " + g::kVersion + ": usa scripts/jugar.sh");
-        }
-        else if (k == "juego.idioma") c.locale = s;
-        else if (k == "juego.calidad") c.quality = s;
-        else if (k == "juego.memoria_mb") c.mem_mb = to_int(k, s, 3235, 65536);
-        else if (k == "gpu.texturas") c.textures = s;
-        else if (k == "gpu.dispositivo") {
-            if (s.empty()) throw std::runtime_error(k + ": se esperaba auto, software, un nombre o un UUID");
-            c.gpu_device = s;
-        }
-        else if (k == "gpu.limite_mb") c.gpu_mb = to_int(k, s, 512, 65536);
-        else if (k == "gpu.memoria_cpu") c.cached = s;
-        else if (k == "raton.sensibilidad") c.mouse_speed = to_float(k, s, 0.05f, 20);
-        else if (k == "raton.invertir_y") c.mouse_invert = to_bool(k, s);
-        else if (k == "raton.rueda") c.wheel_step = to_int(k, s, 10, 400);   // menos: el arrastre se parece a un toque y elige una fila
-        else if (k == "interfaz.hud_escala") c.hud_scale = to_percent(k, s);
-        else if (k == "interfaz.ayuda_escala") c.help_scale = to_percent(k, s);
-        else if (k == "interfaz.minimapa_escala") c.minimap_scale = to_percent(k, s);
-        else if (k == "interfaz.hud_minimo") c.minimal_hud = to_bool(k, s);
-        else if (k == "audio.activado") c.audio = to_bool(k, s);
-        else if (k == "radio.fuente") {
-            const auto& names = radio::source_names;
-            const auto at = std::ranges::find(names, s);
-            if (at == std::end(names)) throw std::runtime_error(k + ": \"juego\", \"local\" o \"estaciones\"");
-            c.radio.source = static_cast<radio::Source>(at - std::begin(names));
-        }
-        else if (k == "radio.volumen") c.radio.volume = to_int(k, s, 0, 100);
-        else if (k == "radio.carpeta") c.radio.folder = s;
-        else if (k == "radio.incluir_subcarpetas") c.radio.recursive = to_bool(k, s);
-        else if (k == "radio.orden") {
-            if (s != "alfabetico" && s != "aleatorio") throw std::runtime_error(k + ": \"alfabetico\" o \"aleatorio\"");
-            c.radio.shuffle = s == "aleatorio";
-        }
-        else if (k == "radio.carpetas_estaciones") c.radio.station_folders = v;
-        else if (k == "radio.nombres_estaciones") c.radio.station_names = v;
-        else if (!apply_controls(c, sec, name, k, v, defaults)) throw std::runtime_error("opción desconocida: " + k);
+    inherit_controls(result.config);
+    if (const auto preset = result.values.find("ventana.resolucion_render"); preset != result.values.end()) {
+        const auto& name = preset->second.items.front();
+        if (name == "auto") result.config.render_scale = 1.0f;
+        else if (name != "personalizada") result.config.render_height = static_cast<uint32_t>(std::stoi(name));
     }
-    if (resolution) {
-        const auto& name = resolution.mapped().front();
-        if (name == "auto") c.render_scale = 1.0f;
-        else if (name != "personalizada") {
-            const auto preset = std::ranges::find_if(kRenderHeights, [&](auto height) { return name == std::to_string(height) + "p"; });
-            if (preset == kRenderHeights.end()) throw std::runtime_error("ventana.resolucion_render: preset desconocido: " + name);
-            c.render_height = *preset;
-        }
+    return result;
+}
+
+std::string json_value(const Spec& spec, const Value& value) {
+    using enum Kind;
+    switch (spec.kind) {
+    case list: return toml_list(value.items);
+    case integer: return std::to_string(static_cast<int>(std::clamp(value.number, spec.min, spec.max)));
+    case decimal: {
+        char buf[64];
+        const auto written = std::to_chars(std::begin(buf), std::end(buf), value.number);
+        return {buf, written.ptr};
     }
+    case boolean: return value.items.front();
+    case string: case choice: return quote_text(value.items.front());
+    }
+    return {};
+}
+
+std::string binding_value(const Spec& spec, const Config& config) {
+    const auto dot = spec.section.find('.');
+    const auto context = std::find(std::begin(kContextSections), std::end(kContextSections), spec.section.substr(dot + 1));
+    return toml_list(config.bindings(static_cast<ControlContext>(context - kContextSections),
+                                     spec.section.starts_with("teclas"), spec.key));
+}
+
+std::string string_map(const std::map<std::string, std::string, std::less<>>& values) {
+    std::string out = "{";
+    for (const auto& [k, v] : values) {
+        if (out.size() > 1) out += ',';
+        out += quote_text(k) + ":" + quote_text(v);
+    }
+    return out + "}";
 }
 }  // namespace
 
-Config parse_config(const std::string& text) {
-    Config c;
-    apply_config(c, kDefault, true);
-    apply_config(c, text, false);
-    inherit_controls(c);
-    if (c.locale.size() != 5 || c.locale[2] != '_') throw std::runtime_error("juego.idioma: se esperaba algo como \"es_MX\"");
-    if (c.quality != "menu" && c.quality != "auto" && c.quality != "alta" && c.quality != "baja") throw std::runtime_error("juego.calidad: \"menu\", \"auto\", \"alta\" o \"baja\"");
-    if (c.cached != "0" && c.cached != "read" && c.cached != "all") throw std::runtime_error("gpu.memoria_cpu: \"0\", \"read\" o \"all\"");
-    if (c.textures != "bc7" && c.textures != "astc_emulado" && c.textures != "rgba8") throw std::runtime_error("gpu.texturas: \"bc7\", \"astc_emulado\" o \"rgba8\"");
-    return c;
+Config parse_config(const std::string& text) { return read_config(text).config; }
+
+std::string config_defaults() {
+    std::string out = "# Payback 3 UP. Las opciones que falten usan los valores por defecto.\n";
+    std::string last;
+    for (const auto& s : schema()) {
+        if (s.initial.empty()) continue;
+        if (s.section != last) {
+            out += "\n[" + s.section + "]\n";
+            last = s.section;
+        }
+        out += "# ";
+        out += s.detail_es;
+        out += '\n';
+        if (s.key == "resolucion_render") out += "# ";   // conserva escala_render si no se elige un preset
+        out += s.key + " = " + s.initial + "\n";
+    }
+    return out;
+}
+
+std::string config_model(const std::string& text) {
+    const auto defaults = read_config("");
+    const auto actual = read_config(text, true);
+    std::string out = "{\"opciones\":[";
+    bool first = true;
+    for (const auto& s : schema()) {
+        if (!s.visible) continue;
+        const auto key = id(s);
+        const auto it = actual.values.find(key);
+        const auto def = s.initial.empty() ? binding_value(s, defaults.config) : json_value(s, read_spec(s, s.initial));
+        auto current = s.initial.empty() ? binding_value(s, actual.config) :
+                       it != actual.values.end() ? json_value(s, it->second) : def;
+        if (s.key == "resolucion_render" && it == actual.values.end() && actual.config.render_scale != 1.0f)
+            current = "\"personalizada\"";
+        static constexpr const char* tipos[] = {"booleano", "entero", "decimal", "texto", "seleccion", "lista"};
+        if (!std::exchange(first, false)) out += ',';
+        out += "{\"id\":" + quote_text(key) + ",\"pestana\":" + quote_text(s.section.substr(0, s.section.find('.'))) +
+            ",\"contexto\":" + quote_text(s.section.find('.') != std::string::npos ? s.section.substr(s.section.find('.') + 1) : "") +
+            ",\"tipo\":" + quote_text(tipos[static_cast<int>(s.kind)]) + ",\"defecto\":" + def + ",\"valor\":" + current +
+            ",\"es\":" + quote_text(s.es) + ",\"en\":" + quote_text(s.en) + ",\"descripcion_es\":" + quote_text(s.detail_es) +
+            ",\"descripcion_en\":" + quote_text(s.detail_en) + ",\"min\":" + std::to_string(s.min) +
+            ",\"max\":" + std::to_string(s.max) + ",\"selecciones\":[";
+        bool first_choice = true;
+        for (const auto& choice : s.choices) {
+            if (!std::exchange(first_choice, false)) out += ',';
+            out += "{\"valor\":" + quote_text(choice.value) + ",\"es\":" + quote_text(choice.es ? choice.es : choice.value) +
+                   ",\"en\":" + quote_text(choice.en ? choice.en : choice.value) + "}";
+        }
+        out += "]}";
+    }
+    std::vector<std::string> buttons;
+    for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+        if (const auto* name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(i))) buttons.push_back(name);
+    for (int i = 0; i < SDL_GAMEPAD_AXIS_COUNT; i++) {
+        const std::string name = SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(i));
+        if (name.ends_with("trigger")) buttons.push_back(name);
+        else for (char direction : {'-', '+'}) buttons.push_back(name + direction);
+    }
+    std::vector<std::string> scancodes;
+    for (int i = 0; i < SDL_SCANCODE_COUNT; i++)
+        scancodes.emplace_back(SDL_GetScancodeName(static_cast<SDL_Scancode>(i)));
+    return out + "],\"errores\":" + string_map(actual.errors) + ",\"mando\":" + toml_list(buttons) +
+           ",\"raton\":" + toml_list(mouse_names()) + ",\"scancodes\":" + toml_list(scancodes) + "}";
+}
+
+std::string config_edit(const std::string& text, const std::string& patch) {
+    std::string updated = text;
+    Parser parser(patch);
+    for (Entry entry; parser.next(entry);) {
+        if (!entry.value) continue;
+        const auto* spec = find_spec(entry.section, entry.key);
+        if (!spec || !spec->visible) throw std::runtime_error("opción no editable: " + full_id(entry));
+        const auto [begin, end] = *entry.value;
+        const auto value = patch.substr(begin, end - begin);
+        read_spec(*spec, value, true);
+        updated = set_option(updated, {entry.section, entry.key, value});
+    }
+    if (updated != text) parse_config(updated);
+    return updated;
 }
 
 Config load_config(const std::string& path) {
     std::string text;   // vacío: los valores por defecto
     if (!path.empty() && path != "/dev/null") {
-        std::ifstream in(path);
+        const auto file = std::filesystem::path(std::u8string(path.begin(), path.end()));
+        std::ifstream in(file, std::ios::binary);
         if (in) {
-            std::stringstream ss;
-            ss << in.rdbuf();
-            text = ss.str();
-        } else {
-            for (size_t i = 1; (i = path.find_first_of("/\\", i)) != std::string::npos; i++) mkdir(path.substr(0, i).c_str(), 0755);
-            std::ofstream(path) << kDefault;
-        }
+            std::ostringstream contents;
+            contents << in.rdbuf();
+            if (in.bad()) throw std::runtime_error("no se puede leer " + path);
+            text = contents.str();
+        } else if (!std::filesystem::exists(file)) {
+            if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path());
+            std::ofstream(file, std::ios::binary) << config_defaults();
+        } else throw std::runtime_error("no se puede leer " + path);
     }
     Config c = parse_config(text);
     if (path != "/dev/null") c.path = path;
@@ -541,38 +740,49 @@ Config load_config(const std::string& path) {
 }
 
 std::string toml_list(const std::vector<std::string>& v) {
-    std::string s;
-    for (auto& x : v) {
-        s += s.empty() ? "\"" : ", \"";
-        for (char c : x) { if (c == '"' || c == '\\') s += '\\'; s += c; }
-        s += '"';
+    std::string out = "[";
+    for (const auto& item : v) {
+        if (out.size() > 1) out += ", ";
+        out += quote_text(item);
     }
-    return "[" + s + "]";
+    return out + "]";
 }
 
 std::string set_option(const std::string& text, const Option& o) {
     Parser parser(text);
-    std::optional<Value> current;
-    size_t section_end = std::string::npos;
+    std::optional<std::pair<size_t, size_t>> current;
+    size_t section_end = std::string::npos, dotted_end = std::string::npos;
+    std::string dotted_prefix;
+    const std::string id = o.section + "." + o.key;
     for (Entry entry; parser.next(entry);) {
-        if (entry.section != o.section) continue;
-        section_end = entry.end;
-        if (entry.value && entry.key == o.key) current = std::move(entry.value);
+        if (entry.section == o.section) section_end = entry.end;
+        if (!entry.value) continue;
+        const auto path = full_id(entry);
+        if (path == id) current = entry.value;
+        if (entry.section != o.section && path.starts_with(o.section + ".")) {
+            const auto skip = entry.section.empty() ? 0 : entry.section.size() + 1;
+            if (entry.section.empty() || o.section.starts_with(entry.section + ".")) {
+                dotted_end = entry.end;
+                dotted_prefix = o.section.substr(skip) + ".";
+            }
+        }
     }
     const size_t lf = text.find('\n');
     const std::string newline = lf != std::string::npos && lf > 0 && text[lf - 1] == '\r' ? "\r\n" : "\n";
     std::string out = text;
     if (current) {
         const Value updated = Parser(o.value).read_value();
-        const std::string_view previous(text.data() + current->begin, current->end - current->begin);
+        const auto [begin, end] = *current;
+        const auto previous = std::string_view(text).substr(begin, end - begin);
         if (previous == o.value) return out;
         std::string replacement = o.value;
-        if (previous.front() == '[' && o.value[updated.begin] == '[') {
+        if (previous.front() == '[' && updated.form == Form::list) {
+            const auto list = Parser(previous).read_value();
             // El menú vuelve a enviar incluso las asignaciones que no cambiaron.
-            if (current->items == updated.items) return out;
+            if (list.items == updated.items) return out;
             if (previous.find('\n') != std::string_view::npos) {
                 replacement = "[" + newline;
-                for (std::string_view comment : current->comments) {
+                for (std::string_view comment : list.comments) {
                     replacement += "    ";
                     replacement += comment;
                     replacement += newline;
@@ -582,11 +792,15 @@ std::string set_option(const std::string& text, const Option& o) {
                 replacement += ']';
             }
         }
-        out.replace(current->begin, previous.size(), replacement);
+        out.replace(begin, previous.size(), replacement);
         return out;
     }
 
     std::string added = o.key + " = " + o.value + newline;
+    if (section_end == std::string::npos && dotted_end != std::string::npos) {
+        section_end = dotted_end;
+        added.insert(0, dotted_prefix);
+    }
     if (section_end == std::string::npos) {
         section_end = text.size();
         added = newline + "[" + o.section + "]" + newline + added;
@@ -598,33 +812,41 @@ std::string set_option(const std::string& text, const Option& o) {
 
 std::string save_options(const std::string& path, const std::vector<Option>& o) {
     if (path.empty()) return "";
+    const auto file = std::filesystem::path(std::u8string(path.begin(), path.end()));
     std::string text;
     {
-        std::ifstream in(path);
+        std::ifstream in(file, std::ios::binary);
         if (!in) return "no se puede leer " + path;
         std::stringstream ss;
         ss << in.rdbuf();
         text = ss.str();
     }
+    const auto previous = text;
     try {
         for (auto& x : o) text = set_option(text, x);
+        if (text == previous) return "";
+        parse_config(text);
     } catch (const std::runtime_error& err) {
         return err.what();
     }
-    const std::string tmp = path + ".nuevo";   // si algo falla a medias, el fichero del usuario sigue entero
-    std::ofstream out(tmp);
+    auto tmp = file;
+    tmp += ".nuevo";   // si algo falla a medias, el fichero del usuario sigue entero
+    std::ofstream out(tmp, std::ios::binary);
     out << text;
     out.close();
     if (!out) return "no se puede escribir " + path;
 #ifdef _WIN32
     // El rename de C no pisa un fichero existente en Windows (falla con EEXIST): el .nuevo se quedaba
     // huérfano y port.toml no se actualizaba nunca.
-    if (!MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileA(tmp.c_str());
+    if (!MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
         return "no se puede escribir " + path;
     }
 #else
-    if (std::rename(tmp.c_str(), path.c_str())) return "no se puede escribir " + path;
+    if (std::rename(tmp.c_str(), file.c_str())) {
+        std::remove(tmp.c_str());
+        return "no se puede escribir " + path;
+    }
 #endif
     return "";
 }

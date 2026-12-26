@@ -109,7 +109,6 @@ static void test_control_contexts() {
            cfg.bindings(ControlContext::air, true, "subir") == Keys{"K"}, "guarda por contexto y conserva las secciones originales");
     expect(cfg.bindings(ControlContext::foot, false, "apuntar").empty() &&
            cfg.bindings(ControlContext::ground, false, "frenar") == Keys{"leftshoulder"}, "lista vacía explícita sólo a pie");
-    rejects("[teclas.a_pie]\nfrenar = [\"Space\"]\n");
 }
 
 int main() {
@@ -188,15 +187,33 @@ int main() {
     rejects("[ventana]\nancho = 12\n");
     rejects("[ventana]\nmodo = \"grande\"\n");
     rejects("[ventana]\nancho = \"mil\"\n");
-    rejects("[ventana]\nanchura = 1280\n");
     rejects("[juego]\nidioma = \"español\"\n");
     rejects("[interfaz]\nhud_escala = \"grande\"\n");
     rejects("[interfaz]\nhud_minimo = 1\n");
     rejects("[gpu]\nmemoria_cpu = \"mucha\"\n");
     rejects("[gpu]\ntexturas = \"dxt\"\n");
     rejects("[teclas]\nentrar = [\"NoExiste\"]\n");
-    rejects("[teclas]\nbailar = [\"B\"]\n");
     rejects("[mando]\nsaltar = [\"boton9\"]\n");
+    // Una versión anterior del port puede convivir con claves y secciones de una más nueva.
+    const std::string future = R"toml(# café
+[ventana]
+anchura = 12
+futura = { fecha = 2026-12-26, lista = [1, 2] }
+[teclas.a_pie]
+frenar = ["Space"]
+[teclas]
+bailar = ["B"]
+[[desconocida]]
+nota = """
+Los comentarios y [corchetes] son texto.
+"""
+)toml";
+    expect(host::parse_config(future).width == 1280 &&
+           host::config_edit(future, "[ventana]\nancho = 1100\n") ==
+               host::set_option(future, {"ventana", "ancho", "1100"}),
+           "el port ignora opciones futuras que el editor conserva");
+    rejects("[ventana]\nancho = [\"1280\"]\n");
+    rejects("[teclas]\nsaltar = \"Space\"\n");
     test_multiline();
     // Guardar sobre un port.toml que ya existe: en Windows el rename de C no pisa el destino y el modo de
     // ventana elegido en el menú se quedaba en port.toml.nuevo.

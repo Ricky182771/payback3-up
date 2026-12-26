@@ -63,6 +63,7 @@ cp -a usr %{buildroot}/
 %dir %{_libexecdir}/payback3
 %{_libexecdir}/payback3/pb3_m4
 %{_libexecdir}/payback3/pb3_cache
+%{_libexecdir}/payback3/pb3_config
 %{_libexecdir}/payback3/recomp
 %{_libdir}/payback3/
 %{_datadir}/payback3/

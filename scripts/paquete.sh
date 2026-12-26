@@ -10,11 +10,11 @@ VER=0.8.3 REL=11
 P="$BUILD/paquete" T="$TERCEROS"
 N="payback3-$VER" R="$BUILD/paquete/raiz/payback3-$VER"
 rm -rf "$P/raiz" "$P/rpmbuild"; mkdir -p "$R" "$P/rpmbuild"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
-ninja -C "$BUILD" -j3 pb3_m4 pb3_cache recomp | tail -1
+ninja -C "$BUILD" -j3 pb3_m4 pb3_cache pb3_config recomp | tail -1
 pon() { install -D -m "$1" "$2" "$R/$3"; }   # pon MODO ORIGEN DESTINO
 
 pon 755 tools/lanzador/payback3 usr/bin/payback3
-for b in pb3_m4 pb3_cache recomp; do pon 755 "$BUILD/$b" "usr/libexec/payback3/$b"; llvm-strip "$R/usr/libexec/payback3/$b"; done
+for b in pb3_m4 pb3_cache pb3_config recomp; do pon 755 "$BUILD/$b" "usr/libexec/payback3/$b"; llvm-strip "$R/usr/libexec/payback3/$b"; done
 # El runtime precompilado: el del propio port (rt_pb3) y libbionic recompilada (bionic de AOSP, M8 2). Se enlaza con el juego
 # recompilado en el equipo del usuario (--whole-archive).
 mkdir -p "$R/usr/lib64/payback3"
@@ -34,19 +34,9 @@ if [ -x build-lanzador/pb3_lanzador ]; then
     pon 644 paquete/payback3.svg usr/share/icons/hicolor/scalable/apps/payback3.svg
 fi
 echo "$VER-$REL" > "$P/VERSION"; pon 644 "$P/VERSION" usr/share/payback3/VERSION
-# port.toml por defecto: el de config.cpp con ventana sin bordes, la versión del paquete y el idioma del sistema (lo pone el lanzador).
-python3 -I - tools/run/config.cpp "$P/port.toml" <<'EOF'
-import sys
-s = open(sys.argv[1]).read()
-s = s[s.index('kDefault[] = R"(') + 16:]
-s = s[:s.index(')";')]
-for viejo, nuevo in (('modo = "ventana"   ', 'modo = "sin_bordes"'), ('idioma = "en_US"', 'idioma = "@IDIOMA@"'),
-                     ('version = "auto"            # con varias versiones del juego preparadas, cuál abre scripts/jugar.sh, p. ej. "3.0.5"; "auto" = la\n                            # del .so que se le dé o, sin él, la más nueva',
-                      'version = "@VERSION@"       # la versión del juego que abre payback3 (la cambia al darle el APK de otra); "auto" = la\n                            # más nueva que esté preparada')):
-    assert s.count(viejo) == 1, viejo
-    s = s.replace(viejo, nuevo)
-open(sys.argv[2], "w").write(s)
-EOF
+# Perfil inicial del lanzador, sobre los valores por defecto del port.
+"$BUILD/pb3_config" defectos | sed -e 's/^modo = "ventana"$/modo = "sin_bordes"/' \
+    -e 's/^idioma = "en_US"$/idioma = "@IDIOMA@"/' -e 's/^version = "auto"$/version = "@VERSION@"/' > "$P/port.toml"
 pon 644 "$P/port.toml" usr/share/payback3/port.toml
 for d in README.md LEGAL.md THIRD_PARTY.md; do pon 644 "$d" "usr/share/doc/payback3/$d"; done
 
