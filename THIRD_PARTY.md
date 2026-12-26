@@ -85,7 +85,8 @@ No file is under the GPL or has an advertising clause. Five msun files carry no 
 | [TagLib](https://taglib.org/) 2.3.2 | artist, title and MP3 frame headers | LGPL-2.1-only OR MPL-1.1 |
 | libstdc++, glibc | everything | GPL-3.0 with the GCC runtime exception; LGPL-2.1-or-later |
 | clang, lld | building, and recompiling the game on the user's machine | Apache-2.0 WITH LLVM-exception |
-| Python 3, zenity | launcher | PSF; LGPL-2.1-or-later |
+| Python 3 | terminal launcher and engine | PSF |
+| [Qt Base](https://www.qt.io/) 6.4 or later | optional graphical launcher | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only |
 
 For development only: Unicorn (**GPL-2.0-only**, imported by the comparison tests), Ghidra (Apache-2.0), the Android NDK (its own agreement; nothing from it is redistributed) and
 jadx (Apache-2.0).

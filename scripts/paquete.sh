@@ -25,7 +25,14 @@ pon 644 "$BIONIC_SO" usr/lib64/payback3/libbionic.so    # AArch64: la imagen de 
 pon 644 runtime/recomp_rt.hpp usr/share/payback3/include/recomp_rt.hpp
 pon 644 "targets/$TARGET.meta" "usr/share/payback3/targets/$TARGET.meta"
 for f in apk meta; do pon 644 "tools/py/$f.py" "usr/share/payback3/py/$f.py"; done
-for f in protocolo ventana; do pon 644 "tools/lanzador/$f.py" "usr/share/payback3/py/$f.py"; done
+pon 644 tools/lanzador/protocolo.py usr/share/payback3/py/protocolo.py
+qt=()
+if [ -x build-lanzador/pb3_lanzador ]; then
+    qt=(--with qt)
+    pon 755 build-lanzador/pb3_lanzador usr/libexec/payback3/pb3_lanzador
+    pon 644 paquete/payback3.desktop usr/share/applications/payback3.desktop
+    pon 644 paquete/payback3.svg usr/share/icons/hicolor/scalable/apps/payback3.svg
+fi
 echo "$VER-$REL" > "$P/VERSION"; pon 644 "$P/VERSION" usr/share/payback3/VERSION
 # port.toml por defecto: el de config.cpp con ventana sin bordes, la versión del paquete y el idioma del sistema (lo pone el lanzador).
 python3 -I - tools/run/config.cpp "$P/port.toml" <<'EOF'
@@ -41,8 +48,6 @@ for viejo, nuevo in (('modo = "ventana"   ', 'modo = "sin_bordes"'), ('idioma = 
 open(sys.argv[2], "w").write(s)
 EOF
 pon 644 "$P/port.toml" usr/share/payback3/port.toml
-pon 644 paquete/payback3.desktop usr/share/applications/payback3.desktop
-pon 644 paquete/payback3.svg usr/share/icons/hicolor/scalable/apps/payback3.svg
 for d in README.md LEGAL.md THIRD_PARTY.md; do pon 644 "$d" "usr/share/doc/payback3/$d"; done
 
 # Licencias: THIRD_PARTY.md (qué hay y de quién) y el texto de cada licencia, sacado de las fuentes que se compilaron.
@@ -84,8 +89,9 @@ EOF
 [ -z "${SOLO_RAIZ:-}" ] || exit 0   # scripts/build.sh: se usa desde ahí, sin hacer el RPM
 tar -C "$BUILD/paquete/raiz" --owner=0 --group=0 --sort=name -czf "$P/rpmbuild/SOURCES/$N.tar.gz" "$N"
 sed "s/@VER@/$VER/; s/@REL@/$REL/" paquete/payback3.spec > "$P/rpmbuild/SPECS/payback3.spec"
-rpmbuild --define "_topdir $P/rpmbuild" -bb "$P/rpmbuild/SPECS/payback3.spec" > "$P/rpmbuild.log" 2>&1 || { tail -30 "$P/rpmbuild.log"; exit 1; }
-RPM=$(ls "$P"/rpmbuild/RPMS/x86_64/payback3-*.rpm)
-{ echo "RPM: $RPM ($(du -h "$RPM" | cut -f1)), sha256 $(sha256sum "$RPM" | cut -c1-16)"
-  rpm -qp --requires "$RPM" | grep -v '^rpmlib' | tr '\n' ' '; echo
-  rpm -qlp "$RPM" | wc -l | sed 's/$/ ficheros/'; } | tee "${1:-/dev/null}"
+rpmbuild "${qt[@]}" --define "_topdir $P/rpmbuild" -bb "$P/rpmbuild/SPECS/payback3.spec" > "$P/rpmbuild.log" 2>&1 || { tail -30 "$P/rpmbuild.log"; exit 1; }
+for RPM in "$P"/rpmbuild/RPMS/x86_64/payback3-*.rpm; do
+    echo "RPM: $RPM ($(du -h "$RPM" | cut -f1)), sha256 $(sha256sum "$RPM" | cut -c1-16)"
+    rpm -qp --requires "$RPM" | grep -v '^rpmlib' | tr '\n' ' '; echo
+    rpm -qlp "$RPM" | wc -l | sed 's/$/ ficheros/'
+done | tee "${1:-/dev/null}"

@@ -94,7 +94,7 @@ Start here if you want to port it (Windows help is welcome):
 | `runtime/recomp_rt.hpp` | `__int128`, Clang vector and `musttail` extensions, System V calling convention: use Clang, not MSVC |
 | `tools/common/elf_image.hpp` | `<elf.h>` from glibc |
 | `tools/bc7/bc7cache.cpp` | `fsync` of folders and atomic `rename` |
-| `tools/lanzador/payback3` | XDG folders, zenity, `/proc/meminfo`, linking a `.so` with lld |
+| `tools/lanzador/payback3` | XDG folders, `/proc/meminfo`, linking a `.so` with lld |
 | `scripts/` | Bash, GNU tools and sysfs |
 
 SDL3 already covers the window, input and audio. Only Fedora with an AMD GPU has been tested, so reports from other distributions and GPUs are useful too.

@@ -2,7 +2,8 @@
 
 estado no escribe. requisitos publica estado y comprobaciones. preparar acepta una ruta
 opcional y conserva la selección hasta extraerla. jugar exige una instalación lista.
-SIGTERM cancela la preparación. fin cierra la operación con el estado actual.
+SIGTERM cancela la preparación. Con PB3_LANZADOR_STDIN=1, cerrar stdin también cancela
+la operación. fin cierra la operación con el estado actual.
 """
 import json
 import os
@@ -12,6 +13,7 @@ import time
 import traceback
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Thread
 
 
 def emitir(tipo, **datos):
@@ -161,6 +163,16 @@ def abrir_registro(motor, escribir):
     return open(os.path.join(motor.ESTADO, "lanzador.log"), "a", buffering=1)
 
 
+def vigilar_stdin(control):
+    # Un proceso de consola en Windows no recibe SIGTERM desde QProcess.
+    try:
+        while os.read(sys.stdin.fileno(), 1):
+            pass
+    except OSError:
+        return
+    control.cancelada.set()
+
+
 def iniciar(motor, accion, ruta):
     ui = interfaz(motor)
     escribir = accion in ("preparar", "jugar")
@@ -169,8 +181,10 @@ def iniciar(motor, accion, ruta):
         with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=escribir):
             if padre := os.environ.get("PB3_LANZADOR_PADRE"):
                 motor.vigilar_padre(int(padre))
-            ui.control.comprobar()
+            if os.environ.get("PB3_LANZADOR_STDIN") == "1":
+                Thread(target=vigilar_stdin, args=(ui.control,), daemon=True).start()
             try:
+                ui.control.comprobar()
                 ejecutar(motor, ui, accion, ruta)
             except motor.FalloJuego as e:
                 registrar_fallo(motor, ui, str(e), e.registro)

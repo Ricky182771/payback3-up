@@ -1,6 +1,7 @@
 # payback3.spec — M8. Lo genera scripts/paquete.sh (pone @VER@ y @REL@) a partir de un árbol ya compilado: el paquete no
 # compila nada al construirse y no lleva nada del juego; el juego se recompila en el equipo del usuario, desde su APK.
 %global debug_package %{nil}
+%bcond_with qt
 # libbionic.so es AArch64 (una imagen de datos para el runtime): ni strip ni dependencias automáticas para lo de lib64/payback3.
 %global __os_install_post %{nil}
 %global __provides_exclude_from ^%{_libdir}/payback3/.*$
@@ -31,14 +32,23 @@ Requires:       vulkan-tools
 Requires:       mesa-vulkan-drivers
 # El lanzador.
 Requires:       python3
-Requires:       zenity
-Requires:       gtk4 >= 4.10
-Requires:       python3-gobject
 
 %description
-Lanzador, recompilador y runtime de Payback 3 UP, el port no oficial de Payback 3 para Linux x86-64. La primera vez pide el APK del juego (el del usuario,
-de Play Store), comprueba que es la versión admitida, recompila su código en el equipo con clang y prepara las texturas; después
-abre el juego. El paquete no contiene ningún fichero del juego.
+Lanzador, recompilador y runtime de Payback 3 UP, el port no oficial de Payback 3 para Linux x86-64. Recibe los APK de la copia del usuario,
+comprueba la versión, recompila el código con clang, prepara las texturas y abre el juego. El paquete no contiene ningún fichero del juego.
+
+%if %{with qt}
+%package qt
+Summary:        Lanzador gráfico de Payback 3 UP
+License:        MIT
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+Requires:       qt6-qtbase-gui >= 6.4
+Recommends:     qt6-qttranslations
+
+%description qt
+Ventana para comprobar los requisitos, importar los APK, preparar el juego y abrirlo.
+
+%endif
 
 %prep
 %setup -q
@@ -50,10 +60,18 @@ cp -a usr %{buildroot}/
 
 %files
 %{_bindir}/payback3
-%{_libexecdir}/payback3/
+%dir %{_libexecdir}/payback3
+%{_libexecdir}/payback3/pb3_m4
+%{_libexecdir}/payback3/pb3_cache
+%{_libexecdir}/payback3/recomp
 %{_libdir}/payback3/
 %{_datadir}/payback3/
-%{_datadir}/applications/payback3.desktop
-%{_datadir}/icons/hicolor/scalable/apps/payback3.svg
 %doc %{_docdir}/payback3/
 %license %{_datadir}/licenses/payback3/
+
+%if %{with qt}
+%files qt
+%{_libexecdir}/payback3/pb3_lanzador
+%{_datadir}/applications/payback3.desktop
+%{_datadir}/icons/hicolor/scalable/apps/payback3.svg
+%endif

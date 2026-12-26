@@ -98,7 +98,7 @@ def clave_version(v):
     return tuple(int(x) if x.isdigit() else 0 for x in v.replace("-", ".").split("."))
 
 
-# ---------------------------------------------------------------- interfaz: terminal o ventanas (zenity)
+# ---------------------------------------------------------------- interfaz de terminal
 class Fallo(Exception):
     """Un error que el usuario puede resolver: el mensaje dice cómo."""
 
@@ -187,8 +187,6 @@ class Control:
 class Interfaz:
     def __init__(self):
         self.terminal = sys.stdin.isatty() and sys.stdout.isatty()
-        # PB3_INTERFAZ=texto: sin ventanas aunque no haya terminal (pruebas con guion, registros)
-        self.zenity = shutil.which("zenity") if not self.terminal and os.environ.get("PB3_INTERFAZ") != "texto" else None
         self.log = None
         self.control = Control()
 
@@ -204,8 +202,6 @@ class Interfaz:
     def error(self, texto):
         self.registro("ERROR: " + texto)
         print("payback3: " + texto, file=sys.stderr, flush=True)
-        if self.zenity:
-            subprocess.run([self.zenity, "--error", "--title=Payback 3 UP", "--no-markup", "--width=500", "--text=" + texto])
 
     def leer_terminal(self, mensaje):
         anterior = signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -217,8 +213,6 @@ class Interfaz:
     def pregunta(self, texto):
         if self.terminal:
             return self.leer_terminal(texto + " [s/N] ").strip().lower() in ("s", "si", "sí", "y", "yes")
-        if self.zenity:
-            return subprocess.run([self.zenity, "--question", "--title=Payback 3 UP", "--no-markup", "--width=500", "--text=" + texto]).returncode == 0
         return False
 
     def elegir_apk(self):
@@ -228,12 +222,7 @@ class Interfaz:
             print(texto)
             r = self.leer_terminal("Ruta del APK o de la carpeta: ").strip().strip("'\"")
             return os.path.expanduser(r) if r else None
-        if not self.zenity:
-            raise Fallo(texto + " Ejecuta: payback3 RUTA")
-        subprocess.run([self.zenity, "--info", "--title=Payback 3 UP", "--no-markup", "--width=500", "--text=" + texto])
-        r = subprocess.run([self.zenity, "--file-selection", "--title=Elige el APK de Payback 3 (o la carpeta con los splits)",
-                            "--file-filter=APK | *.apk *.apks *.xapk", "--file-filter=Todo | *"], capture_output=True, text=True)
-        return r.stdout.strip() or None
+        raise Fallo(texto + " Ejecuta: payback3 RUTA")
 
     def etapa(self, nombre, titulo):
         self.control.comprobar()
@@ -248,16 +237,11 @@ class Interfaz:
 
 
 class Progreso:
-    """Barra con tiempo estimado: en la terminal, una línea que se reescribe; sin ella, una ventana de zenity."""
+    """Barra con tiempo estimado en la terminal."""
 
     def __init__(self, ui, titulo):
-        self.ui, self.titulo, self.t0, self.p, self.decena = ui, titulo, time.monotonic(), None, -1
-        ui.registro(titulo)
-        if ui.zenity:
-            self.p = subprocess.Popen([ui.zenity, "--progress", "--title=Payback 3 UP", "--text=" + titulo, "--percentage=0",
-                                       "--auto-close", "--width=500"], stdin=subprocess.PIPE, text=True)
-        else:
-            print(titulo, flush=True)
+        self.ui, self.titulo, self.t0, self.decena = ui, titulo, time.monotonic(), -1
+        ui.info(titulo)
 
     def __call__(self, hecho, total, detalle=""):
         self.ui.control.comprobar()
@@ -265,13 +249,7 @@ class Progreso:
         t = time.monotonic() - self.t0
         quedan = f"; quedan ~{minutos(t / f - t)}" if 0.02 < f < 1 else ""
         texto = f"{detalle}{quedan}"
-        if self.p:
-            try:
-                self.p.stdin.write(f"{int(f * 100)}\n# {self.titulo}: {texto}\n")
-                self.p.stdin.flush()
-            except BrokenPipeError:   # el usuario cerró la ventana: lo hecho se queda y sigue la próxima vez
-                raise Cancelado("Preparación cancelada. Puedes reanudarla desde el último trabajo guardado.")
-        elif self.ui.terminal:
+        if self.ui.terminal:
             n = int(f * 30)
             print(f"\r  [{'#' * n}{'-' * (30 - n)}] {f * 100:3.0f} % {texto}\033[K", end="", flush=True)
         elif int(f * 10) != self.decena:   # sin terminal: una línea cada 10 %
@@ -280,12 +258,8 @@ class Progreso:
 
     def fin(self, texto):
         self.ui.registro(f"{self.titulo}: {texto} ({minutos(time.monotonic() - self.t0)})")
-        if self.p:
-            self.p.stdin.close()
-            self.p.wait()
-        else:
-            print(f"\r  {texto} en {minutos(time.monotonic() - self.t0)}\033[K" if self.ui.terminal else
-                  f"  {texto} en {minutos(time.monotonic() - self.t0)}", flush=True)
+        print(f"\r  {texto} en {minutos(time.monotonic() - self.t0)}\033[K" if self.ui.terminal else
+              f"  {texto} en {minutos(time.monotonic() - self.t0)}", flush=True)
 
 
 def minutos(s):
@@ -911,9 +885,9 @@ def diagnostico():
         out.append(f"Dispositivos Vulkan: {', '.join(gpu_vulkan())}")
     except Fallo as e:
         out.append(f"GPU: {e}")
-    for p in ("clang++", "ld.lld", "zenity"):
+    for p in ("clang++", "ld.lld"):
         w = shutil.which(p)
-        v = subprocess.run([p, "--version"], capture_output=True, text=True).stdout.splitlines()[0] if w and p != "zenity" else ""
+        v = subprocess.run([p, "--version"], capture_output=True, text=True).stdout.splitlines()[0] if w else ""
         out.append(f"{p}: {w or 'NO ESTÁ'} {v}")
     version, juego = juego_preparado()
     out.append(f"juego: {version or 'sin preparar'} en {juego or os.path.join(DATOS, 'juego')}")
@@ -1003,9 +977,17 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--lanzador"]:
         if len(sys.argv) > 3:
             sys.exit("Uso: payback3 --lanzador [APK o carpeta]")
+        checkout = Path(os.path.abspath(sys.argv[0])).parent
+        local = checkout / "build-lanzador" / "pb3_lanzador"
+        instalado = Path(LIBEXEC, "pb3_lanzador")
+        ventana = local if (checkout / "tools/lanzador/qt/CMakeLists.txt").is_file() and os.access(local, os.X_OK) else instalado
+        if not os.access(ventana, os.X_OK):
+            sys.exit("No está compilado el lanzador gráfico. Instala payback3-qt si usas el RPM, o compílalo desde el repositorio con estos comandos.\n"
+                     "  cmake -S tools/lanzador/qt -B build-lanzador -G Ninja -DBUILD_TESTING=OFF\n"
+                     "  cmake --build build-lanzador --parallel 3\n"
+                     "En la terminal, usa payback3 [APK o carpeta].")
         try:
-            import ventana
-        except (ImportError, ValueError):
-            sys.exit("El lanzador gráfico necesita GTK 4 y PyGObject. En Fedora: sudo dnf install gtk4 python3-gobject")
-        sys.exit(ventana.main(os.path.realpath(__file__), sys.argv[2] if len(sys.argv) == 3 else None))
+            os.execv(ventana, [str(ventana), "--motor", os.path.realpath(__file__), "--", *sys.argv[2:]])
+        except OSError as e:
+            sys.exit(f"No se pudo abrir el lanzador gráfico. {e}\nEn la terminal, usa payback3 [APK o carpeta].")
     sys.exit(main(sys.argv[1:]))

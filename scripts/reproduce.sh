@@ -446,7 +446,7 @@ CONTROL=2 scripts/m6_calidad.sh "$M6/control" "$EV6/control"
 scripts/m6_calidad.sh "$M6/calidad" "$EV6/calidad"
 step "34. (M8 4, 5) el RPM y su auditoría: nada del juego dentro"
 scripts/paquete.sh "$EV8/4_paquete.txt"
-RPM=$(ls "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-*.rpm)
+RPM=$(ls "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-[0-9]*.rpm)
 PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$RPM" "$EV8/5_auditoria.md"
 # Control: con 64 B del .so y 48 de una frase del juego metidos en el paquete, la auditoría tiene que fallar, y solo por ellos.
 if PB3_CONTROL=1 PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$RPM" "$EV8/5_auditoria_control.md"; then

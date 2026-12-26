@@ -45,8 +45,8 @@ An x86-64 CPU with AVX2 and FMA, a GPU with Vulkan and BC7 textures, and these F
 
 ```sh
 sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
-  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers zenity android-tools \
-  libvorbis-devel opusfile-devel taglib-devel gtk4 python3-gobject
+  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers android-tools \
+  libvorbis-devel opusfile-devel taglib-devel
 ```
 
 Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs:
@@ -86,12 +86,28 @@ scripts/build.sh                              # builds the port and creates ./pa
 
 None of this needs the game files. If the download is interrupted, run `scripts/terceros.sh` again: it keeps what was already complete.
 
+### Optional graphical launcher
+
+For the RPM, install the matching `payback3-qt` package. Building the window from source requires Qt 6 Widgets and Qt Concurrent (Qt 6.4 or later).
+Install them with `sudo dnf install qt6-qtbase-devel` on Fedora and build the window in its own directory.
+
+```sh
+cmake -S tools/lanzador/qt -B build-lanzador -G Ninja -DBUILD_TESTING=OFF
+cmake --build build-lanzador --parallel 3
+```
+
+This builds only the window. The port and terminal launcher work without Qt. If the window is built before running
+`scripts/paquete.sh`, that script includes a separate `payback3-qt` RPM.
+
 ## Usage
 
 Open **Payback 3 UP** from the applications menu or run `./payback3 --lanzador`. The window checks CPU, Vulkan, compiler, memory and disk space.
-Choose a local APK, a .apks or .xapk archive, or a folder of split APKs, then select **Preparar**. Use **Cancelar** to stop and **Reanudar**
-to continue from the last completed work, even after reopening the window. Once preparation finishes, select **Jugar**. Use **Ver registro**
+Choose a local APK, a .apks or .xapk archive, or a folder of split APKs, then select **Prepare**. Use **Cancel** to stop and **Resume**
+to continue from the last completed work, even after reopening the window. Once preparation finishes, select **Play**. Use **View log**
 to read the latest failure log.
+
+The window uses Spanish on Spanish systems and English elsewhere. The **Theme** selector offers **System**, **Light** and **Dark**.
+System checks and failure details from the engine are in Spanish. The Fedora package `qt6-qttranslations` also localizes the standard file dialog controls.
 
 The terminal launcher still prepares the game and starts it in one command:
 
@@ -182,6 +198,9 @@ reads the music folders in read-only mode. The decoder dependencies and versions
 - **The game closes with an error**: open an issue with the output of `./payback3 --diagnostico`. Remove personal paths first.
 
 ## Contributing
+
+To run the window tests, configure its build with `-DBUILD_TESTING=ON`, then run `cmake --build build-lanzador --parallel 3` and
+`ctest --test-dir build-lanzador --output-on-failure`. The tests use a simulated engine and run offscreen.
 
 Small pull requests are welcome. **Never upload game files, or code generated from the game.** Run `scripts/check-clean.sh` before each commit and read
 [AGENTS.md](AGENTS.md). Help with a **Windows** version is especially wanted: that file lists the code that depends on Linux.
