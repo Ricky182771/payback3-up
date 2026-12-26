@@ -214,11 +214,63 @@ def analizar_radio(motor, control):
         raise configuracion.ErrorConfig("instalacion", "Falta pb3_config. Vuelve a construir o reinstala el port.") from exc
 
 
-def ejecutar(motor, ui, accion, ruta):
+def mantener(motor, ui, accion, pedido):
+    import mantenimiento
+
+    control = ui.control
+    if accion == "mantenimiento-listar":
+        emitir("mantenimiento", respaldos=mantenimiento.listar_respaldos(motor))
+    elif accion == "mantenimiento-carpeta":
+        ruta = mantenimiento.abrir_carpeta(motor, pedido.get("carpeta"))
+        emitir("mantenimiento", ruta=str(ruta))
+    elif accion == "mantenimiento-diagnostico":
+        emitir("mantenimiento", texto=mantenimiento.diagnostico(motor))
+    elif accion == "mantenimiento-respaldar":
+        emitir("etapa", id="respaldar", detalle="Copiando y verificando las partidas…")
+        emitir("mantenimiento", respaldo=mantenimiento.respaldar(motor, control))
+    elif accion == "mantenimiento-restaurar":
+        if pedido.get("confirmado") is not True:
+            raise configuracion.ErrorConfig("confirmacion", "Confirma la restauración de las partidas.")
+        emitir("etapa", id="restaurar", detalle="Verificando el respaldo y guardando las partidas actuales…")
+        emitir("mantenimiento", respaldo=mantenimiento.restaurar(motor, control, pedido.get("respaldo")))
+    else:
+        operacion = pedido.get("operacion")
+        if operacion not in ("limpiar", "reconstruir"):
+            raise configuracion.ErrorConfig("invalida", "Operación de mantenimiento desconocida.")
+        if operacion == "reconstruir":
+            version, juego = motor.juego_preparado()
+            if not juego:
+                raise configuracion.ErrorConfig("sin_juego", "Prepara el juego antes de reconstruirlo.")
+            if accion == "mantenimiento-aplicar":
+                motor.comprobar_dependencias(ui)
+        plan = mantenimiento.plan(motor, operacion)
+        if accion == "mantenimiento-plan":
+            emitir("mantenimiento", **plan)
+            return
+        if pedido.get("revision") != plan["revision"]:
+            raise configuracion.ErrorConfig("plan_cambio", "Las cachés cambiaron. Vuelve a revisar la lista.")
+        ui.etapa("limpiar", "Eliminando los archivos mostrados…")
+        mantenimiento.borrar_cache(motor, control, plan["entradas"])
+        if operacion == "reconstruir":
+            motor.recompilar(ui, version, juego)
+        emitir("mantenimiento", completo=True)
+
+
+MANTENIMIENTO = ("mantenimiento-listar", "mantenimiento-carpeta", "mantenimiento-diagnostico",
+                 "mantenimiento-respaldar", "mantenimiento-restaurar", "mantenimiento-plan", "mantenimiento-aplicar")
+MANTENIMIENTO_CON_PETICION = ("mantenimiento-carpeta", "mantenimiento-restaurar",
+                             "mantenimiento-plan", "mantenimiento-aplicar")
+
+
+def ejecutar(motor, ui, accion, ruta, pedido):
     if accion in ("config-leer", "config-guardar"):
         ajustes(motor, accion)
     elif accion == "radio-analizar":
         analizar_radio(motor, ui.control)
+    elif accion in MANTENIMIENTO:
+        ruta_config = Path(os.environ.get("PB3_CONFIG") or motor.PORT_TOML)
+        with configuracion.bloqueo(ruta_config):
+            mantener(motor, ui, accion, pedido)
     elif accion == "requisitos":
         emitir("estado", **estado(motor))
         requisitos(motor, ui, ruta)
@@ -263,17 +315,18 @@ def error_config_archivo(exc):
 def iniciar(motor, accion, ruta):
     ui = interfaz(motor)
     escribir = accion in ("preparar", "jugar")
-    bloquear = escribir or (accion == "config-guardar" and os.name != "nt")
+    bloquear = escribir or accion in MANTENIMIENTO or (accion == "config-guardar" and os.name != "nt")
     codigo = 0
     try:
         with abrir_registro(motor, escribir) as ui.log, ui.control.operacion(bloquear=bloquear):
             if padre := os.environ.get("PB3_LANZADOR_PADRE"):
                 motor.vigilar_padre(int(padre))
-            if os.environ.get("PB3_LANZADOR_STDIN") == "1" and accion not in ("config-guardar", "radio-analizar"):
-                Thread(target=vigilar_stdin, args=(ui.control,), daemon=True).start()
             try:
+                pedido = leer_peticion() if accion in MANTENIMIENTO_CON_PETICION else {}
+                if os.environ.get("PB3_LANZADOR_STDIN") == "1" and accion not in ("config-guardar", "radio-analizar"):
+                    Thread(target=vigilar_stdin, args=(ui.control,), daemon=True).start()
                 ui.control.comprobar()
-                ejecutar(motor, ui, accion, ruta)
+                ejecutar(motor, ui, accion, ruta, pedido)
             except configuracion.ErrorConfig as e:
                 emitir("error", id=e.codigo, detalle=str(e), registro=None)
                 codigo = 1
@@ -284,7 +337,7 @@ def iniciar(motor, accion, ruta):
                 ui.registro(str(e))
                 codigo = 130
             except OSError as e:
-                if accion.startswith("config-") or accion == "radio-analizar":
+                if accion.startswith("config-") or accion == "radio-analizar" or accion in MANTENIMIENTO:
                     error_config_archivo(e)
                 else:
                     registrar_fallo(motor, ui, motor.error_de_disco(e))
@@ -298,7 +351,7 @@ def iniciar(motor, accion, ruta):
                 codigo = 1
     except (motor.Fallo, OSError) as e:
         ui.log = None
-        if accion == "config-guardar":
+        if accion == "config-guardar" or accion in MANTENIMIENTO:
             if isinstance(e, OSError):
                 error_config_archivo(e)
             else:
@@ -311,7 +364,9 @@ def iniciar(motor, accion, ruta):
 
 
 def main(motor, args):
-    if not args or args[0] not in ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar", "radio-analizar") or len(args) > (2 if args[0] in ("preparar", "requisitos") else 1):
+    acciones = ("estado", "requisitos", "preparar", "jugar", "config-leer", "config-guardar",
+                "radio-analizar", *MANTENIMIENTO)
+    if not args or args[0] not in acciones or len(args) > (2 if args[0] in ("preparar", "requisitos") else 1):
         emitir("error", detalle="Operación desconocida del lanzador.", registro=None)
         emitir("fin", codigo=2, **estado(motor))
         return 2

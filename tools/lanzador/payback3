@@ -9,8 +9,8 @@ Nada del juego viene en el paquete: todo sale de tu APK.
   payback3 --lanzador [APK] abre la ventana para comprobar requisitos, preparar y jugar
   payback3 --version      versión del port y del juego que admite
   payback3 --reconstruir  vuelve a recompilar el juego y a repasar la caché de texturas
-  payback3 --limpiar      borra lo generado; pregunta antes de tocar partidas y configuración
-  payback3 --diagnostico  versión, GPU, rutas y cachés, para adjuntar a un aviso de fallo
+  payback3 --limpiar      muestra y borra las cachés generadas, previa confirmación
+  payback3 --diagnostico  versión, estado y requisitos, para adjuntar a un aviso de fallo
 
 Cada paso es atómico y se puede cortar (incluso un apagón): se trabaja en una carpeta "*.tmp" o en ficheros ".tmp" que solo se
 renombran al terminar; la siguiente vez lo que quedó a medias se borra y se rehace, y lo terminado se aprovecha.
@@ -1010,12 +1010,6 @@ def juego_preparado():
     return (v, os.path.join(d, v)) if v else (None, None)
 
 
-def tam_mb(ruta):
-    if not os.path.exists(ruta):
-        return "no existe"
-    return f"{bytes_en_disco(ruta) / MB:.0f} MB"
-
-
 def bytes_en_disco(ruta):
     if os.path.isfile(ruta):
         return os.path.getsize(ruta)
@@ -1088,57 +1082,19 @@ def preparar(ui, ruta=None, *, reconstruir=False, persistir=False):
     return version, juego, lib
 
 
-def diagnostico():
-    out = [f"payback3 {VERSION_PORT}; juego admitido: {', '.join(versiones_admitidas())}; prefijo {PREFIX}"]
-    for f in ("/etc/os-release",):
-        out += [l.strip() for l in open(f) if l.startswith("PRETTY_NAME")]
-    u = os.uname()
-    out.append(f"kernel {u.release} {u.machine}; CPU {os.cpu_count()} hilos; RAM libre {memoria_disponible_mb()} MB")
-    try:
-        out.append(f"Dispositivos Vulkan: {', '.join(gpu_vulkan())}")
-    except Fallo as e:
-        out.append(f"GPU: {e}")
-    for p in ("clang++", "ld.lld"):
-        w = shutil.which(p)
-        v = subprocess.run([p, "--version"], capture_output=True, text=True).stdout.splitlines()[0] if w else ""
-        out.append(f"{p}: {w or 'NO ESTÁ'} {v}")
-    version, juego = juego_preparado()
-    out.append(f"juego: {version or 'sin preparar'} en {juego or os.path.join(DATOS, 'juego')}")
-    if juego:
-        sha = leer_json(os.path.join(juego, "completo.json")).get("so_sha256", "")
-        out.append(f"  .so sha256 {sha}")
-        try:
-            lib = ruta_lib(version, sha)
-            out.append(f"  libpb3: {lib} ({tam_mb(lib)})")
-        except (Fallo, OSError) as e:
-            out.append(f"  libpb3: {e}")
-    for nombre, r in (("partidas", PARTIDAS), ("caché de texturas", os.path.join(CACHE, "bc7")), ("caché del juego (mips)",
-                      os.path.join(CACHE, "juego")), ("objetos de compilación", os.path.join(CACHE, "obra")),
-                      ("configuración", PORT_TOML)):
-        out.append(f"{nombre}: {r} ({tam_mb(r)})")
-    regs = os.path.join(ESTADO, "registros")
-    if os.path.isdir(regs) and os.listdir(regs):
-        ult = os.path.join(regs, sorted(os.listdir(regs))[-1], "stderr.txt")
-        out.append(f"último registro: {ult}")
-        if os.path.exists(ult):
-            out += ["  " + l for l in open(ult, errors="replace").read().splitlines()[-25:]]
-    return "\n".join(out)
-
-
 def limpiar(ui):
-    borrar = [os.path.join(DATOS, "juego"), CACHE, os.path.join(ESTADO, "registros")]
-    ui.info("Se borra lo que se puede volver a generar:\n  " + "\n  ".join(f"{b} ({tam_mb(b)})" for b in borrar))
-    for b in borrar:
-        shutil.rmtree(b, ignore_errors=True)
-    Path(archivo_importacion()).unlink(missing_ok=True)
-    if os.path.isdir(PARTIDAS) and ui.pregunta(f"¿Borrar también las PARTIDAS guardadas ({PARTIDAS})? No se pueden recuperar."):
-        shutil.rmtree(PARTIDAS)
-        ui.info("Partidas borradas.")
-    else:
-        ui.info(f"Las partidas se quedan en {PARTIDAS}.")
-    if os.path.exists(PORT_TOML) and ui.pregunta(f"¿Borrar también la configuración ({PORT_TOML})?"):
-        os.remove(PORT_TOML)
-    ui.info("Hecho.")
+    import mantenimiento
+
+    motor = sys.modules[__name__]
+    entradas = mantenimiento.plan(motor, "limpiar")["entradas"]
+    if not entradas:
+        ui.info("No hay cachés para limpiar.")
+        return
+    ui.info("Cachés que se borrarán:\n  " + "\n  ".join(
+        f"{e['ruta']} ({e['bytes']} bytes)" for e in entradas))
+    if ui.pregunta("¿Limpiar estas cachés?"):
+        mantenimiento.borrar_cache(motor, ui.control, entradas)
+        ui.info("Cachés limpiadas.")
 
 
 def main(args):
@@ -1150,14 +1106,18 @@ def main(args):
         print(f"Payback 3 UP {VERSION_PORT} (Payback 3 {', '.join(sorted(versiones_admitidas(), key=clave_version))})")
         return 0
     if args[:1] == ["--diagnostico"]:
-        print(diagnostico())
+        import mantenimiento
+
+        print(mantenimiento.diagnostico(sys.modules[__name__]))
         return 0
     try:
         os.makedirs(ESTADO, exist_ok=True)
         with open(os.path.join(ESTADO, "lanzador.log"), "a") as ui.log, ui.control.operacion():
             try:
                 if args[:1] == ["--limpiar"]:
-                    limpiar(ui)
+                    ruta_config = Path(os.environ.get("PB3_CONFIG") or PORT_TOML)
+                    with configuracion.bloqueo(ruta_config):
+                        limpiar(ui)
                     return 0
                 reconstruir = args[:1] == ["--reconstruir"]
                 apk = [a for a in args if not a.startswith("--")]

@@ -1,8 +1,10 @@
 #include "ventana.hpp"
+#include "mantenimiento.hpp"
 #include "configuracion.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDoubleSpinBox>
@@ -576,6 +578,72 @@ private slots:
         const auto salida = qEnvironmentVariable("PB3_PRUEBA_CONFIG_GUARDADA");
         if (!salida.isEmpty())
             QVERIFY(QFile::copy(ruta, salida));
+    }
+
+    void mantenimientoMotorReal()
+    {
+        const auto motor = qEnvironmentVariable("PB3_PRUEBA_CONFIG_MOTOR");
+        if (motor.isEmpty())
+            QSKIP("La prueba requiere el motor empaquetado.");
+        for (const auto &nombre : {"CONFIG", "DATA", "CACHE", "STATE"})
+            qputenv(QByteArray("XDG_") + nombre + "_HOME", home->filePath(QByteArray(nombre).toLower()).toUtf8());
+
+        const auto cache = home->filePath("cache/payback3/bc7");
+        QVERIFY(QDir().mkpath(cache));
+        QFile fichero(cache + "/entrada");
+        QVERIFY(fichero.open(QIODevice::WriteOnly));
+        QCOMPARE(fichero.write(QByteArray(8192, 'x')), 8192);
+        fichero.close();
+
+        Ventana ventana({motor, {}}, {}, true);
+        ventana.show();
+        ventana.findChild<QComboBox *>("tema")->setCurrentIndex(1);
+        ventana.findChild<QPushButton *>("abrirMantenimiento")->click();
+        auto *dialogo = ventana.findChild<Mantenimiento *>();
+        QVERIFY(dialogo);
+        auto *estado = dialogo->findChild<QLabel *>("estadoMantenimiento");
+        QTRY_COMPARE(estado->text(), "Todavía no hay respaldos.");
+        auto *restaurar = dialogo->findChild<QPushButton *>("restaurarPartidas");
+        QVERIFY(!restaurar->isEnabled());
+        dialogo->findChild<QPushButton *>("respaldarPartidas")->click();
+        auto *respaldos = dialogo->findChild<QComboBox *>("respaldos");
+        QTRY_COMPARE(respaldos->count(), 1);
+        respaldos->setCurrentIndex(0);
+        QVERIFY(restaurar->isEnabled());
+        QDesktopServices::setUrlHandler("file", this, "recibirCarpeta");
+        dialogo->findChild<QPushButton *>("carpeta-partidas")->click();
+        QTRY_COMPARE(carpetaRegistro, QUrl::fromLocalFile(home->filePath("data/payback3/partidas")));
+        dialogo->findChild<QPushButton *>("copiarDiagnostico")->click();
+        QTRY_COMPARE(estado->text(), "Diagnóstico copiado.");
+        QVERIFY(QApplication::clipboard()->text().startsWith("Payback 3 UP"));
+        QVERIFY(!QApplication::clipboard()->text().contains(home->path()));
+        const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        if (!capturas.isEmpty())
+            QVERIFY(dialogo->grab().save(QDir(capturas).filePath("mantenimiento.png")));
+
+        auto *limpiar = dialogo->findChild<QPushButton *>("limpiarCache");
+        const auto responder = [&](QMessageBox::StandardButton respuesta) {
+            QTimer espera;
+            connect(&espera, &QTimer::timeout, this, [&] {
+                if (auto *cuadro = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    QVERIFY(cuadro->text().contains("8.0") || cuadro->text().contains("8,0"));
+                    QVERIFY(cuadro->text().contains("/bc7"));
+                    if (respuesta == QMessageBox::Cancel && !capturas.isEmpty())
+                        QVERIFY(cuadro->grab().save(QDir(capturas).filePath("limpieza-confirmacion.png")));
+                    cuadro->button(respuesta)->click();
+                    espera.stop();
+                }
+            });
+            espera.start(20);
+            limpiar->click();
+            QTRY_VERIFY(!espera.isActive());
+            QTRY_VERIFY(limpiar->isEnabled());
+        };
+        responder(QMessageBox::Cancel);
+        QVERIFY(QFile::exists(fichero.fileName()));
+        responder(QMessageBox::Yes);
+        QCOMPARE(estado->text(), "Cachés limpiadas.");
+        QVERIFY(!QFile::exists(fichero.fileName()));
     }
 
     void radioInterfaz()

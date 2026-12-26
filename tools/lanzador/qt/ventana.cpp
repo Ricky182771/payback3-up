@@ -1,5 +1,6 @@
 #include "ventana.hpp"
 #include "configuracion.hpp"
+#include "mantenimiento.hpp"
 
 #include <QAction>
 #include <QApplication>
@@ -300,6 +301,15 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
         dialogo->setLocale(locale());
         dialogo->open();
     });
+    mantenimiento = new QPushButton;
+    mantenimiento->setObjectName("abrirMantenimiento");
+    connect(mantenimiento, &QPushButton::clicked, this, [this] {
+        auto *dialogo = new Mantenimiento(this->comando, espanol, this);
+        dialogo->setLocale(locale());
+        connect(dialogo, &QDialog::finished, this, [this] { arrancar(); });
+        dialogo->open();
+        dialogo->listar();
+    });
     detener = new QPushButton;
     detener->setObjectName("cancelar");
     connect(detener, &QPushButton::clicked, this, &Ventana::cancelar);
@@ -319,9 +329,11 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     impedimento->setObjectName("impedimento");
     impedimento->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     auto *pie = new QHBoxLayout;
-    pie->addWidget(configuracion);
-    pie->addWidget(verRegistro);
-    pie->addStretch();
+    auto *herramientas = new QHBoxLayout;
+    herramientas->addWidget(configuracion);
+    herramientas->addWidget(mantenimiento);
+    herramientas->addWidget(verRegistro);
+    herramientas->addStretch();
     pie->addWidget(detener);
     pie->addWidget(impedimento, 1);
     pie->addWidget(principal);
@@ -346,6 +358,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     connect(tema, &QComboBox::currentIndexChanged, linea, colorLinea);
     layout->addWidget(linea);
     layout->addWidget(scroll, 1);
+    layout->addLayout(herramientas);
     layout->addLayout(pie);
     auto *marco = new QHBoxLayout(this);
     marco->setContentsMargins(24, 20, 24, 18);
@@ -354,7 +367,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     marco->addStretch(0);
 
     QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, cambiarApk, error, detallesFallo, datosFallo,
-                          abrirCarpetaRegistro, detallesPlan, comprobar, configuracion, verRegistro, detener, principal};
+                          abrirCarpetaRegistro, detallesPlan, comprobar, configuracion, mantenimiento, verRegistro, detener, principal};
     for (size_t i = 1; i < std::size(ordenTab); ++i)
         setTabOrder(ordenTab[i - 1], ordenTab[i]);
 
@@ -400,6 +413,7 @@ void Ventana::retraducir()
     cambiarArchivo->setText(texto("Elegir archivo…", "Choose file…"));
     cambiarCarpeta->setText(texto("Elegir carpeta…", "Choose folder…"));
     configuracion->setText(texto("Con&figuración…", "&Settings…"));
+    mantenimiento->setText(texto("&Mantenimiento…", "&Maintenance…"));
     grupoRequisitos->setTitle(texto("Requisitos del equipo", "System requirements"));
     detallesPlan->setText(texto("Detalles", "Details"));
     detallesPlan->setAccessibleName(texto("Detalles del cálculo de hilos", "Thread calculation details"));
@@ -619,6 +633,7 @@ void Ventana::actualizar()
     cambiarApk->setVisible(lista);
     cambiarApk->setEnabled(reposo);
     configuracion->setEnabled(reposo);
+    mantenimiento->setEnabled(reposo);
     comprobar->setEnabled(reposo);
     avance->setVisible(preparando);
     detener->setVisible(preparando);

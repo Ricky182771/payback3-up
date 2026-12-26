@@ -112,6 +112,7 @@ private:
     QAction *cambiarArchivo;
     QAction *cambiarCarpeta;
     QPushButton *configuracion;
+    QPushButton *mantenimiento;
     QPushButton *comprobar;
     QPushButton *verRegistro;
     QPushButton *detener;

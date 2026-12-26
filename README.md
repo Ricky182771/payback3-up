@@ -194,8 +194,10 @@ On Linux, `[gpu] dispositivo = "auto"` chooses a compatible hardware GPU and pre
 or UUID from `vulkaninfo --summary` to choose a specific GPU. Set it to `"software"` to allow a CPU Vulkan driver for testing. The game log lists the
 detected devices, the one selected and any missing capability.
 
-Saved games are in `~/.local/share/payback3/partidas/`. `./payback3 --limpiar` deletes everything that can be generated again and asks before touching saves or
-settings. `./payback3 --ayuda` lists the other options.
+Saved games are in `~/.local/share/payback3/partidas/`. Open **Maintenance** to rebuild the game, clear caches, find your files, and back up or restore saves.
+Backups stay under the launcher's data directory in `respaldos/partidas/`. The launcher verifies each copy and backs up the current saves before restoring.
+**Copy diagnostics** provides the port and supported versions, installation status, memory, and tool availability.
+`./payback3 --limpiar` lists the caches and asks before deleting them. `./payback3 --ayuda` lists the other options.
 
 ### Vehicle radio
 
@@ -248,7 +250,7 @@ game code generated; see [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md).
 - **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
 - **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3`.
 - **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3 --reconstruir`.
-- **The game closes with an error**: open an issue with the output of `./payback3 --diagnostico`. Remove personal paths first.
+- **The game closes with an error**: open an issue with the output of `./payback3 --diagnostico`.
 - **Windows: configuration error about capstone, SDL3, PNG, zstd or Opus**: the libraries under `third_party/win/` are missing or were built with another toolchain; see *Requirements*.
 - **Windows: `test_config.exe` or `test_bc7.exe` exits with `0xC0000135`**: `SDL3.dll` or a dependency DLL is not found. Add the SDL3 `bin` folder and `third_party\win\install\bin` to `PATH`.
 - **Windows: audio has small gaps right after starting**: the 120 ms buffer is still filling; it should be continuous once the cache is warm. If it persists, check the output of `audio.txt` in the output folder.
