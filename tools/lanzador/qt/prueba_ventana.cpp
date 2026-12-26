@@ -9,10 +9,13 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QListView>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPlainTextEdit>
@@ -25,6 +28,7 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QUrl>
 #include <QtTest>
 
@@ -56,6 +60,7 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, home->filePath("ajustes"));
         qunsetenv("PB3_PRUEBA_MODO");
         qunsetenv("PB3_PRUEBA_ETAPA");
+        qunsetenv("PB3_PRUEBA_RADIO_LENTA");
     }
 
     void cleanup()
@@ -523,18 +528,7 @@ private slots:
         copia.close();
         QVERIFY(!QFile::exists(ruta + ".bak"));
 
-        const auto rutaCapturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
         auto *tabs = dialogo->findChild<QTabWidget *>("pestanasConfig");
-        const QStringList titulos{"ventana", "juego", "gpu", "audio", "raton", "teclado", "mando", "interfaz"};
-        if (!rutaCapturas.isEmpty()) {
-            dialogo->resize(840, 760);
-            for (int i = 0; i < tabs->count(); i++) {
-                tabs->setCurrentIndex(i);
-                QApplication::processEvents();
-                QVERIFY(dialogo->grab().save(QDir(rutaCapturas).filePath(titulos[i] + ".png")));
-            }
-        }
-
         tabs->setCurrentIndex(0);
         auto *render = dialogo->findChild<QComboBox *>("ventana.resolucion_render");
         QCOMPARE(render->count(), 10);
@@ -559,7 +553,169 @@ private slots:
             QVERIFY(QFile::copy(ruta, salida));
     }
 
+    void radioInterfaz()
+    {
+        qputenv("PB3_PRUEBA_MODO", "radio");
+        qputenv("PB3_PRUEBA_RADIO_LENTA", "1");
+        Ventana ventana(comando(), {}, true);
+        ventana.show();
+        ventana.findChild<QPushButton *>("abrirConfiguracion")->click();
+        auto *dialogo = ventana.findChild<Configuracion *>();
+        auto *tabs = dialogo->findChild<QTabWidget *>("pestanasConfig");
+        QTRY_COMPARE(tabs->count(), 9);
+        tabs->setCurrentIndex(8);
+        auto *estado = dialogo->findChild<QLabel *>("estadoRadio");
+        auto *cancelar = dialogo->findChild<QPushButton *>("cancelarRadio");
+        QTRY_VERIFY(cancelar->isVisible());
+        auto *guardar = dialogo->findChild<QPushButton *>("guardarConfig");
+        auto *volumen = dialogo->findChild<QCheckBox *>("radio.volumen");
+        volumen->setChecked(false);
+        QVERIFY(guardar->isEnabled());
+        cancelar->click();
+        QCOMPARE(estado->text(), "Análisis cancelado");
+        QVERIFY(dialogo->findChild<QLabel *>("avisoListasRadio")->isVisible());
+        QVERIFY(!dialogo->findChild<QPushButton *>("anadirEstacion")->isEnabled());
+        QTimer::singleShot(0, dialogo, [] {
+            if (auto *pregunta = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                pregunta->button(QMessageBox::No)->click();
+        });
+        guardar->click();
+        QVERIFY(!QFile::exists(home->filePath("cambios")));
+        qunsetenv("PB3_PRUEBA_RADIO_LENTA");
+        dialogo->findChild<QPushButton *>("alinearRadio")->click();
+        QVERIFY(!dialogo->findChild<QLabel *>("avisoListasRadio")->isVisible());
+        auto *tabla = dialogo->findChild<QTreeWidget *>("estacionesRadio");
+        QCOMPARE(tabla->topLevelItem(0)->text(0), "Mi música");
+        dialogo->findChild<QPushButton *>("bajarEstacion")->click();
+        QCOMPARE(tabla->topLevelItem(0)->text(1), "Ñandú");
+        QTRY_COMPARE(tabla->topLevelItem(0)->text(3), "Mínimo 5");
+        guardar->click();
+        QTRY_COMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "Configuración guardada.");
+        QFile peticion(home->filePath("cambios"));
+        QVERIFY(peticion.open(QIODevice::ReadOnly));
+        const auto cambios = QJsonDocument::fromJson(peticion.readAll()).object();
+        QCOMPARE(cambios.value("radio.carpetas_estaciones"), QJsonValue(QJsonArray{"Ñandú", "Música"}));
+        QCOMPARE(cambios.value("radio.nombres_estaciones"), QJsonValue(QJsonArray{"", "Mi música"}));
+    }
+
+    void radioMotorReal()
+    {
+        const auto motor = qEnvironmentVariable("PB3_PRUEBA_CONFIG_MOTOR");
+        const QDir biblioteca(qEnvironmentVariable("PB3_PRUEBA_BIBLIOTECA"));
+        const QDir casos(qEnvironmentVariable("PB3_PRUEBA_CASOS"));
+        if (motor.isEmpty() || !qEnvironmentVariableIsSet("PB3_PRUEBA_BIBLIOTECA") ||
+            !qEnvironmentVariableIsSet("PB3_PRUEBA_CASOS"))
+            QSKIP("La prueba necesita el motor empaquetado y las dos bibliotecas de prueba.");
+        for (const auto &nombre : {"CONFIG", "DATA", "CACHE", "STATE"})
+            qputenv(QByteArray("XDG_") + nombre + "_HOME", home->filePath(QByteArray(nombre).toLower()).toUtf8());
+
+        const auto rutaConfig = home->filePath("config/payback3/port.toml");
+        QVERIFY(QDir().mkpath(QFileInfo(rutaConfig).path()));
+        QVERIFY(QFile::copy(qEnvironmentVariable("PB3_PRUEBA_PORT_TOML"), rutaConfig));
+        const auto borrada = home->filePath("Carpeta borrada");
+        QVERIFY(QDir().mkpath(borrada));
+        const auto captura = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        for (const bool es : {true, false}) {
+            Ventana ventana({motor, {}}, {}, es);
+            ventana.show();
+            ventana.arrancar();
+            ventana.findChild<QComboBox *>("tema")->setCurrentIndex(1);
+            ventana.findChild<QComboBox *>("idioma")->setCurrentIndex(es ? 1 : 2);
+            auto *abrir = ventana.findChild<QPushButton *>("abrirConfiguracion");
+            QTRY_VERIFY(abrir->isEnabled());
+            const auto carpetaCapturas = QDir(captura).filePath(es ? "es" : "en");
+            if (!captura.isEmpty()) {
+                QVERIFY(QDir().mkpath(carpetaCapturas));
+                QVERIFY(ventana.grab().save(QDir(carpetaCapturas).filePath("principal.png")));
+            }
+            abrir->click();
+            auto *dialogo = ventana.findChild<Configuracion *>();
+            auto *tabs = dialogo->findChild<QTabWidget *>("pestanasConfig");
+            QTRY_COMPARE(tabs->count(), 9);
+            dialogo->resize(900, 760);
+            tabs->setCurrentIndex(8);
+            auto *grupos = dialogo->findChild<QTabWidget *>("gruposRadio");
+            auto *fuente = dialogo->findChild<QComboBox *>("radio.fuente");
+            auto *tabla = dialogo->findChild<QTreeWidget *>("estacionesRadio");
+            if (es) {
+                fuente->setCurrentIndex(fuente->findData("local"));
+                QCOMPARE(grupos->currentIndex(), 0);
+                elegirCarpeta(dialogo->findChild<QPushButton *>("elegirCarpetaLocal"), biblioteca.absolutePath());
+                QCOMPARE(dialogo->findChild<QLineEdit *>("radio.carpeta")->text(), biblioteca.absolutePath());
+                auto *estado = dialogo->findChild<QLabel *>("estadoRadio");
+                QTRY_VERIFY(estado->text().contains("canciones válidas"));
+                const auto cantidad = [&](const QString &texto) { return dialogo->locale().toInt(texto.section(' ', 0, 0)); };
+                const int total = cantidad(estado->text());
+                auto *recursiva = dialogo->findChild<QCheckBox *>("radio.incluir_subcarpetas");
+                recursiva->setChecked(false);
+                QTRY_VERIFY(estado->text().contains("canciones válidas") && cantidad(estado->text()) < total);
+                recursiva->setChecked(true);
+                fuente->setCurrentIndex(fuente->findData("estaciones"));
+                QCOMPARE(grupos->currentIndex(), 1);
+                auto *quitar = dialogo->findChild<QPushButton *>("quitarEstacion");
+                while (tabla->topLevelItemCount() && quitar->isEnabled())
+                    quitar->click();
+                QCOMPARE(tabla->topLevelItemCount(), 0);
+                auto *anadir = dialogo->findChild<QPushButton *>("anadirEstacion");
+                for (const auto &ruta : {biblioteca.filePath("Metallica FM"), casos.filePath("Ñandú y café"),
+                                         casos.filePath("Con errores"), biblioteca.filePath("Muy corta"), borrada})
+                    elegirCarpeta(anadir, ruta);
+                QCOMPARE(tabla->topLevelItemCount(), 5);
+                QCOMPARE(tabla->topLevelItem(1)->text(0), "Ñandú y café");
+                tabla->setCurrentItem(tabla->topLevelItem(1));
+                auto *renombrar = dialogo->findChild<QPushButton *>("renombrarEstacion");
+                QTimer::singleShot(0, renombrar, [] {
+                    if (auto *nombre = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+                        nombre->setTextValue("Ñandú FM");
+                        nombre->accept();
+                    }
+                });
+                renombrar->click();
+                dialogo->findChild<QPushButton *>("subirEstacion")->click();
+                QCOMPARE(tabla->topLevelItem(0)->text(0), "Ñandú FM");
+                QCOMPARE(tabla->topLevelItem(0)->text(1), QDir::toNativeSeparators(casos.filePath("Ñandú y café")));
+                QVERIFY(QDir().rmdir(borrada));
+                auto *guardar = dialogo->findChild<QPushButton *>("guardarConfig");
+                guardar->click();
+                QTRY_COMPARE(dialogo->findChild<QLabel *>("estadoConfig")->text(), "Configuración guardada.");
+                tabla = dialogo->findChild<QTreeWidget *>("estacionesRadio");
+                const auto salida = qEnvironmentVariable("PB3_PRUEBA_RADIO_GUARDADA");
+                if (!salida.isEmpty())
+                    QVERIFY(QFile::copy(rutaConfig, salida));
+            }
+            QCOMPARE(tabla->topLevelItemCount(), 5);
+            QTRY_COMPARE(tabla->topLevelItem(0)->text(2), "5");
+            QCOMPARE(tabla->topLevelItem(1)->text(0), "Metallica FM");
+            QCOMPARE(tabla->topLevelItem(3)->text(3), es ? "Mínimo 5" : "At least 5 required");
+            QCOMPARE(tabla->topLevelItem(4)->text(3), es ? "Carpeta no disponible" : "Folder unavailable");
+            tabla->setCurrentItem(tabla->topLevelItem(2));
+            auto *rechazos = dialogo->findChild<QListView *>("rechazosRadio");
+            QVERIFY(rechazos->model()->rowCount() >= 4);
+            if (!captura.isEmpty()) {
+                for (auto [indice, fichero] : {std::pair{0, "ventana"}, {5, "teclado"}, {6, "mando"}, {8, "radio"}}) {
+                    tabs->setCurrentIndex(indice);
+                    QApplication::processEvents();
+                    QVERIFY(dialogo->grab().save(QDir(carpetaCapturas).filePath(QString(fichero) + ".png")));
+                }
+            }
+            dialogo->reject();
+        }
+    }
+
 private:
+    void elegirCarpeta(QPushButton *boton, const QString &ruta)
+    {
+        boton->click();
+        auto selectores = boton->window()->findChildren<QFileDialog *>();
+        auto encontrado = std::ranges::find_if(selectores, [](auto *selector) { return selector->isVisible(); });
+        QVERIFY(encontrado != selectores.end());
+        QPointer<QFileDialog> selector(*encontrado);
+        selector->setDirectory(QFileInfo(ruta).absolutePath());
+        selector->selectFile(ruta);
+        QVERIFY(QMetaObject::invokeMethod(selector, "accept"));
+        QTRY_VERIFY(!selector || !selector->isVisible());
+    }
+
     void asignar(QPushButton *especial, Qt::Key tecla)
     {
         QTimer::singleShot(0, especial, [tecla] {

@@ -69,6 +69,25 @@ int main(int argc, char **argv)
         return codigo;
     };
 
+    if (operacion == "radio-analizar") {
+        std::string linea;
+        std::getline(std::cin, linea);
+        if (qEnvironmentVariableIsSet("PB3_PRUEBA_RADIO_LENTA")) {
+            while (std::getline(std::cin, linea)) {}
+            return fin(130);
+        }
+        const auto pedido = QJsonDocument::fromJson(QByteArray::fromStdString(linea)).object();
+        const auto opciones = pedido.value("opciones").toObject();
+        if (pedido.value("grupo") == "local") {
+            enviar("radio-resultado", {{"indice", -1}, {"nombre", "Música"}, {"cantidad", 6}, {"motivo", ""}});
+        } else {
+            const auto nombres = opciones.value("radio.nombres_estaciones").toArray();
+            for (int i = 0; i < nombres.size(); ++i)
+                enviar("radio-resultado", {{"indice", i}, {"nombre", nombres.at(i)}, {"cantidad", 3}, {"motivo", "minimo"}});
+        }
+        return fin(0);
+    }
+
     if (operacion == "config-leer" || operacion == "config-guardar") {
         QJsonObject cambios;
         if (operacion == "config-guardar") {
@@ -118,9 +137,25 @@ int main(int argc, char **argv)
         opcion("teclas.a_pie.disparar", "teclas", "a_pie", "lista", "Disparar", "Shoot", QJsonArray{"Mouse Left", "Space"});
         opcion("teclas.terrestre.atras", "teclas", "terrestre", "lista", "Atrás", "Back", QJsonArray{"S"});
         opcion("mando.a_pie.adelante", "mando", "a_pie", "lista", "Adelante", "Forward", QJsonArray{"lefty-", "rightshoulder"});
-        enviar("configuracion", {{"revision", "prueba"}, {"opciones", opciones}, {"errores", QJsonObject()},
-               {"scancodes", QJsonArray{"G", "W", "S", "Space", "Escape"}}, {"raton", QJsonArray{"Mouse Left"}},
-               {"mando", QJsonArray{"a", "lefty-", "rightshoulder"}}, {"dispositivos", QJsonArray{"GPU detectada"}}});
+        QJsonObject extras;
+        if (modo == "radio") {
+            opcion("radio.fuente", "radio", {}, "texto", "Fuente", "Source", "estaciones");
+            opcion("radio.volumen", "radio", {}, "booleano", "Volumen", "Volume", true);
+            opcion("radio.orden", "radio", {}, "texto", "Orden", "Order", "alfabetico");
+            opcion("radio.carpeta", "radio", {}, "texto", "Carpeta", "Folder", "");
+            opcion("radio.incluir_subcarpetas", "radio", {}, "booleano", "Subcarpetas", "Subfolders", true);
+            opcion("radio.carpetas_estaciones", "radio", {}, "lista", "Carpetas", "Folders", QJsonArray{"Música", "Ñandú"});
+            opcion("radio.nombres_estaciones", "radio", {}, "lista", "Nombres", "Names", QJsonArray{"Mi música"});
+            extras.insert("radio_minimo", 5);
+        }
+        extras.insert("revision", "prueba");
+        extras.insert("opciones", opciones);
+        extras.insert("errores", QJsonObject());
+        extras.insert("scancodes", QJsonArray{"G", "W", "S", "Space", "Escape"});
+        extras.insert("raton", QJsonArray{"Mouse Left"});
+        extras.insert("mando", QJsonArray{"a", "lefty-", "rightshoulder"});
+        extras.insert("dispositivos", QJsonArray{"GPU detectada"});
+        enviar("configuracion", extras);
         return fin(0);
     }
 

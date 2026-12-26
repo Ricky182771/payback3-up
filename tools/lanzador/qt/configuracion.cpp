@@ -1,10 +1,13 @@
 #include "configuracion.hpp"
 #include "captura_teclas.hpp"
+#include "radio_config.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDir>
+#include <QFileDialog>
 #include <QGridLayout>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -27,6 +30,7 @@ namespace {
 constexpr struct Nombre { const char *id, *es, *en; } pestanasConfig[]{
     {"ventana", "Ventana", "Window"}, {"juego", "Juego", "Game"}, {"gpu", "GPU", "GPU"}, {"audio", "Audio", "Audio"},
     {"raton", "Ratón", "Mouse"}, {"teclas", "Teclado", "Keyboard"}, {"mando", "Mando", "Gamepad"}, {"interfaz", "Interfaz", "Interface"},
+    {"radio", "Radio", "Radio"},
 };
 constexpr Nombre contextosConfig[]{
     {"a_pie", "A pie", "On foot"}, {"terrestre", "Vehículo terrestre", "Ground vehicle"},
@@ -60,7 +64,7 @@ QScrollArea *pagina(QWidget *contenido)
 }
 
 Configuracion::Configuracion(ComandoMotor comando, bool espanol, QWidget *padre)
-    : QDialog(padre), motor(std::move(comando)), espanol(espanol)
+    : QDialog(padre), comando(std::move(comando)), motor(this->comando), espanol(espanol)
 {
     setObjectName("configuracion");
     setWindowTitle(texto("Configuración de Payback 3 UP", "Payback 3 UP settings"));
@@ -91,6 +95,10 @@ Configuracion::Configuracion(ComandoMotor comando, bool espanol, QWidget *padre)
     layout->addLayout(pie);
 
     connect(botonGuardar, &QPushButton::clicked, this, &Configuracion::guardar);
+    connect(pestanas, &QTabWidget::currentChanged, this, [this](int indice) {
+        if (radio)
+            radio->activarAnalisis(indice == pestanaRadio);
+    });
     connect(botonCerrar, &QPushButton::clicked, this, &Configuracion::reject);
     connect(botonRecargar, &QPushButton::clicked, this, [this] {
         if (!cambios.isEmpty() && QMessageBox::question(this, windowTitle(),
@@ -147,6 +155,11 @@ void Configuracion::cargar()
 void Configuracion::guardar()
 {
     if (cambios.isEmpty())
+        return;
+    if (radio && radio->listasDesiguales() && QMessageBox::question(this, windowTitle(),
+        texto("Las listas de carpetas y nombres de estaciones tienen tamaños distintos. ¿Guardar los cambios y conservar esas listas?",
+              "The station folder and name lists have different lengths. Save the changes and keep those lists?"),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
         return;
     operacion = "config-guardar";
     pendiente = {};
@@ -210,6 +223,12 @@ void Configuracion::definir(const Campo &campo, const QJsonValue &nuevo)
         cambios.insert(id, nuevo);
     aviso->setText(cambios.isEmpty() ? QString() : texto("Cambios sin guardar", "Unsaved changes"));
     actualizar();
+    if (radio) {
+        if (id == "radio.fuente")
+            radio->mostrarFuente(nuevo.toString());
+        if (id == "radio.carpeta" || id == "radio.incluir_subcarpetas" || id == "radio.orden")
+            actualizarRadioLocal();
+    }
 }
 
 void Configuracion::reconstruir()
@@ -217,6 +236,8 @@ void Configuracion::reconstruir()
     const int indice = qMax(pestanas->currentIndex(), 0);
     const QSignalBlocker pausa(pestanas);
     campos.clear();
+    radio = nullptr;
+    pestanaRadio = -1;
     while (pestanas->count()) {
         auto *pagina = pestanas->widget(0);
         pestanas->removeTab(0);
@@ -234,12 +255,17 @@ void Configuracion::reconstruir()
     const auto opciones = modelo.value("opciones").toArray();
     for (const auto &tab : pestanasConfig) {
         const auto id = QString::fromLatin1(tab.id);
+        if (id == "radio" && !modelo.contains("radio_minimo"))
+            continue;
         const bool controles = id == "teclas" || id == "mando";
         auto *cuerpo = new QWidget;
         auto *contenido = new QVBoxLayout(cuerpo);
         contenido->setContentsMargins(14, 12, 14, 10);
         contenido->setSpacing(10);
-        if (controles) {
+        if (id == "radio") {
+            pestanaRadio = pestanas->count();
+            agregarRadio(contenido, opciones);
+        } else if (controles) {
             auto *fila = new QHBoxLayout;
             auto *contexto = new QComboBox;
             contexto->setObjectName(id + "Contexto");
@@ -285,9 +311,49 @@ void Configuracion::reconstruir()
             }
             contenido->addStretch();
         }
-        pestanas->addTab(controles ? cuerpo : pagina(cuerpo), texto(tab.es, tab.en));
+        pestanas->addTab(controles || id == "radio" ? cuerpo : pagina(cuerpo), texto(tab.es, tab.en));
     }
     pestanas->setCurrentIndex(indice);
+    if (radio)
+        radio->activarAnalisis(indice == pestanaRadio);
+}
+
+void Configuracion::agregarRadio(QVBoxLayout *layout, const QJsonArray &opciones)
+{
+    QHash<QString, QJsonObject> esquema;
+    for (const auto &item : opciones) {
+        const auto opcion = item.toObject();
+        if (opcion.value("pestana") == "radio")
+            esquema.insert(opcion.value("id").toString(), opcion);
+    }
+    for (const auto *id : {"radio.fuente", "radio.volumen"})
+        agregarCampo(layout, esquema.value(id));
+    const QString carpetas = "radio.carpetas_estaciones", nombres = "radio.nombres_estaciones";
+    campos.insert(carpetas, {esquema.value(carpetas), nullptr, nullptr});
+    campos.insert(nombres, {esquema.value(nombres), nullptr, nullptr});
+    const auto errores = modelo.value("errores").toObject();
+    radio = new RadioConfig(comando, espanol, modelo.value("radio_minimo").toInt(),
+                            lista(valor(campos.value(carpetas))), lista(valor(campos.value(nombres))),
+                            errores.contains(carpetas) || errores.contains(nombres));
+    layout->addWidget(radio, 1);
+    for (const auto *id : {"radio.orden", "radio.carpeta", "radio.incluir_subcarpetas"})
+        agregarCampo(radio->camposLocales(), esquema.value(id));
+    radio->camposLocales()->addStretch();
+    actualizarRadioLocal();
+    radio->mostrarFuente(valor(campos.value("radio.fuente")).toString());
+    connect(radio, &RadioConfig::estacionesCambiadas, this, [this, carpetas, nombres](const QStringList &rutas,
+                                                                                   const QStringList &titulos) {
+        definir(campos.value(carpetas), QJsonArray::fromStringList(rutas));
+        definir(campos.value(nombres), QJsonArray::fromStringList(titulos));
+    });
+}
+
+void Configuracion::actualizarRadioLocal()
+{
+    QJsonObject opciones;
+    for (const auto *id : {"radio.orden", "radio.carpeta", "radio.incluir_subcarpetas"})
+        opciones.insert(id, valor(campos.value(id)));
+    radio->cambiarOpcionesLocales(opciones);
 }
 
 void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
@@ -315,6 +381,7 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
     const auto initial = valor(campo);
 
     QWidget *editor = nullptr;
+    QWidget *grupoEditor = nullptr;
     std::function<void(const QJsonValue &)> mostrar;
     if (tipo == "booleano") {
         auto *check = new QCheckBox;
@@ -378,6 +445,30 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
         editor = edit;
         mostrar = [edit](const auto &v) { edit->setText(v.toString()); };
         connect(edit, &QLineEdit::textEdited, this, [this, campo](const QString &v) { definir(campo, v); });
+        if (id == "radio.carpeta") {
+            auto *elegir = new QPushButton(texto("Elegir…", "Browse…"));
+            elegir->setObjectName("elegirCarpetaLocal");
+            elegir->setAccessibleName(texto("Elegir carpeta de música", "Choose music folder"));
+            elegir->setAutoDefault(false);
+            grupoEditor = new QWidget;
+            auto *fila = new QHBoxLayout(grupoEditor);
+            fila->setContentsMargins(0, 0, 0, 0);
+            fila->addWidget(edit);
+            fila->addWidget(elegir);
+            connect(elegir, &QPushButton::clicked, this, [this, campo, edit] {
+                auto inicial = edit->text();
+                if (inicial.startsWith("~/") || inicial.startsWith("~\\"))
+                    inicial.replace(0, 1, QDir::homePath());
+                if (!QDir(inicial).exists() || inicial.isEmpty())
+                    inicial = QDir::homePath();
+                auto *selector = selectorCarpetaRadio(this, texto("Elegir carpeta de música", "Choose music folder"), inicial, espanol);
+                connect(selector, &QFileDialog::fileSelected, edit, [this, campo, edit](const QString &ruta) {
+                    edit->setText(ruta);
+                    definir(campo, ruta);
+                });
+                selector->open();
+            });
+        }
     }
 
     {
@@ -398,7 +489,7 @@ void Configuracion::agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion)
     grid->setColumnStretch(0, 1);
     grid->setColumnMinimumWidth(1, 180);
     grid->addWidget(label, 0, 0);
-    grid->addWidget(editor, 0, 1);
+    grid->addWidget(grupoEditor ? grupoEditor : editor, 0, 1);
     grid->addWidget(reset, 0, 2);
     if (tipo != "lista")
         grid->addWidget(etiqueta(descripcion), 1, 0, 1, 3);
@@ -436,6 +527,8 @@ void Configuracion::actualizar()
     const bool usaPreset = valor(campos.value("ventana.render_configurada")).toBool();
     const double escala = valor(campos.value("ventana.escala_render")).toDouble();
     for (auto campo = campos.cbegin(); campo != campos.cend(); ++campo) {
+        if (!campo->editor)
+            continue;
         const auto actual = valor(*campo);
         QStringList advertencias;
         const bool dimension = campo.key() == "ventana.ancho" || campo.key() == "ventana.alto";

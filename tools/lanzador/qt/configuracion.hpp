@@ -8,6 +8,7 @@
 
 class QLabel;
 class QPushButton;
+class RadioConfig;
 class QStackedWidget;
 class QTabWidget;
 class QVBoxLayout;
@@ -36,10 +37,13 @@ private:
     void terminar(Motor::Salida salida);
     void reconstruir();
     void agregarCampo(QVBoxLayout *layout, const QJsonObject &opcion);
+    void agregarRadio(QVBoxLayout *layout, const QJsonArray &opciones);
+    void actualizarRadioLocal();
     void actualizar();
     void editarLista(const Campo &campo, QWidget *origen);
     QString errorMotor() const;
 
+    ComandoMotor comando;
     Motor motor;
     const bool espanol;
     QJsonObject modelo, pendiente, cambios, error;
@@ -48,6 +52,8 @@ private:
     QStringList scancodes, raton, mando, dispositivos;
     QString operacion;
     int codigo = -1;
+    RadioConfig *radio = nullptr;
+    int pestanaRadio = -1;
     QTabWidget *pestanas;
     QLabel *activa, *aviso;
     QPushButton *botonGuardar, *botonRecargar, *botonCerrar;

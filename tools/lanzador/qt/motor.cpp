@@ -27,6 +27,12 @@ bool valido(const QJsonObject &datos)
         return datos.value("revision").isString() && datos.value("opciones").isArray() &&
                datos.value("errores").isObject() && datos.value("scancodes").isArray() &&
                datos.value("raton").isArray() && datos.value("mando").isArray();
+    if (tipo == "radio-rechazo" || tipo == "radio-resultado") {
+        if (datos.value("indice").toInt(-2) < -1 || !datos.value("motivo").isString())
+            return false;
+        return tipo == "radio-rechazo" ? datos.value("ruta").isString() :
+            datos.value("nombre").isString() && datos.value("cantidad").toInteger(-1) >= 0;
+    }
     if (tipo == "requisito")
         return datos.value("id").isString() && datos.value("ok").isBool() && datos.value("detalle").isString();
     if (tipo == "etapa" || tipo == "progreso") {
