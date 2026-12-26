@@ -107,7 +107,9 @@ const char* check_render_memory(const Swap& swap, VkExtent2D render) {
 }
 
 const char* scale_supported(const VkSwapchainCreateInfoKHR& swap, VkExtent2D target, uint32_t& family) {
+#ifndef _WIN32
     if (!g_scale_present_fences) return "el controlador no admite VK_EXT_swapchain_maintenance1";
+#endif
     if (!(g_real_caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return "la superficie no admite TRANSFER_DST";
     if (swap.imageArrayLayers != 1 || swap.imageSharingMode != VK_SHARING_MODE_EXCLUSIVE || swap.flags)
         return "configuración de swapchain incompatible";

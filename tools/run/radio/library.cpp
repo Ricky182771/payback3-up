@@ -111,7 +111,7 @@ Library Scanner::scan(const Settings& settings, const std::map<fs::path, Stamp>&
                 if (ec) { ec.clear(); continue; }
                 const auto date = it->last_write_time(ec);
                 if (ec) { ec.clear(); continue; }
-                const Stamp stamp{size, date.time_since_epoch().count()};
+                const Stamp stamp{size, static_cast<int64_t>(date.time_since_epoch().count())};
                 if (auto bad = failed.find(it->path()); bad != failed.end() && bad->second == stamp) continue;
                 auto current = next.find(it->path());
                 if (current == next.end()) {

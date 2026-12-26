@@ -11,6 +11,9 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sched.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -25,8 +28,12 @@
 #include <ctime>
 #include <cwchar>
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "guest_args.hpp"
@@ -94,13 +101,152 @@ uint64_t fwd(Ctx* c, const char* name, void* fn) {
 }
 
 #define FWD(n) void sh_##n(Ctx* c) { fwd(c, #n, reinterpret_cast<void*>(&::n)); }
-FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(gettimeofday) FWD(clock_gettime) FWD(ioctl)
-FWD(nanosleep) FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove) FWD(rename) FWD(sched_yield) FWD(sleep)
-FWD(usleep) FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
+FWD(close) FWD(dup) FWD(fcntl) FWD(fsync) FWD(ftruncate) FWD(gettid) FWD(ioctl)
+#ifndef _WIN32
+FWD(gettimeofday) FWD(clock_gettime) FWD(nanosleep) FWD(usleep)
+#endif
+FWD(pipe) FWD(read) FWD(write) FWD(pread64) FWD(remove)
+#ifdef _WIN32
+// En Windows rename() no sustituye a un destino que ya existe (errno EEXIST); bionic s��. El juego
+// guarda as�� (escribe "X.new" y lo renombra sobre "X") y sin esto los guardados posteriores al
+// primero dejaban el .new hu��rfano y la partida antigua. Se usa MoveFileExW con REPLACE_EXISTING.
+static bool win_utf8_to_wide(const char* s, std::wstring& out) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    if (n <= 0) return false;
+    out.assign((size_t)n, L'\0');
+    return MultiByteToWideChar(CP_UTF8, 0, s, -1, out.data(), n) == n;
+}
+void sh_rename(Ctx* c) {
+    const char* from = reinterpret_cast<const char*>(c->x[0]);
+    const char* to = reinterpret_cast<const char*>(c->x[1]);
+    std::wstring wfrom, wto;
+    if (!from || !to || !win_utf8_to_wide(from, wfrom) || !win_utf8_to_wide(to, wto)) {
+        errno = EINVAL;
+        c->x[0] = (uint32_t)-1;
+        return;
+    }
+    if (MoveFileExW(wfrom.c_str(), wto.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        c->x[0] = 0;
+        return;
+    }
+    const DWORD e = GetLastError();
+    errno = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND ? ENOENT
+          : e == ERROR_ACCESS_DENIED ? EACCES
+          : e == ERROR_NOT_SAME_DEVICE ? EXDEV
+          : e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS ? EEXIST
+          : e == ERROR_SHARING_VIOLATION ? EBUSY
+          : EINVAL;
+    c->x[0] = (uint32_t)-1;
+}
+#else
+FWD(rename)
+#endif
+FWD(sched_yield) FWD(sleep)
+FWD(strcat) FWD(strcspn) FWD(strncat) FWD(strspn) FWD(strerror) FWD(time) FWD(truncate) FWD(unlink)
 FWD(wcslen) FWD(wmemcmp) FWD(wcscmp) FWD(wcscpy) FWD(strftime) FWD(setpriority) FWD(mmap) FWD(fclose)
 FWD(ferror) FWD(fgets) FWD(fileno) FWD(fputc) FWD(fread) FWD(fseek) FWD(fseeko) FWD(ftell) FWD(ftello) FWD(rewind)
-FWD(fopen) FWD(opendir) FWD(readdir) FWD(closedir) FWD(open_memstream)
+FWD(fopen) FWD(opendir) FWD(closedir) FWD(open_memstream)
+#ifndef _WIN32
+FWD(readdir)
+#endif
 #undef FWD
+// ---------------------------------------------------------------- reloj / esperas en Windows
+// El struct timespec de mingw tiene tv_nsec de 32 bits (long) y el de bionic arm64 de 64; ademas
+// timeval de mingw son dos long de 32 bits. Se traduce siempre al formato del invitado.
+#ifdef _WIN32
+namespace {
+void win_timer_init() {
+    static std::once_flag f;
+    std::call_once(f, [] {
+        HMODULE m = LoadLibraryA("winmm.dll");
+        if (m) {
+            auto p = reinterpret_cast<UINT(WINAPI*)(UINT)>(reinterpret_cast<void*>(GetProcAddress(m, "timeBeginPeriod")));
+            if (p) p(1);
+        }
+    });
+}
+void win_sleep_ns(int64_t ns) {
+    if (ns <= 0) return;
+    win_timer_init();
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(ns);
+    for (;;) {
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        auto rem = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now).count();
+        // Dormir en bloques de ~1 ms y ceder el turno en el ultimo tramo (precision sub-ms).
+        if (rem > 1500000) std::this_thread::sleep_for(std::chrono::milliseconds((rem - 1000000 + 999999) / 1000000));
+        else SwitchToThread();
+    }
+}
+}  // namespace
+
+void sh_clock_gettime(Ctx* c) {
+    int clk = (int32_t)c->x[0];
+    uint64_t p = c->x[1];
+    int64_t sec = 0, nsec = 0;
+    bool ok = true;
+    if (clk == 0 || clk == 1 || clk == 4 || clk == 5 || clk == 6 || clk == 7) {
+        int hclk = (clk == 0 || clk == 5) ? CLOCK_REALTIME : CLOCK_MONOTONIC;
+        struct timespec h{};
+        if (::clock_gettime(hclk, &h) != 0) ok = false;
+        else { sec = (int64_t)h.tv_sec; nsec = (int64_t)(uint32_t)h.tv_nsec; }
+    } else if (clk == 2 || clk == 3) {
+        FILETIME ct{}, et{}, kt{}, ut{};
+        BOOL r = clk == 2 ? GetProcessTimes(GetCurrentProcess(), &ct, &et, &kt, &ut)
+                          : GetThreadTimes(GetCurrentThread(), &ct, &et, &kt, &ut);
+        if (!r) ok = false;
+        else {
+            uint64_t t = (((uint64_t)kt.dwHighDateTime << 32) | kt.dwLowDateTime) +
+                         (((uint64_t)ut.dwHighDateTime << 32) | ut.dwLowDateTime);
+            sec = (int64_t)(t / 10000000ull);
+            nsec = (int64_t)((t % 10000000ull) * 100ull);
+        }
+    } else {
+        errno = EINVAL;
+        ok = false;
+    }
+    if (!ok) { c->x[0] = (uint64_t)(int64_t)-1; return; }
+    if (p) { st<int64_t>(p, sec); st<int64_t>(p + 8, nsec); }
+    c->x[0] = 0;
+}
+
+void sh_gettimeofday(Ctx* c) {
+    uint64_t p = c->x[0], tz = c->x[1];
+    auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    int64_t sec = us / 1000000, usec = us % 1000000;
+    if (usec < 0) { usec += 1000000; sec -= 1; }
+    if (p) { st<int64_t>(p, sec); st<int64_t>(p + 8, usec); }
+    if (tz) { st<int32_t>(tz, 0); st<int32_t>(tz + 4, 0); }
+    c->x[0] = 0;
+}
+
+void sh_nanosleep(Ctx* c) {
+    uint64_t req = c->x[0], rem = c->x[1];
+    int64_t sec = ld<int64_t>(req), nsec = ld<int64_t>(req + 8);
+    if (sec < 0 || nsec < 0 || nsec >= 1000000000) {
+        errno = EINVAL;
+        c->x[0] = (uint64_t)(int64_t)-1;
+        return;
+    }
+    win_sleep_ns(sec * 1000000000LL + nsec);
+    if (rem) { st<int64_t>(rem, 0); st<int64_t>(rem + 8, 0); }
+    c->x[0] = 0;
+}
+
+void sh_usleep(Ctx* c) {
+    uint32_t us = (uint32_t)c->x[0];
+    if (std::getenv("PB3_DIAG_USLEEP")) {
+        static std::atomic<uint64_t> n{0};
+        uint64_t k = n.fetch_add(1, std::memory_order_relaxed);
+        if (k < 20 || us >= 1000000) {
+            std::fprintf(stderr, "[usleep] #%llu us=%u thr=%s\n%s", (unsigned long long)k, us, trace_thread().c_str(),
+                         guest_backtrace(c).c_str());
+        }
+    }
+    win_sleep_ns((int64_t)us * 1000);
+    c->x[0] = 0;
+}
+#endif
 
 void sh_localtime(Ctx* c) {
     if (!g_localtime_utc) {
@@ -109,8 +255,13 @@ void sh_localtime(Ctx* c) {
     }
     thread_local std::tm utc;
     const auto* seconds = reinterpret_cast<const std::time_t*>(c->x[0]);
+#ifdef _WIN32
+    // mingw no trae gmtime_r ni tm_zone: se usa gmtime_s de UCRT.
+    if (seconds && ::gmtime_s(&utc, seconds) == 0) {
+#else
     if (::gmtime_r(seconds, &utc)) {
         utc.tm_zone = "UTC";
+#endif
         c->x[0] = reinterpret_cast<uint64_t>(&utc);
     } else {
         c->x[0] = 0;
@@ -119,17 +270,41 @@ void sh_localtime(Ctx* c) {
 
 // Las de <cstring>/<cwchar> con sobrecargas C++ (const/no const): se elige la de C.
 void sh_strpbrk(Ctx* c) { fwd(c, "strpbrk", reinterpret_cast<void*>(static_cast<char* (*)(char*, const char*)>(&::strpbrk))); }
-void sh_wmemchr(Ctx* c) { fwd(c, "wmemchr", reinterpret_cast<void*>(static_cast<wchar_t* (*)(const wchar_t*, wchar_t, size_t)>(&::wmemchr))); }
+#ifdef _WIN32
+// En mingw wmemchr está sobrecargada (const y no const); se elige la de C con un wrapper.
+static wchar_t* sh_wmemchr_c(const wchar_t* p, wchar_t c, size_t n) { return const_cast<wchar_t*>(::wmemchr(p, c, n)); }
+#endif
+void sh_wmemchr(Ctx* c) {
+#ifdef _WIN32
+    fwd(c, "wmemchr", reinterpret_cast<void*>(&sh_wmemchr_c));
+#else
+    fwd(c, "wmemchr", reinterpret_cast<void*>(static_cast<wchar_t* (*)(const wchar_t*, wchar_t, size_t)>(&::wmemchr)));
+#endif
+}
 // GNU strerror_r (la que declaran las cabeceras de bionic con _GNU_SOURCE): devuelve char*.
 void sh_strerror_r(Ctx* c) { c->x[0] = reinterpret_cast<uint64_t>(::strerror_r((int)c->x[0], reinterpret_cast<char*>(c->x[1]), c->x[2])); }
 
 // open(path, flags, mode): O_DIRECTORY/O_NOFOLLOW/O_DIRECT/O_LARGEFILE tienen otros valores en arm64.
 void sh_open(Ctx* c) {
+#ifdef _WIN32
+    // O_* de bionic arm64 (el invitado): 0x40 CREATE, 0x80 EXCL, 0x200 TRUNC, 0x400 APPEND,
+    // 0x4000 DIRECTORY. Los de la CRT de Windows son otros y además hace falta _O_BINARY.
+    uint32_t f = (uint32_t)c->x[1];
+    int h = _O_BINARY | (int)(f & 3u);
+    if (f & 0x40) h |= _O_CREAT;
+    if (f & 0x80) h |= _O_EXCL;
+    if (f & 0x200) h |= _O_TRUNC;
+    if (f & 0x400) h |= _O_APPEND;
+    if (f & 0x4000) { errno = EISDIR; c->x[0] = (uint32_t)-1; return; }
+    int fd = ::open(reinterpret_cast<const char*>(c->x[0]), h, (int)c->x[2]);
+    c->x[0] = (uint32_t)fd;
+#else
     uint32_t f = (uint32_t)c->x[1], h = f & ~0x3C000u;
     if (f & 0x4000) h |= O_DIRECTORY;
     if (f & 0x8000) h |= O_NOFOLLOW;
     if (f & 0x10000) h |= O_DIRECT;
     c->x[0] = (uint32_t)::open(reinterpret_cast<const char*>(c->x[0]), (int)h, (mode_t)c->x[2]);
+#endif
 }
 // stat(path, struct stat*): diseño de asm-generic (arm64), 128 bytes.
 void sh_stat(Ctx* c) {
@@ -146,14 +321,46 @@ void sh_stat(Ctx* c) {
         st<uint32_t>(p + 28, sb.st_gid);
         st<uint64_t>(p + 32, sb.st_rdev);
         st<int64_t>(p + 48, sb.st_size);
+#ifdef _WIN32
+        st<int32_t>(p + 56, 4096);
+        st<int64_t>(p + 64, ((int64_t)sb.st_size + 511) / 512);
+        st<int64_t>(p + 72, (int64_t)sb.st_atime); st<int64_t>(p + 80, 0);
+        st<int64_t>(p + 88, (int64_t)sb.st_mtime); st<int64_t>(p + 96, 0);
+        st<int64_t>(p + 104, (int64_t)sb.st_ctime); st<int64_t>(p + 112, 0);
+#else
         st<int32_t>(p + 56, (int32_t)sb.st_blksize);
         st<int64_t>(p + 64, sb.st_blocks);
         st<int64_t>(p + 72, sb.st_atim.tv_sec); st<int64_t>(p + 80, sb.st_atim.tv_nsec);
         st<int64_t>(p + 88, sb.st_mtim.tv_sec); st<int64_t>(p + 96, sb.st_mtim.tv_nsec);
         st<int64_t>(p + 104, sb.st_ctim.tv_sec); st<int64_t>(p + 112, sb.st_ctim.tv_nsec);
+#endif
     }
     c->x[0] = (uint32_t)r;
 }
+#ifdef _WIN32
+// readdir con struct dirent de bionic arm64: d_ino 8, d_off 8, d_reclen 2, d_type 1,
+// d_name en +19. El de mingw tiene otro diseño (d_ino 4, d_namlen 2, d_name en +4).
+struct BionicDirent {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[256];
+};
+void sh_readdir(Ctx* c) {
+    thread_local BionicDirent de;
+    struct dirent* e = ::readdir(reinterpret_cast<DIR*>(c->x[0]));
+    if (!e) { c->x[0] = 0; return; }
+    size_t n = std::strlen(e->d_name);
+    if (n > 255) n = 255;
+    std::memset(&de, 0, sizeof de);
+    de.d_reclen = (uint16_t)(19 + n + 1);
+    // d_type: se deduce del nombre solo para "." y ".." (el resto, DT_UNKNOWN: el juego hace stat).
+    de.d_type = (std::strcmp(e->d_name, ".") == 0 || std::strcmp(e->d_name, "..") == 0) ? 4 : 0;
+    std::memcpy(de.d_name, e->d_name, n);
+    c->x[0] = reinterpret_cast<uint64_t>(&de);
+}
+#endif
 // vasprintf(char** out, fmt, va_list) / vfprintf(FILE*, fmt, va_list)
 // shortcut: el búfer sale de malloc del anfitrión; en modo oráculo (heap "bump") no se usa.
 void sh_vasprintf(Ctx* c) {

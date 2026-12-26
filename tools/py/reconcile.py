@@ -49,7 +49,11 @@ def read_dynsym(so):
 
 
 def read_fdes(so):
-    out = subprocess.run(["llvm-dwarfdump", "--eh-frame", so], capture_output=True, text=True, check=True).stdout
+    try:
+        out = subprocess.run(["llvm-dwarfdump", "--eh-frame", so], capture_output=True, text=True, check=True).stdout
+    except FileNotFoundError:
+        # llvm-mingw no trae llvm-dwarfdump; llvm-objdump --dwarf=frames da las mismas lineas FDE.
+        out = subprocess.run(["llvm-objdump", "--dwarf=frames", so], capture_output=True, text=True, check=True).stdout
     return [(int(a, 16), int(b, 16)) for a, b in re.findall(r" FDE cie=\S+ pc=([0-9a-f]+)\.\.\.([0-9a-f]+)", out)]
 
 

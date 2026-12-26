@@ -54,17 +54,17 @@ entrar = ["y",
     expect(crlf == "[teclas]\r\nsaltar = [\r\n] # salto" && host::parse_config(crlf).keys.at("saltar").empty(),
            "vacía una lista sin cambiar los saltos de línea");
 
-    char dir[] = "/tmp/pb3-test-config-XXXXXX";
-    if (!mkdtemp(dir)) {
-        expect(false, "crea un directorio temporal para probar el guardado");
-        return;
-    }
-    const std::string path = std::string(dir) + "/port.toml";
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "pb3-test-config-tmp";
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "port.toml").string();
     std::ofstream(path) << text;
     const host::Option changed{"mando", "entrar", host::toml_list({"a"})};
     expect(host::save_options(path, {same, radio, changed}).empty(), "guarda opciones en el archivo");
     std::ifstream in(path);
     const std::string saved{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    in.close();
     const std::string old_list = "[\"y\",\n    \"x\"]";
     expected.replace(expected.find(old_list), old_list.size(), "[\n    \"a\"\n]");
     expect(saved == expected, "el guardado sólo cambia las opciones editadas");
@@ -198,6 +198,14 @@ int main() {
     rejects("[teclas]\nbailar = [\"B\"]\n");
     rejects("[mando]\nsaltar = [\"boton9\"]\n");
     test_multiline();
+    // Guardar sobre un port.toml que ya existe: en Windows el rename de C no pisa el destino y el modo de
+    // ventana elegido en el menú se quedaba en port.toml.nuevo.
+    const std::string tmp = "test_config_tmp.toml";
+    { std::ofstream f(tmp); f << "[ventana]\nmodo = \"ventana\"\n"; }
+    std::string err = host::save_options(tmp, {{"ventana", "modo", "\"sin_bordes\""}});
+    host::Config saved = host::load_config(tmp);
+    expect(err.empty() && saved.screen == host::BORDERLESS, "guardar sobre un fichero existente");
+    std::remove(tmp.c_str());
     std::printf("config: %s\n", g_bad ? "con fallos" : "correcta");
     return g_bad != 0;
 }
