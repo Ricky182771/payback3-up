@@ -27,7 +27,7 @@ The two `.spv` files are the only binaries in git. `tools/bc7/gpu/generar.py` re
 | [Basis Universal](https://github.com/BinomialLLC/basis_universal) | `c9891ef68870` | BC7 encoder on the CPU | Apache-2.0, with NOTICE |
 | [astc-encoder](https://github.com/ARM-software/astc-encoder) | `506714d329c5` | ASTC decoder on the CPU | Apache-2.0 |
 
-Only the folders that are compiled, and the licences, are downloaded. Measured in December 2026, in MiB (network traffic includes git and TLS overhead; disk is what `du` reports):
+Only the folders that are compiled, and the licences, are downloaded. Measured in December 2026, in MiB, before dr_libs was added (another 1.4 on disk). Network traffic includes git and TLS overhead; disk is what `du` reports:
 
 | Component | Network | Disk | Folders |
 |---|---|---|---|
@@ -87,6 +87,21 @@ No file is under the GPL or has an advertising clause. Five msun files carry no 
 | clang, lld | building, and recompiling the game on the user's machine | Apache-2.0 WITH LLVM-exception |
 | Python 3 | terminal launcher and engine | PSF |
 | [Qt Base](https://www.qt.io/) 6.4 or later | optional graphical launcher | LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only |
+
+### Windows
+
+A Windows build uses the same libraries, but nobody installs them for you: each developer builds them with `llvm-mingw` under `third_party/win/`, which git
+ignores (`docs/PORT-WINDOWS.md`). None of them is in this repository, and the project does not distribute Windows builds. Besides the ones above:
+
+| Component | Version | Used by | Licence |
+|---|---|---|---|
+| [zlib](https://zlib.net/) | 1.3.1 | libpng and TagLib | Zlib |
+| [libogg](https://xiph.org/ogg/) | 1.3.5 | libvorbis and opusfile | BSD-3-Clause |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) and [Vulkan-Utility-Libraries](https://github.com/KhronosGroup/Vulkan-Utility-Libraries) | 1.4.371 and `vulkan-sdk-1.4.370.0` | headers only | Apache-2.0 (Vulkan-Headers also has parts under MIT) |
+| [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | 20261215 | the compiler, and the mingw-w64 runtime linked into the program | Apache-2.0 WITH LLVM-exception; mingw-w64 has its own permissive notices |
+
+There the Vorbis, Opus and TagLib libraries are linked statically. Anyone who shares such a build has to include their notices, and TagLib's licence adds
+conditions for static linking.
 
 For development only: Unicorn (**GPL-2.0-only**, imported by the comparison tests), Ghidra (Apache-2.0), the Android NDK (its own agreement; nothing from it is redistributed) and
 jadx (Apache-2.0).

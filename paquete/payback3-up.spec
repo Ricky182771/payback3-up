@@ -14,9 +14,9 @@ Version:        @VER@
 Release:        @REL@%{?dist}
 Summary:        Payback 3 UP (Unofficial Port): Payback 3 en Linux, recompilado en tu equipo a partir de tu propio APK
 # Componentes de terceros (detalle en THIRD_PARTY.md y en /usr/share/licenses/payback3-up): bionic (BSD-2-Clause, BSD-3-Clause, ISC, MIT,
-# SunPro), arm-optimized-routines (MIT), llvm-libc y compiler-rt (Apache-2.0 WITH LLVM-exception), basis_universal y
+# SunPro, y dtoa en gdtoa), arm-optimized-routines (MIT), llvm-libc y compiler-rt (Apache-2.0 WITH LLVM-exception), basis_universal y
 # astc-encoder (Apache-2.0), Mesa y block_compression (MIT), dr_libs (MIT-0), MurmurHash3 (dominio público).
-License:        MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND MIT AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND MIT-0
+License:        MIT AND BSD-2-Clause AND BSD-3-Clause AND ISC AND SunPro AND dtoa AND Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND MIT-0
 Source0:        %{name}-%{version}.tar.gz
 ExclusiveArch:  x86_64
 

@@ -1,5 +1,8 @@
 # Diferencias de `windows` respecto a `main`
 
+> **Documento histórico.** Describe la rama `windows` antes de juntarla con `main`, el 24/12/2026, con Payback 3 3.0.5. Los dos
+> sistemas comparten ahora el mismo código. Los nombres de ficheros se actualizaron después.
+
 Rama `windows` comparada con `main` (base: `998f5c1`, «Separa los controles por contexto de juego»).
 Incluye los commits `4e517a1` («Port a Windows x64 con llvm-mingw (runtime/win, CMake y
 documentación)»), `ab13dc3` («Windows: audio continuo, guardado de port.toml y lanzadores») y
@@ -87,13 +90,3 @@ versión del juego.
 - Cambiar entre `ventana`, `completa` y `sin_bordes` con el juego abierto ya no crashea: el juego
   conserva un handle sintético de swapchain y la capa recrea la real por debajo. Verificado el
   23/12/2026 (dos ejecuciones completas de 4882 y 19989 frames, cerradas limpiamente).
-
-## Notas de estado de git
-
-- `origin/main` está en `998f5c1`; la rama `windows` integra `origin/main` con un merge (`--no-ff
-  --no-commit` durante la resolución) cuyos conflictos ya están resueltos y en el índice; falta el
-  commit de merge (no se hace push).
-- `docs/PORT-WINDOWS-AGENTE.local.md` está excluido con `.git/info/exclude` y no se sube.
-- No hay cambios en `runtime/android/opensl.cpp` respecto a `main`.
-- `third_party/`, `generated/`, `analysis/` y `build-*` siguen ignorados por git; `mods2/` (datos de
-  ejecución/pruebas locales) queda sin seguimiento y no debe añadirse.

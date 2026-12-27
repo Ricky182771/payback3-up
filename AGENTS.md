@@ -82,7 +82,8 @@ A change to the translator needs the instruction fuzzer (step 4 of `reproduce.sh
 
 ## Linux-specific code
 
-Start here if you want to port it (Windows help is welcome):
+The Windows port replaces most of this with `_WIN32` branches and `runtime/win/` (`docs/PORT-WINDOWS.md`). The launcher, the RPM and most scripts are
+still Linux-only, and help with them is welcome. If you change one of these files, check both sides:
 
 | Where | What it depends on |
 |---|---|
@@ -97,7 +98,8 @@ Start here if you want to port it (Windows help is welcome):
 | `tools/lanzador/payback3-up` | XDG folders, `/proc/meminfo`, linking a `.so` with lld |
 | `scripts/` | Bash, GNU tools and sysfs |
 
-SDL3 already covers the window, input and audio. Only Fedora with an AMD GPU has been tested, so reports from other distributions and GPUs are useful too.
+SDL3 already covers the window, input and audio. Linux has only been tested on Fedora with an AMD GPU, and Windows only on one NVIDIA GPU with
+3.0.5, so reports from other systems and GPUs are useful too.
 
 ## Pull requests
 

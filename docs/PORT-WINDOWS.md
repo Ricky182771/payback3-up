@@ -1,6 +1,6 @@
 # Port a Windows x86-64 — estado y guía
 
-Rama: `windows` (cambios sobre `main`, en `origin`).
+El port de Windows ya está integrado con el de Linux; antes vivía en la rama `windows`.
 Objetivo: compilar `payback3-up` en Windows x64 con `llvm-mingw` (clang 23, UCRT, `ld.lld`) y
 poder repetir el port cuando el repositorio o la versión del juego cambien.
 

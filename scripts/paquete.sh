@@ -45,30 +45,33 @@ for d in README.md LEGAL.md THIRD_PARTY.md; do pon 644 "$d" "usr/share/doc/payba
 # Licencias: THIRD_PARTY.md (qué hay y de quién) y el texto de cada licencia, sacado de las fuentes que se compilaron.
 L="usr/share/licenses/payback3-up"
 pon 644 THIRD_PARTY.md "$L/THIRD_PARTY.md"
-lic() { pon 644 "$T/$1" "$L/$2"; }
-lic aosp/bionic/libm/NOTICE bionic-libm.txt
-lic aosp/arm-optimized-routines/LICENSE arm-optimized-routines.txt
-lic aosp/llvm-libc/LICENSE llvm-libc.txt
-lic aosp/compiler-rt-21.1.8.src/LICENSE.TXT compiler-rt.txt
-lic bc7/basis_universal/LICENSE basis_universal.txt
-lic bc7/basis_universal/NOTICE basis_universal-NOTICE.txt
-lic astc-encoder/LICENSE.txt astc-encoder.txt
-lic dr_libs/LICENSE dr_libs.txt
-pon 644 tools/bc7/gpu/block_compression-LICENSE "$L/block_compression.txt"
-pon 644 tools/bc7/mesa/LICENSE "$L/mesa.txt"
+lic() { [ -s "$1" ] || { echo "falta el aviso de licencia $1" >&2; exit 1; }; pon 644 "$1" "$L/$2"; }   # sin él no hay paquete
+lic "$T/aosp/bionic/libm/NOTICE" bionic-libm.txt
+lic "$T/aosp/arm-optimized-routines/LICENSE" arm-optimized-routines.txt
+lic "$T/aosp/llvm-libc/LICENSE" llvm-libc.txt
+lic "$T/aosp/compiler-rt-21.1.8.src/LICENSE.TXT" compiler-rt.txt
+lic "$T/bc7/basis_universal/LICENSE" basis_universal.txt
+lic "$T/bc7/basis_universal/NOTICE" basis_universal-NOTICE.txt
+lic "$T/astc-encoder/LICENSE.txt" astc-encoder.txt
+lic "$T/dr_libs/LICENSE" dr_libs.txt
+lic tools/bc7/gpu/block_compression-LICENSE block_compression.txt
+lic tools/bc7/mesa/LICENSE mesa.txt
+lic LICENSE LICENSE
 # libc de bionic: su NOTICE entero son 260 KB de toda la libc; aquí van las cabeceras de licencia de los ficheros que se usan.
 python3 -I - "$T/aosp/bionic/libc" "$R/$L" <<'EOF'
 import os, re, sys
 libc, out = sys.argv[1:]
 def cabecera(f):
     t = open(f, errors="replace").read()
-    m = re.search(r"/\*.*?\*/", t, re.S)
-    return m.group(0) if m and re.search(r"(?i)copyright|permission|public domain|license", m.group(0)) else None
+    avisos = [c for c in re.findall(r"/\*.*?\*/", t, re.S) if re.search(r"(?i)copyright|public domain", c)]
+    if not avisos:   # no se puede redistribuir sin su aviso
+        sys.exit(f"{f}: no se encuentra su aviso de copyright")
+    return avisos[0]   # no siempre es el primer comentario: en los de NetBSD va después del $NetBSD$
 def junta(nombre, titulo, ficheros):
     vistos, partes = set(), [titulo + "\n"]
     for f in ficheros:
         c = cabecera(f)
-        if c and c not in vistos:
+        if c not in vistos:
             vistos.add(c); partes.append(f"--- {os.path.relpath(f, os.path.dirname(os.path.dirname(f)))} (y otros con el mismo texto)\n{c}\n")
     open(os.path.join(out, nombre), "w").write("\n".join(partes))
 g = libc + "/upstream-openbsd/lib/libc/gdtoa/"
