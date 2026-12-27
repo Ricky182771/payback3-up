@@ -101,8 +101,8 @@ The Windows port replaces most of this with `_WIN32` branches and `runtime/win/`
 | `tools/lanzador/payback3-up` | XDG folders, `/proc/meminfo`, linking a `.so` with lld; the Windows side is in `windows.py` |
 | `scripts/` | Bash, GNU tools and sysfs |
 
-SDL3 already covers the window, input and audio. Linux has only been tested on Fedora with an AMD GPU, and Windows only on one NVIDIA GPU with
-3.0.5, so reports from other systems and GPUs are useful too.
+SDL3 already covers the window, input and audio. Linux has only been tested on Fedora with an AMD GPU, and Windows only on one
+NVIDIA GPU (3.0.5) and one integrated AMD GPU (3.0.6), so reports from other systems and GPUs are useful too.
 
 ## Pull requests
 

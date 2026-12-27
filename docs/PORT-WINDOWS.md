@@ -6,7 +6,8 @@ poder repetir el port cuando el repositorio o la versión del juego cambien.
 
 > **Validación anterior, con Payback 3 3.0.5.** Pasaron `test_config`, `test_bc7` y `test_photo`.
 > Se probaron menú, partida, guardado, audio, opciones, radio de usuario, modo Foto, resolución
-> de render y los tres modos de ventana. Queda por repetir estas pruebas en Windows con la 3.0.6.
+> de render y los tres modos de ventana. La 3.0.6 se preparó y se jugó el
+> 27/12/2026 en Windows 11 con gráficos AMD Radeon integrados, desde el paquete para jugadores.
 
 ## Paquete para jugadores
 

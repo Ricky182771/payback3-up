@@ -15,7 +15,7 @@ Payback 3, the Android game, running natively on x86-64 Linux and Windows by rec
 | | |
 |---|---|
 | Game version | **3.0.6** only. Use Google Play to update an earlier installation, then import the APKs again |
-| System | Linux on Fedora 45 with an AMD GPU. Windows x86-64 was tested with 3.0.5 on an NVIDIA GPU using `llvm-mingw`. The packaged Windows launcher is new, and 3.0.6 has not been played on Windows yet |
+| System | Linux on Fedora 45 with an AMD GPU. Windows 11 with integrated AMD Radeon graphics, using the packaged launcher. An earlier build with 3.0.5 was tested on an NVIDIA GPU |
 | Features | Menus, the campaign and its first mission, saving and loading, sound, keyboard and mouse, adjustable interface size |
 | Not available | Online services, ads and purchases: the game believes it is offline |
 | Not tested | The whole campaign, multiplayer, physical gamepads (only simulated input), NVIDIA and Intel GPUs on Linux, other distributions, other GPUs and drivers on Windows |
