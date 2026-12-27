@@ -84,7 +84,7 @@ struct VkPlatform {
     std::vector<std::string> instance_extensions;   // sustituyen a VK_KHR_android_surface (vacío: se deja)
     uint64_t (*create_surface)(uint64_t instance) = nullptr;   // VkSurfaceKHR, o 0 si falla
     void (*window_size)(uint32_t* w, uint32_t* h) = nullptr;
-    void (*render_size)(uint32_t w, uint32_t h) = nullptr;
+    void (*render_size)(uint32_t window_w, uint32_t window_h, uint32_t render_w, uint32_t render_h) = nullptr;
     float (*render_target)(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t* h, bool configured) = nullptr;
     void (*render_changed)(bool configured, const char* reason) = nullptr;
     void (*request_surface_resize)() = nullptr;

@@ -35,6 +35,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -58,6 +59,7 @@ int g_dpi = 0;   // el de port.toml; 0: según el tamaño
 float g_render_scale = 1.0f;
 uint32_t g_render_height = 0;
 std::atomic<uint64_t> g_window_pixels{0};
+std::mutex g_window_size_mutex;
 std::atomic<bool> g_surface_resize{false};
 std::atomic<bool> g_window_minimized{false};
 
@@ -83,8 +85,7 @@ float render_target(uint32_t window_w, uint32_t window_h, uint32_t* w, uint32_t*
     *h = plan.blit ? plan.height : window_h;
     return plan.scene_scale;
 }
-void render_size(uint32_t w, uint32_t h) {
-    const uint64_t pixels = g_window_pixels.load();
+void publish_render_size(uint64_t pixels, uint32_t w, uint32_t h) {
     const int physical_w = static_cast<int>(pixels >> 32), physical_h = static_cast<int>(static_cast<uint32_t>(pixels));
     if (!physical_w || !physical_h || !w || !h) return;
     const int dpi = g_dpi ? g_dpi : host::dpi_for(physical_w, physical_h);
@@ -92,6 +93,12 @@ void render_size(uint32_t w, uint32_t h) {
     dev.dpi = static_cast<int>(std::lround(dpi * static_cast<double>(h) / physical_h));
     dev.width = static_cast<int>(w);
     dev.height = static_cast<int>(h);
+}
+void render_size(uint32_t window_w, uint32_t window_h, uint32_t w, uint32_t h) {
+    const uint64_t pixels = static_cast<uint64_t>(window_w) << 32 | window_h;
+    std::lock_guard lock(g_window_size_mutex);
+    // La swapchain puede haberse creado para un tamaño que SDL ya sustituyó.
+    if (g_window_pixels.load() == pixels) publish_render_size(pixels, w, h);
 }
 bool window_minimized() { return g_window_minimized.load(); }
 void save_png(const std::string& path, uint32_t w, uint32_t h, const uint8_t* rgba) {
@@ -109,10 +116,11 @@ bool update_size(bool configured) {
     int w = 0, h = 0;
     if (!SDL_GetWindowSizeInPixels(g_win, &w, &h) || w <= 0 || h <= 0) return false;
     const uint64_t pixels = static_cast<uint64_t>(w) << 32 | static_cast<uint32_t>(h);
+    std::lock_guard lock(g_window_size_mutex);
     if (g_window_pixels.exchange(pixels) == pixels) return false;
     uint32_t render_w, render_h;
     render_target(w, h, &render_w, &render_h, configured);
-    render_size(render_w, render_h);
+    publish_render_size(pixels, render_w, render_h);
     return true;
 }
 

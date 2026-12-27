@@ -1003,8 +1003,9 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
     strip_android("vkCreateSwapchainKHR", &ci);
     const auto device_handle = reinterpret_cast<VkDevice>(a[0]);
     const auto guest = ci.imageExtent;
+    const auto pixels = g_plat && g_plat->window_size ? window_extent() : guest;
     if (rewrite()) {
-        ci.imageExtent = query_surface_extent(ci.surface, g_plat->window_size ? window_extent() : guest);
+        ci.imageExtent = query_surface_extent(ci.surface, pixels);
         if (!ci.imageExtent.width || !ci.imageExtent.height) return RES(VK_ERROR_OUT_OF_DATE_KHR);
         vlog(fmt("swapchain real: %ux%u (currentExtent del driver: %ux%u)", ci.imageExtent.width, ci.imageExtent.height,
                  g_real_caps.currentExtent.width, g_real_caps.currentExtent.height));
@@ -1054,7 +1055,7 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
         if (can_scale) {
             g_fixed_scene_scale = fallback ? 0.0f : scene_scale;
             if (!same_extent(effective, guest)) t_swap_extent = effective;
-            if (g_plat->render_size) g_plat->render_size(effective.width, effective.height);
+            if (g_plat->render_size) g_plat->render_size(pixels.width, pixels.height, effective.width, effective.height);
             if (fallback) log(fmt("resolucion_render %ux%u: se usa Automática (%s)", render.width, render.height, fallback));
             else if (blit) log(fmt("resolucion_render: %ux%u -> %ux%u (blit)", render.width, render.height,
                                    ci.imageExtent.width, ci.imageExtent.height));
@@ -1086,7 +1087,7 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
         if (g_plat->render_size && ci.oldSwapchain) {
             std::lock_guard<std::mutex> lock(g_mu);
             if (auto it = g_swaps.find(ci.oldSwapchain); it != g_swaps.end())
-                g_plat->render_size(it->second.render.width, it->second.render.height);
+                g_plat->render_size(pixels.width, pixels.height, it->second.render.width, it->second.render.height);
         }
         if (g_plat->request_surface_resize) g_plat->request_surface_resize();
         finish_render_change(string_VkResult(r));
@@ -1152,7 +1153,8 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
         swap_free_real(sw);
         if (g_render_recreating) {
             g_use_configured_render = g_fixed_scene_scale > 0;
-            if (old_sw && g_plat->render_size) g_plat->render_size(old_sw->render.width, old_sw->render.height);
+            if (old_sw && g_plat->render_size)
+                g_plat->render_size(pixels.width, pixels.height, old_sw->render.width, old_sw->render.height);
             if (g_plat->request_surface_resize) g_plat->request_surface_resize();
             finish_render_change(string_VkResult(r));
         }
@@ -1161,7 +1163,7 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
     if (can_scale) {
         g_fixed_scene_scale = fallback ? 0.0f : scene_scale;
         if (!same_extent(sw.render, guest)) t_swap_extent = sw.render;
-        if (g_plat->render_size) g_plat->render_size(sw.render.width, sw.render.height);
+        if (g_plat->render_size) g_plat->render_size(pixels.width, pixels.height, sw.render.width, sw.render.height);
         if (fallback) log(fmt("resolucion_render %ux%u: se usa Automática (%s)", render.width, render.height, fallback));
         else log(fmt("resolucion_render: escena %.6f, composición %ux%u", scene_scale, sw.render.width, sw.render.height));
     }
@@ -1891,7 +1893,8 @@ bool present_virtual(VkQueue q, void* f, const VkPresentInfoKHR* pi, bool& prese
 
 #endif
 
-bool prepare_render_change(VkSwapchainKHR handle, VkExtent2D real) {
+bool prepare_render_change(VkSwapchainKHR handle, VkExtent2D pixels) {
+    const auto real = surface_extent(g_real_caps, pixels);
     const int requested = g_render_request.load();
     if (requested < 0 || !real.width || !real.height) return false;
     if (g_render_recreating) {
@@ -1930,7 +1933,7 @@ bool prepare_render_change(VkSwapchainKHR handle, VkExtent2D real) {
     g_use_configured_render = requested;
     g_render_recreating = recreate;
     if (g_render_recreating) {
-        if (g_plat->render_size) g_plat->render_size(render.width, render.height);
+        if (g_plat->render_size) g_plat->render_size(pixels.width, pixels.height, render.width, render.height);
         if (g_plat->request_surface_resize) g_plat->request_surface_resize();
     } else {
         g_fixed_scene_scale = scale;
@@ -2008,8 +2011,7 @@ uint64_t sp_vkQueuePresentKHR(uint64_t* a, void* f) {
 #endif
     if (may_scale_swapchain() && presented) {
         const auto pixels = window_extent();
-        const auto real = surface_extent(g_real_caps, pixels);
-        if (info.swapchainCount == 1 && prepare_render_change(info.pSwapchains[0], real))
+        if (info.swapchainCount == 1 && prepare_render_change(info.pSwapchains[0], pixels))
             return RES(VK_SUBOPTIMAL_KHR);
 #ifndef _WIN32
         // Wayland puede presentar el búfer anterior después de redimensionar la ventana.
