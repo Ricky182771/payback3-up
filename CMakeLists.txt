@@ -82,7 +82,7 @@ target_link_libraries(recomp PRIVATE ${CAPSTONE_TARGET})
 # ---------------------------------------------------------------- runtime + código generado
 # El código generado (generated/<versión>/recomp/<conjunto>/) NO está en git: hay que generarlo antes
 # con scripts/reproduce.sh. Si no existe, se compilan las herramientas y el port sin el juego (scripts/build.sh).
-set(TARGET 3.0.5 CACHE STRING "versión del juego: targets/<versión>.toml")
+set(TARGET 3.0.6 CACHE STRING "versión del juego: targets/<versión>.toml")
 set(GEN_ROOT ${CMAKE_SOURCE_DIR}/generated/${TARGET})
 set(GEN_COMUN ${CMAKE_SOURCE_DIR}/generated/comun)
 set(GEN_DIR ${GEN_ROOT}/recomp)

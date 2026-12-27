@@ -23,16 +23,20 @@ $env:Path = (Join-Path $toolchain "bin") + ";" +`
     (Join-Path $root "third_party\win\SDL3\SDL3-3.4.22\x86_64-w64-mingw32\bin") + ";" +`
     (Join-Path $root "third_party\win\install\bin") + ";" + $env:Path
 
-$exe = Join-Path $root "build-3.0.5\pb3_m4.exe"
-$so = Join-Path $root "analysis\3.0.5\ext\split_config.arm64_v8a\lib\arm64-v8a\libpayback3.so"
+$version = "3.0.6"
+$build = "build-$version"
+$extraido = Join-Path $root "analysis\$version\ext"
+$exe = Join-Path $root "$build\pb3_m4.exe"
+$so = Join-Path $extraido "split_config.arm64_v8a\lib\arm64-v8a\libpayback3.so"
 $bionic = Join-Path $root "build-comun\bionic\libbionic.so"
-$assets = Join-Path $root "analysis\3.0.5\ext\base\assets"
+$assets = Join-Path $extraido "base\assets"
 
 $faltan = @($exe, $so, $bionic, $assets) | Where-Object { -not (Test-Path $_) }
 if ($faltan) {
     Write-Host "Faltan ficheros para ejecutar el juego:"
     $faltan | ForEach-Object { Write-Host "  $_" }
-    Write-Host "Compila primero con: cmake --build build-3.0.5 --target pb3_m4 pb3_cache -- -j4"
+    Write-Host "Prepara los APK de Play Store de Payback 3 $version y compila el port."
+    Write-Host "cmake --build $build --parallel 3 --target pb3_m4 pb3_cache"
     exit 1
 }
 

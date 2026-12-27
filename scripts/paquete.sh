@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/env.sh
-VER=0.8.3 REL=11
+VER=0.8.3 REL=12
 P="$BUILD/paquete" T="$TERCEROS"
 N="payback3-$VER" R="$BUILD/paquete/raiz/payback3-$VER"
 rm -rf "$P/raiz" "$P/rpmbuild"; mkdir -p "$R" "$P/rpmbuild"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
@@ -31,6 +31,7 @@ if [ -x build-lanzador/pb3_lanzador ]; then
     qt=(--with qt)
     pon 644 tools/lanzador/payback3-up.svg usr/share/payback3/payback3-up.svg
     pon 755 build-lanzador/pb3_lanzador usr/libexec/payback3/pb3_lanzador
+    llvm-strip "$R/usr/libexec/payback3/pb3_lanzador"
     pon 644 paquete/payback3.desktop usr/share/applications/payback3.desktop
     pon 644 paquete/payback3.svg usr/share/icons/hicolor/scalable/apps/payback3.svg
 fi

@@ -188,7 +188,30 @@ class Migration:
         tail = ref[ref.rindex("#"):]
         path = tail[min([tail.index(c) for c in "+*" if c in tail], default=len(tail)):]
         if "*" not in path:
-            new, ev = self.address(spec["addr"])
+            try:
+                new, ev = self.address(spec["addr"])
+            except Pendiente as disagreement:
+                # El seguimiento lineal de registros puede atribuir un acceso de otra rama al dato.
+                # En ese caso, exigir que las referencias declaradas en el target coincidan.
+                selected = set()
+                for ref in spec["refs"]:
+                    old_fn, index = ref.rsplit("#", 1)
+                    if not index.isdigit() or self.o.data(ref) != spec["addr"]:
+                        continue
+                    old_entry = self.o.fn(old_fn)
+                    i, _ = self.o.data_refs(old_entry)[int(index)]
+                    pc, _, _ = self.o.track(old_entry)[i]
+                    try:
+                        matched, _ = self.pc(pc)
+                    except Pendiente:
+                        continue
+                    fn, i = self.n.owner[matched]
+                    if (addr := self.n.track(fn)[i][2]) is not None:
+                        selected.add((fn, addr))
+                addresses = {addr for _, addr in selected}
+                if len(addresses) != 1 or len(selected) < 2:
+                    raise disagreement
+                new, ev = addresses.pop(), f"{len(selected)} referencias declaradas en el target"
             refs = self.n.data_names(new)
             if not refs:
                 raise Pendiente("sin referencias directas en la versión nueva", hex(new))
@@ -220,7 +243,41 @@ class Migration:
         return {"refs": refs}, v, "contexto " + ", ".join(why) + (f"; CAMBIA de {spec['valor']:#x} a {v:#x}" if v != spec["valor"] else "")
 
     def punto(self, spec):
-        new, ctx = self.pc(self.o.site(spec["ref"])[0])
+        pc = self.o.site(spec["ref"])[0]
+        try:
+            new, ctx = self.pc(pc)
+        except Pendiente:
+            # Ghidra puede separar un bloque cuyo código sigue siendo idéntico.
+            e, i = self.o.owner[pc]
+            ops = self.o.norm(e)
+            radius = 8
+            if i < radius or i + radius >= len(ops):
+                raise
+            window = ops[i - radius:i + radius + 1]
+
+            def matches(v):
+                found = []
+                for f in v.order:
+                    norm = v.norm(f)
+                    track = v.track(f)
+                    for j in range(radius, len(norm) - radius):
+                        if norm[j] != window[radius] or norm[j - radius:j + radius + 1] != window:
+                            continue
+                        # Los rangos de una función de Ghidra pueden tener huecos.
+                        if track[j + radius][0] - track[j - radius][0] == 8 * radius:
+                            found.append(track[j][0])
+                return found
+
+            if matches(self.o) != [pc] or len(candidates := matches(self.n)) != 1:
+                raise
+            new, = candidates
+            old_word = self.o.track(e)[i][1]
+            if a64.is_bl(old_word):
+                f, j = self.n.owner[new]
+                word = self.n.track(f)[j][1]
+                if self.m.pair.get(a64.branch_target(old_word, pc)) != a64.branch_target(word, new):
+                    raise
+            ctx = "patrón único en ambas versiones"
         return {"ref": self.n.site_name(new)}, new + (4 if spec.get("tras") else 0), f"contexto {ctx}"
 
 
@@ -230,14 +287,17 @@ def guarantee(M, spec, accepted):
         e = M.fn(M.o.fn(f))
         if M.n.sigs[e] != M.o.sigs[M.o.fn(f)] and not accepted:
             raise Pendiente(f"la función {f} es otra en 0x{e:x}")
-        new["funciones"].append(M.n.sigs[e])
+        new["funciones"].append(M.n.unique_sig(e))
     for d in spec.get("datos", []):
         ref, n, h = d.rsplit(":", 2)
         at, _ = M.address(M.o.data(ref))
         got = hashlib.sha256(M.n.img.read(at, int(n))).hexdigest()[:16]
         if got != h and not accepted:
             raise Pendiente(f"los {n} bytes de 0x{at:x} han cambiado")
-        new["datos"].append(f"{M.n.data_names(at, 1)[0]}:{n}:{got}")
+        refs = M.n.data_names(at, 1)
+        if not refs:
+            raise Pendiente("sin referencias únicas para los datos de la garantía", hex(at))
+        new["datos"].append(f"{refs[0]}:{n}:{got}")
     return new
 
 
@@ -247,6 +307,10 @@ def migrate(old_toml, old, new, version, manual, log):
     data = M.n.img.data
     out = {"target": {"version": version, "file": doc["target"]["file"], "sha256": target.sha256(n_so), "size": len(data)}}
     pend, hand, done = [], [], Counter()
+    hook_names = manual.get("renombrar_enganches", {})
+    names = [hook_names.get(name, name) for name in doc["enganches"]]
+    if hook_names.keys() - doc["enganches"].keys() or len(set(names)) != len(names):
+        raise ValueError("renombrar_enganches contiene un nombre ausente o duplicado")
 
     def entry(sec, name, spec, move):
         """move(spec) -> (referencias nuevas, valor, evidencia). Lo resuelto a mano manda; si no hace falta, se avisa."""
@@ -259,7 +323,8 @@ def migrate(old_toml, old, new, version, manual, log):
             else:
                 done[sec] += 1
             keep = {k: spec[k] for k in ("nota", "tras", "destino") if k in spec}
-            out.setdefault(sec, {})[name] = {**keep, **refs, **({} if value is None else {"valor" if sec == "campos" else "id" if sec == "frases" else "addr": value})}
+            new_name = hook_names.get(name, name) if sec == "enganches" else name
+            out.setdefault(sec, {})[new_name] = {**keep, **refs, **({} if value is None else {"valor" if sec == "campos" else "id" if sec == "frases" else "addr": value})}
         except (Pendiente, NoResuelto) as e:
             pend.append((sec, name, spec.get("addr", spec.get("valor", spec.get("id", 0))), str(e), getattr(e, "candidates", "")))
 
@@ -277,6 +342,8 @@ def migrate(old_toml, old, new, version, manual, log):
         if fix:
             return {"en": target.phrase_hash(texts[fix["id"] - first])}, fix["id"], ""
         c = [first + i for i, t in enumerate(texts) if t is not None and target.phrase_hash(t) == spec["en"]]
+        if len(c) > 1 and "k" not in spec:
+            raise Pendiente(f"el hash de frase sale {len(c)} veces", " ".join(map(hex, c)))
         if len(c) <= spec.get("k", 0):
             was = old_texts[spec["id"] - doc["campos"]["kPhraseFirst"]["valor"]] or b""
             near = sorted(((SequenceMatcher(None, was, t).ratio(), first + i, t) for i, t in enumerate(texts) if t), reverse=True)[:3]
@@ -330,7 +397,11 @@ def migrate(old_toml, old, new, version, manual, log):
         if b is None:
             lost += 1
             continue
-        hot.append({**(target.fn_spec(M.n, b) if b in M.n.fs else {}), "addr": b, "count": h["count"]})
+        try:
+            spec = target.fn_spec(M.n, b) if b in M.n.fs else {}
+        except NoResuelto:
+            spec = {}
+        hot.append({**spec, "addr": b, "count": h["count"]})
     out["hot"] = {"fn": hot}
     unused = [f"{s}.{n}" for s, b in manual.items() for n in b if s in out and s != "java" and not any(h[:2] == (s, n) for h in hand)]
     return out, M, pend, hand, done, lost, unused

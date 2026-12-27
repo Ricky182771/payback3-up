@@ -39,11 +39,15 @@ CACHE_BC7=${PB3_CACHE_BC7:-$HOME/.cache/payback3/bc7}
 PROPIO=$(git ls-files --cached --others --exclude-standard runtime tools scripts paquete ':!tools/bc7/mesa')   # también lo nuevo aún sin commit
 python3 -I -W ignore tools/auditoria/literales.py $PROPIO > "$W/literales.bin"
 { printf "%s\n" $PROPIO | sed "s|^|$PWD/|"; echo "$W/literales.bin"
+  printf '%s\n' "$TERCEROS/dr_libs/LICENSE"
   find "$TERCEROS/aosp/bionic/libc" "$TERCEROS/aosp/bionic/libm" "$TERCEROS/aosp/arm-optimized-routines" "$TERCEROS/aosp/llvm-libc/src" \
        "$TERCEROS/aosp/compiler-rt-21.1.8.src/lib/builtins" "$TERCEROS/bc7/basis_universal/transcoder" "$TERCEROS/astc-encoder/Source" \
        "$PWD/tools/bc7/mesa" -type f -size -4M \( -name '*.[chS]' -o -name '*.cpp' -o -name '*.inc' -o -name 'LICENSE*' -o -name 'NOTICE*' -o -name 'COPYING*' \)
   find "$BUILD/CMakeFiles/bc7conv.dir" -name '*.o'   # objetos de terceros del conversor (astcenc, basis_universal, Mesa)
   ls /usr/lib64/{libstdc++.so.6,libc.so.6,libm.so.6,libgcc_s.so.1,ld-linux-x86-64.so.2,libSDL3.so.0,libvulkan.so.1,libzstd.so.1,libpng16.so.16,libcapstone.so.5,libcrypto.so.3,libz.so.1} 2>/dev/null | xargs -r realpath
+  if [ -f "$W/rpm/usr/libexec/payback3/pb3_lanzador" ]; then
+    realpath /usr/lib64/libQt6Core.so.6
+  fi
   ls /usr/lib/clang/*/lib/*/libclang_rt.builtins*.a 2>/dev/null || true
   ls /usr/lib64/libVkLayer_khronos_validation.so 2>/dev/null || true   # lleva SPIR-V precompilado (GPU-AV)
   find /usr/share/licenses -type f -size -1M                             # textos de licencia de Fedora
@@ -95,7 +99,8 @@ mkdir -p "$W/so"   # todos los .so de los APK (el del juego y los de otros split
 for a in "$APKS"/*.apk; do unzip -qo "$a" 'lib/arm64-v8a/*.so' -d "$W/so/$(basename "$a" .apk)" 2>/dev/null || true; done
 find "$W/so" -name '*.so' | sort > "$W/sos.lst"
 while read -r f; do secciones "$f" > "$f.secciones"; done < "$W/sos.lst"
-BIO=$(grep '/libbionic.so$' "$W/paquete.lst")
+BIO="$W/rpm/usr/lib64/payback3/libbionic.so"
+[ -f "$BIO" ] || BIO="$BIONIC_SO"   # payback3-qt no incluye la biblioteca
 echo "$BIO" > "$W/cal_p.lst"; find "$NDK" -path '*sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' > "$W/cal_r.lst"
 "$BUILD/huellas" 16 1 "$W/cal_p.lst" "$W/cal_r.lst" 2>/dev/null > "$W/cal.tsv"
 secciones "$BIO" > "$W/secciones_bionic.txt"

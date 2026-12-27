@@ -56,6 +56,7 @@ Si no tienes mando, marca toda la sección como **no probado (sin mando)**.
 | 5.2 | Lo mismo con el teclado (flechas) y, si hay, con el mando. | El deslizador elegido se mueve paso a paso. |
 | 5.3 | Opciones > Controles: tamaño del HUD, de la ayuda (F1) y del minimapa, y "HUD mínimo". Ponlos al mínimo y al máximo, con el ratón arrastrando y con clics. | El HUD, la ayuda y el minimapa cambian de tamaño en una misión; al cerrar y abrir el juego se mantienen. |
 | 5.4 | Pulsa F1 en una misión. | Sale la ayuda de teclas con el tamaño elegido; F1 otra vez la quita. |
+| 5.5 | En una zona donde aparezca el indicador de aire, míralo con el HUD a 20, 70, 100 y 250 %. | El indicador sigue visible y legible cuando cambia la escala y refleja el aire disponible. |
 
 ## 6. Paneles encima de la pausa y del juego (pre-M9)
 
@@ -78,7 +79,7 @@ orden: monedas, chat, AIR DROP y munición. Se abren con el ratón (no tienen te
 | 6.11 | Abre el chat y pulsa Esc. | Se cierra el chat y la pausa sigue abierta. |
 | 6.12 | Con mando: en la pausa abre AIR DROP con el ratón; cruceta, A, y en el panel de colocación B; luego A en un sitio libre. | Cruceta marca, A elige, B cancela sin abrir la pausa, A pide. En el panel se ven A y B en vez de E y Esc. |
 | 6.13 | En una misión con un aliado, abre el intercambio de munición y pulsa Esc (o B). | Se cierra el panel; no se abre la pausa. |
-| 6.14 | (3.0.5) Con el límite de AIR DROP alcanzado ("Air drop limit reached": muchos vehículos pedidos o muchos objetos en la zona), abre AIR DROP; usa rueda, flechas, Enter y Esc. | Sale un panel nuevo con "Remove oldest" y "Remove all". Se maneja como las otras listas; Enter quita lo marcado y Esc lo cierra sin cerrar la pausa. |
+| 6.14 | Alcanza el límite de vehículos solicitados y vuelve a abrir AIR DROP. Repite la selección con clic, flechas y Enter, y cruceta y A. Prueba Esc y B para cancelar. | Las opciones de retirar el más antiguo y de retirar todos reciben sus propias selecciones. Tras retirar vehículos vuelve a haber espacio para pedir otro. Cancelar conserva los vehículos y deja abierta la pausa. |
 
 ## 7. Solo el mapa (pausa)
 
@@ -160,6 +161,7 @@ Mando (modelo o "ninguno"):
 | 5.2 |           |       |
 | 5.3 |           |       |
 | 5.4 |           |       |
+| 5.5 |           |       |
 | 6.1 |           |       |
 | 6.2 |           |       |
 | 6.3 |           |       |
@@ -173,6 +175,7 @@ Mando (modelo o "ninguno"):
 | 6.11|           |       |
 | 6.12|           |       |
 | 6.13|           |       |
+| 6.14|           |       |
 | 7.1 |           |       |
 | 7.2 |           |       |
 | 7.3 |           |       |

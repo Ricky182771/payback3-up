@@ -181,7 +181,7 @@ QString Configuracion::errorMotor() const
     if (id == "espacio")
         return texto("No hay espacio para guardar port.toml.", "There is no space to save port.toml.");
     if (id == "archivo")
-        return texto("No se pudo acceder a port.toml.", "Could not access port.toml.");
+        return texto("No se pudo acceder a port.toml.", "Unable to open port.toml.");
     if (id == "instalacion")
         return texto("Falta pb3_config. Vuelve a construir o reinstala el port.",
                      "pb3_config is missing. Rebuild or reinstall the port.");

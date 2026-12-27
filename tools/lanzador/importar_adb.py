@@ -1,4 +1,4 @@
-"""Importación de APK mediante los servicios de lectura del servidor ADB local."""
+"""Importación de APK a través del servidor ADB local."""
 import os
 import re
 import shutil
@@ -153,7 +153,7 @@ def telefono(direccion, control):
     if estado == "unauthorized":
         raise ErrorAdb("sin_autorizar", "Desbloquea el teléfono y acepta la autorización de depuración USB.")
     if estado != "device":
-        raise ErrorAdb("no_disponible", "ADB detectó un dispositivo que no está disponible. Revisa la conexión y los permisos USB.")
+        raise ErrorAdb("no_disponible", "ADB detectó un dispositivo inaccesible. Revisa la conexión y los permisos USB.")
     # ADB con libusb puede omitir usb: en devices -l. Rechaza los formatos
     # que usa para emuladores locales, TCP y servicios de depuración inalámbrica.
     serial = dispositivo[0]
@@ -259,8 +259,11 @@ def descargar(motor, ui, direccion, temporal):
         local = temporal / nombre
         copiar_apk(direccion, id_, control, rutas[nombre], local)
         version = verificar_apk(motor, control, local)
-        if nombre == "base.apk" and version not in motor.versiones_admitidas():
-            raise ErrorAdb("version", "La versión instalada en el teléfono no es compatible con este port.")
+        if nombre == "base.apk":
+            try:
+                motor.comprobar_version_apk(version)
+            except motor.ApkInvalido as exc:
+                raise ErrorAdb("version", str(exc)) from exc
         progreso(hecho, len(nombres), f"{hecho} / {len(nombres)} APK")
     if rutas != rutas_apk(direccion, id_, control):
         raise ErrorAdb("partes", "Cambió la instalación del teléfono durante la copia. Vuelve a importar.")
@@ -289,7 +292,7 @@ def importar(motor, ui):
             with servidor(motor, control, ejecutable) as direccion:
                 descargar(motor, ui, direccion, temporal)
         except (TransporteAdb, ConnectionError, TimeoutError) as exc:
-            raise ErrorAdb("desconexion", "Se perdió la comunicación con el teléfono o con ADB. Revisa el cable y vuelve a intentar.") from exc
+            raise ErrorAdb("desconexion", "Se perdió la comunicación con el teléfono o con ADB. Revisa el cable antes de reintentar.") from exc
 
         motor.sincronizar(temporal, control)
         control.comprobar()

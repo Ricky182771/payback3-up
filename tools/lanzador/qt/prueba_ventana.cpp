@@ -160,14 +160,14 @@ private slots:
             QCOMPARE(idioma->currentText(), "System");
             QCOMPARE(idioma->itemText(1), "Español");
             QCOMPARE(idioma->itemText(2), "English");
-            QCOMPARE(version->text(), "Supported APK version: 3.0.5");
+            QCOMPARE(version->text(), "Supported APK version: 3.0.6");
             QCOMPARE(afiliacion->text(), "Unofficial port. Not affiliated with Apex Designs.");
             QCOMPARE(plan->text(), "3 of 8 threads will be used to compile");
             QVERIFY(!principal->isEnabled());
             QCOMPARE(impedimento->text(), "Choose an APK file or folder.");
 
             idioma->setCurrentIndex(1);
-            QCOMPARE(version->text(), "Versión de APK admitida: 3.0.5");
+            QCOMPARE(version->text(), "Versión de APK admitida: 3.0.6");
             QCOMPARE(afiliacion->text(), "Port no oficial. No está afiliado a Apex Designs.");
             QCOMPARE(impedimento->text(), "Elige un archivo o una carpeta de APK.");
             QCOMPARE(principal->text(), "&Preparar");

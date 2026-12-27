@@ -1,0 +1,7 @@
+[java."GMS_ownsIAP (Ljava/lang/String;)I"]
+valor = 0
+motivo = "PaybackActivity devuelve 0 mientras no tiene el catálogo. El runtime devuelve el mismo estado desconocido sin conexión ni cuenta."
+
+[renombrar_enganches]
+# El nombre anterior coincide con una cadena del .so nuevo en la auditoría de metadatos.
+radio_station = "radio_select"

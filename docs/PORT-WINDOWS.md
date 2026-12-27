@@ -4,13 +4,11 @@ Rama: `windows` (cambios sobre `main`, en `origin`).
 Objetivo: compilar `payback3-up` en Windows x64 con `llvm-mingw` (clang 23, UCRT, `ld.lld`) y
 poder repetir el port cuando el repositorio o la versión del juego cambien.
 
-> **Alcance validado:** se compilan todas las herramientas y los ejecutables del port, y pasan
-> `test_config`, `test_bc7`, `test_photo` y `scripts/check-clean.sh`. **El juego completo ya se ejecuta
-> en Windows** (`scripts/jugar_windows.ps1` con `pb3_m4.exe`, el `.so` recompilado y `libbionic.so`):
-> menú, partida, guardado, audio, opciones, radio de usuario, modo Foto, resolución de render y los
-> tres modos de ventana; ver `docs/PORT-WINDOWS-DIFERENCIAS.md` y `docs/PORT-WINDOWS-AGENTE.local.md`.
+> **Validación anterior, con Payback 3 3.0.5.** Pasaron `test_config`, `test_bc7` y `test_photo`.
+> Se probaron menú, partida, guardado, audio, opciones, radio de usuario, modo Foto, resolución
+> de render y los tres modos de ventana. Queda por repetir estas pruebas en Windows con la 3.0.6.
 
-## Estado actual
+## Validación de la 3.0.5
 
 - `origin/main` (`998f5c1`, «Separa los controles por contexto de juego») está integrado en `windows`
   con un merge cuyos conflictos se resolvieron conservando la capa Windows y lo nuevo de `main`
@@ -24,7 +22,7 @@ poder repetir el port cuando el repositorio o la versión del juego cambien.
 - `pb3_m3.exe`, `pb3_m4.exe`, `pb3_cache.exe`: compilados y enlazados. `generated/3.0.5/recomp/all`
   tiene el código del juego recompilado con `recomp.exe --hooks=... --hot=... emit all ALL`
   (7458 funciones, 176 ficheros) y `pb3_m4` ejecuta el juego real (no `juego_vacio.cpp`).
-  `generated/3.0.5/target.hpp`, `m3/java_target.inc` y `juego_vacio.cpp` salen de
+  `generated/3.0.5/target.hpp`, `m3/java_target.inc` y `juego_vacio.cpp` salían de
   `python -I tools/py/target.py cabeceras targets/3.0.5.toml generated/3.0.5`; `target.py resolve`
   completo no funciona con estos assets extraídos porque `Phrases_main.dat` no es LZMA (solo afecta a
   `target.tsv`, que usan `reproduce.sh`/`migrar.sh`, no a la compilación).
@@ -272,7 +270,7 @@ Comprobado por el usuario el 24/12/2026 cerrando con Alt+F4 y con la X: `Resume_
   `swap_recreate()`. → Ahora el juego usa un handle sintético de la capa; el driver solo ve `sw.real`
   (ver el mismo apartado). Verificado por el usuario el 23/12/2026 en los tres modos y al minimizar.
 
-- `TARGET` en CMakeCache quedaba en `3` si se pasaba `-DTARGET=3.0.5`; usar `-DTARGET:STRING=3.0.5`.
+- `TARGET` en CMakeCache quedaba en `3` si se pasaba `-DTARGET=3.0.6`; usar `-DTARGET:STRING=3.0.6`.
 - Al añadir `std::filesystem::path` en Windows, convertir a `.string()` antes de pasarlo a
   `std::string`, `c_str()`, `open`, `unlink`, `load`, `read_amct` o `printf %s`.
 - `mkdir`/`rmdir`: mingw ya declara `mkdir(const char*)` y `rmdir(const char*)` en `io.h`;
@@ -297,7 +295,7 @@ Comprobado por el usuario el 24/12/2026 cerrando con Alt+F4 y con la X: `Resume_
 - Minimizar con el juego en marcha: si la ventana se minimiza justo al presentar, el driver da
   `OUT_OF_DATE`/tamaño 160x28; la capa traduce `currentExtent` a `window_size()` y `pb3_m4` ignora
   los tamaños recibidos mientras `SDL_WINDOW_MINIMIZED` está activo.
-- Compilación completa (`cmake --build build-3.0.5`): el preludio `-include win_extras.hpp` debe ir
+- Compilación completa (`cmake --build build-3.0.6`): el preludio `-include win_extras.hpp` debe ir
   solo en C++ (los `.c` de `tools/libm` y `tools/libc` chocan con el `mkdir` de C); y en
   `probe_libm_redirect` el `-include probe_redirect.h` va con `"SHELL:-include ..."` para que CMake
   no deduplique el `-include` con el del preludio (dejaba dos ficheros de entrada y «cannot specify
@@ -305,30 +303,44 @@ Comprobado por el usuario el 24/12/2026 cerrando con Alt+F4 y con la X: `Resume_
 
 ## Cómo configurar y compilar
 
-En PowerShell, con `llvm-mingw\bin` primero en el `PATH`:
-
-```powershell
-$env:Path = "F:\Payback3-PC\llvm-mingw-20261215-ucrt-x86_64\bin;" + $env:Path
-cmake -S . -B build-3.0.5 -G Ninja -DTARGET:STRING=3.0.5 -DTERCEROS=third_party `
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build-3.0.5 --target relocdump recomp test_bc7 test_config test_photo pb3_m3 pb3_m4 pb3_cache
-```
-
-Para ejecutar las pruebas (con los `.dll` de SDL3, `third_party/win/install/bin` y
-`third_party/win/build-zlib` en el `PATH`):
+En PowerShell, añade el toolchain y las DLL al `PATH` antes de ejecutar las herramientas:
 
 ```powershell
 $env:Path = "F:\Payback3-PC\llvm-mingw-20261215-ucrt-x86_64\bin;$PWD\third_party\win\SDL3\SDL3-3.4.22\x86_64-w64-mingw32\bin;$PWD\third_party\win\install\bin;$PWD\third_party\win\build-zlib;" + $env:Path
-.\build-3.0.5\test_config.exe
-.\build-3.0.5\test_bc7.exe "$env:TEMP\pb3_bc7"
-.\build-3.0.5\test_photo.exe
+$apk = "C:\ruta\a\los\APK\3.0.6"
+$so = "analysis\3.0.6\ext\split_config.arm64_v8a\lib\arm64-v8a\libpayback3.so"
+python -I tools/py/apk.py extrae $apk analysis/3.0.6/ext
+python -I tools/py/meta.py generar targets/3.0.6.meta $so generated/3.0.6
+python -I tools/py/target.py cabeceras targets/3.0.6.toml generated/3.0.6
+cmake -S . -B build-3.0.6 -G Ninja -DTARGET:STRING=3.0.6 -DTERCEROS=third_party `
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-3.0.6 --parallel 3 --target relocdump recomp
+.\build-3.0.6\recomp.exe --hooks=generated/3.0.6/hooks.tsv --hot=generated/3.0.6/target_hot.txt `
+  $so generated/3.0.6 emit all ALL
+```
+
+Genera libbionic con `bash scripts/bionic.sh` en Git Bash con el mismo toolchain en el `PATH`.
+Vuelve a configurar CMake para que encuentre el C++ recién generado y compila el port.
+
+```powershell
+cmake -S . -B build-3.0.6
+cmake --build build-3.0.6 --parallel 3 --target test_bc7 test_config test_photo pb3_m3 pb3_m4 pb3_cache
+```
+
+En la misma sesión de PowerShell, ejecuta las pruebas.
+
+```powershell
+.\build-3.0.6\test_config.exe
+.\build-3.0.6\test_bc7.exe "$env:TEMP\pb3_bc7"
+.\build-3.0.6\test_photo.exe
+.\scripts\jugar_windows.ps1 -Segundos 120
 ```
 
 Para regenerar libbionic (en Git Bash normal; no poner `MSYS_NO_PATHCONV=1` en el entorno porque
 rompe las rutas `/c/...` que reciben `clang.exe` y las herramientas):
 
 ```bash
-export PATH="/f/Payback3-PC/llvm-mingw-20261215-ucrt-x86_64/bin:$PATH"
+export PATH="/f/Payback3-PC/llvm-mingw-20261215-ucrt-x86_64/bin:$PWD/third_party/win/install/bin:$PATH"
 bash scripts/bionic.sh
 ```
 
@@ -350,13 +362,9 @@ El port es genérico: los cambios de Windows están en `runtime/win/`, `CMakeLis
    - Cabeceras Vulkan en `third_party/win/Vulkan-Headers/include` + `vk_enum_string_helper.h` y
      `vk_format_utils.h` de la etiqueta correspondiente de Vulkan-Utility-Libraries
      (`third_party/win/vulkan-utility/include/vulkan/`).
-   - `generated/<TARGET>/` y `generated/comun/bionic/` NO van en git; se regeneran:
-     `python -I tools/py/target.py cabeceras targets/<TARGET>.toml generated/<TARGET>` y
-     `bash scripts/bionic.sh`. Si hay código recompilado, regenerar `recomp` con `recomp.exe
-     --hooks=generated/<TARGET>/hooks.tsv --hot=generated/<TARGET>/target_hot.txt
-     "<libpayback3.so>" generated/<TARGET> emit all ALL` (hace falta `entries.tsv`,
-     `functions.json`, `relocs.tsv` y `switches.tsv` de la versión).
-3. **Configurar y compilar** con los comandos de la sección anterior cambiando `3.0.5` por `<TARGET>`.
+   - Regenerar `generated/<TARGET>/` con `meta.py`, `target.py` y `recomp.exe`, y `generated/comun/bionic/`
+     con `scripts/bionic.sh`, como en los comandos de arriba. Ambas rutas están excluidas de git.
+3. **Configurar y compilar** con los comandos de la sección anterior cambiando `3.0.6` por `<TARGET>`.
 4. **Si el repo upstream cambia**, revisar/reaplicar en este orden:
    - `CMakeLists.txt`: bloque `WIN32`, `wincompat`, `pb3` estático y sustituciones de `PkgConfig::*`,
      `m`, `Vulkan::Vulkan` y `BUILD_RPATH`; incluir `vulkan-utility/include`; añadir a `find_package`

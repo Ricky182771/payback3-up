@@ -416,7 +416,7 @@ void RadioConfig::actualizar()
         resumen = texto("Análisis cancelado", "Scan canceled");
         break;
     case Estado::Error:
-        resumen = texto("No se pudo completar el análisis.", "Could not complete the scan.");
+        resumen = texto("No se pudo completar el análisis.", "The radio scan failed.");
         break;
     case Estado::Listo:
         if (grupo == Local) {

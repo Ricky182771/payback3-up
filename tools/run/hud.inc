@@ -609,7 +609,7 @@ bool graphics_render(uint64_t table, int selected, bool accept) {
 void draw_render_warning(rt::Ctx* c) {
     std::lock_guard<std::recursive_mutex> lock(g_in_mu);
     if (SDL_GetTicks() >= g_render_warning_until) return;
-    const char* heading = g_render_memory_warning ? tr("Not enough memory for this resolution", "Memoria insuficiente para esta resolución")
+    const char* heading = g_render_memory_warning ? tr("Not enough memory for this resolution", "Esta resolución requiere más memoria")
                                                   : tr("Could not change render resolution", "No se pudo cambiar la resolución de render");
     const HelpLines lines{{heading, ""},
                           {tr("Previous resolution kept", "Se conserva la resolución anterior"), ""}};

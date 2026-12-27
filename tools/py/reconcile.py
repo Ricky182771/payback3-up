@@ -7,6 +7,7 @@ Fuentes:
   export  : símbolos FUNC/NOTYPE definidos en .dynsym dentro de .text
   reloc   : destinos de relocaciones (RELR/RELATIVE o ABS64) que caen en .text
             (vtables, tablas de callbacks, .init_array...)
+  outline : fragmentos separados con salto directo de ida y vuelta
 
 Salida: generated/entries.json con una entrada por dirección:
   {"addr", "end", "end_source", "name", "sources": [...], "category"}
@@ -17,7 +18,9 @@ siguiendo el flujo de control con Capstone (ver flow_extent()).
 
 Uso: python3 -I tools/py/reconcile.py <libpayback3.so> <functions.json> <relocs.tsv> <out.json>
 """
+import bisect
 import json
+import os
 import re
 import subprocess
 import sys
@@ -25,6 +28,9 @@ from collections import Counter
 
 import capstone
 from capstone import arm64_const as A
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import a64
 
 
 def read_elf_sections(so):
@@ -93,6 +99,35 @@ def flow_extent(code, text_addr, entry, known_entries, limit=0x20000):
                     break
             pc += 4
     return end, len(seen)
+
+
+def outlines(code, text_addr, entries, fdes):
+    """Recupera fragmentos cortos sin FDE: b al hueco y b de vuelta al siguiente PC."""
+    top = text_addr + len(code)
+    ranges = sorted((e["addr"], min(e["end"], top)) for e in entries
+                    if e["end"] and text_addr <= e["addr"] < top)
+    fdes = sorted(fdes)
+    md = capstone.Cs(capstone.CS_ARCH_ARM64, capstone.CS_MODE_ARM)
+    md.detail = True
+
+    def jump(pc):
+        off = pc - text_addr
+        w = int.from_bytes(code[off:off + 4], "little")
+        return a64.branch_target(w, pc) if w >> 26 == 5 else None
+
+    end = text_addr
+    for lo, hi in ranges:
+        if 8 <= lo - end <= 32 and end % 4 == 0 and lo % 4 == 0:
+            back = jump(lo - 4)
+            if back is not None:
+                i = bisect.bisect_right(fdes, (back - 4, top)) - 1
+                if i >= 0 and fdes[i][0] <= back - 4 < back < fdes[i][1] and jump(back - 4) == end:
+                    body = list(md.disasm(code[end - text_addr:lo - text_addr - 4], end))
+                    if 4 * len(body) == lo - end - 4 and all(
+                            not set(ins.groups) & {A.ARM64_GRP_JUMP, A.ARM64_GRP_CALL, A.ARM64_GRP_RET}
+                            for ins in body):
+                        yield end, lo
+        end = max(end, hi)
 
 
 def switch_targets(code, text_addr, data, br):
@@ -203,8 +238,10 @@ def main():
         asm_report.append({"name": s["name"], "addr": hex(s["value"]), "flow_end": hex(end), "flow_insns": n,
                            "ghidra_ranges": g["ranges"] if g else None})
 
+    for lo, hi in outlines(code, text_addr, entries.values(), fdes):
+        add(lo, "outline", end=hi, end_src="ida_y_vuelta")
+
     # Clasificación de cada entrada.
-    import bisect
     starts = [b[0] for b in ghidra_body]
 
     def inside_ghidra(a):
@@ -231,6 +268,8 @@ def main():
         src = e["sources"]
         if e.get("asm"):
             cat = "asm_sin_fde"
+        elif "outline" in src:
+            cat = "outline_sin_fde"
         elif {"ghidra", "fde"} <= src:
             cat = "ghidra+fde"
         elif "ghidra" in src and in_plt(a):

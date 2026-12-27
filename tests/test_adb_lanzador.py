@@ -186,8 +186,8 @@ class AdbLanzador(unittest.TestCase):
         shutil.copytree(MOTOR.parents[1] / "share/payback3/py", share / "py")
         (share / "VERSION").write_text("0.8.3-prueba\n")
         (share / "targets").mkdir()
-        (share / "targets/3.0.5.meta").write_text(
-            f"pb3-meta 1\nversion 3.0.5\nso_sha256 {sha256(BINARIO).hexdigest()}\nso_bytes {len(BINARIO)}\n"
+        (share / "targets/3.0.6.meta").write_text(
+            f"pb3-meta 1\nversion 3.0.6\nso_sha256 {sha256(BINARIO).hexdigest()}\nso_bytes {len(BINARIO)}\n"
             "[funciones] 0\n[saltos] 0\n[enganches] 0\n[calientes] 0\n[valores] 0\n")
         self.servidor = "adb-prueba-compartido-" + uuid.uuid4().hex
         self.env = dict(os.environ, HOME=str(self.raiz), PB3_PREFIX=str(self.raiz), PATH=str(self.bin),
@@ -198,7 +198,7 @@ class AdbLanzador(unittest.TestCase):
         for nombre in ("base.apk", ABI, IDIOMA):
             attrs = {"package": PAQUETE}
             if nombre == "base.apk":
-                attrs["versionName"] = "9.9.9" if caso == "version" else "3.0.5"
+                attrs["versionName"] = {"version": "9.9.9", "version-antigua": "3.0.5"}.get(caso, "3.0.6")
             else:
                 attrs["split"] = "otra" if caso == "manifiesto" and nombre == IDIOMA else nombre[6:-4]
             with zipfile.ZipFile(self.telefono / nombre, "w") as z:
@@ -252,7 +252,7 @@ class AdbLanzador(unittest.TestCase):
         for caso, codigo in (("sin-telefono", "sin_telefono"), ("sin-autorizar", "sin_autorizar"),
                              ("varios", "varios"), ("offline", "no_disponible"), ("emulador", "sin_telefono"),
                              ("inalambrico", "sin_telefono"), ("sin-juego", "sin_juego"),
-                             ("version", "version"), ("desconexion", "desconexion"),
+                             ("version", "version"), ("version-antigua", "version"), ("desconexion", "desconexion"),
                              ("sin-arm64", "partes"), ("parte-ausente", "partes"), ("manifiesto", "partes"),
                              ("actualizacion", "partes"), ("ruta-ajena", "partes"), ("sin-adb", "sin_adb")):
             with self.subTest(caso=caso):
@@ -261,11 +261,14 @@ class AdbLanzador(unittest.TestCase):
                     self.adb.unlink()
                 with self.iniciar(caso) as p:
                     mensajes = self.terminar(p)
-                self.assertEqual(next(m["id"] for m in mensajes if m["tipo"] == "error"), "adb_" + codigo)
+                error = next(m for m in mensajes if m["tipo"] == "error")
+                self.assertEqual(error["id"], "adb_" + codigo)
                 self.assertFalse(self.puntero.exists())
                 self.assertFalse(self.datos.exists() and any(self.datos.iterdir()))
-                if caso == "version":
+                if codigo == "version":
                     self.assertEqual([l for l in self.ordenes() if l.startswith("RECV")], ["RECV base.apk"])
+                if caso == "version-antigua":
+                    self.assertIn("Actualiza el juego en Play Store a la 3.0.6", error["detalle"])
                 if caso in ("sin-telefono", "sin-autorizar", "varios", "offline", "emulador", "inalambrico", "ruta-ajena", "sin-juego"):
                     self.assertFalse(any(l.startswith("RECV") for l in self.ordenes()))
                 self.socket_cerrado()

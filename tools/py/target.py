@@ -17,7 +17,8 @@ targets/<versión>.toml dice cómo encontrar cada cosa en SU libpayback3.so; "ad
                   mientras esas funciones y esos bytes no cambien
   [java.valores]  respuestas de PaybackActivity con un valor inicial que no es el neutro (java_target.py)
   [[hot.fn]]      funciones calientes, con el mejor nombre que tenga cada una
-F es "export:NOMBRE", "assert:NOMBRE", una firma "0xTAM:HASH", o "0xTAM:HASH/k/n" (la k-ésima de las n que la comparten).
+F es "export:NOMBRE", "assert:NOMBRE" o una firma "0xTAM:HASH". Si varios cuerpos tienen la misma firma
+enmascarada, "!HASH" añade la firma de sus bytes completos. Los targets históricos también pueden usar "/k/n".
 
 Uso:
   target.py check    SO TOML                 falla (exit 1) si el sha256 del .so no es el del target
@@ -32,7 +33,7 @@ Uso:
   target.py addr     TSV NOMBRE              dirección resuelta (para scripts)
   target.py hot      SO TOML GEN CUENTAS.tsv...  reescribe [[hot.fn]] con las funciones más ejecutadas (recomp --count);
                                              --cuota=0.99 (fracción de llamadas cubierta) --max=800
-  target.py elegir   SO                      versión del target de ese .so por su sha256 (exit 1 y la lista si no hay)
+  target.py elegir   SO [--historicas]       versión admitida por SHA-256, o cualquier target para migrar con --historicas
 
 OUT.tsv: cabecera "# sha256 <hex> size <n> version <v>" y líneas "nombre<TAB>0xvalor<TAB>método".
 """
@@ -205,6 +206,13 @@ class Resolver:
         return idx
 
     @functools.lru_cache(None)
+    def exact_hash(self, e):
+        h = hashlib.sha256()
+        for lo, hi in sorted(self.fs[e][3]):
+            h.update(self.img.read(lo, hi - lo))
+        return h.hexdigest()[:16]
+
+    @functools.lru_cache(None)
     def track(self, e):
         return a64.track(self.img, self.fs[e][3])
 
@@ -230,10 +238,18 @@ class Resolver:
             if len(self.asserts.get(f[7:], [])) == 1:
                 return self.asserts[f[7:]][0]
         else:
+            mask, exact, raw = f.partition("!")
+            if exact:
+                c = [e for e in self.by_sig.get(mask, []) if self.exact_hash(e) == raw]
+                if len(c) == 1:
+                    return c[0]
+                raise NoResuelto(f"la firma {f} sale {len(c)} veces")
             sig, _, kn = f.partition("/")
             c = self.by_sig.get(sig, [])
+            if not kn and len(c) != 1:
+                raise NoResuelto(f"la firma {f} sale {len(c)} veces")
             k, n = map(int, kn.split("/")) if kn else (0, 1)
-            if len(c) == n:
+            if len(c) == n and 0 <= k < n:
                 return c[k]
         raise NoResuelto(f"no está la función {f}")
 
@@ -275,14 +291,23 @@ class Resolver:
         return v + int(k or "0", 0)
 
     # ---- de la versión a un nombre
+    def unique_sig(self, e):
+        sig = self.sigs[e]
+        c = self.by_sig[sig]
+        if len(c) == 1:
+            return sig
+        exact = self.exact_hash(e)
+        if sum(self.exact_hash(other) == exact for other in c) == 1:
+            return f"{sig}!{exact}"
+        raise NoResuelto(f"0x{e:x}: firma ambigua incluso con los bytes completos")
+
     def name(self, e):
         name, exp, src, _ = self.fs[e]
         if exp:
             return "export:" + exp
         if src == "assert" and len(self.asserts[name]) == 1:
             return "assert:" + name
-        c = self.by_sig[self.sigs[e]]
-        return self.sigs[e] + (f"/{c.index(e)}/{len(c)}" if len(c) > 1 else "")
+        return self.unique_sig(e)
 
     def site_name(self, pc):
         if pc not in self.owner:
@@ -308,12 +333,20 @@ class Resolver:
         def rank(x):
             e, n = x
             return (len(self.by_sig[self.sigs[e]]) > 1, len(self.track(e)) < 12, len(self.track(e)), n)
-        out, used = [], set()
+        candidates = sorted(self.xrefs.get(addr, []), key=rank)
+        out, used = {}, set()
         for again in (False, True):
-            for e, n in sorted(self.xrefs.get(addr, []), key=rank):
-                if len(out) < most and (again or e not in used) and (e, n) not in out:
-                    out.append((e, n)), used.add(e)
-        return [f"{self.name(e)}#{n}" for e, n in out]
+            for e, n in candidates:
+                if (e, n) in out or not again and e in used:
+                    continue
+                try:
+                    out[e, n] = f"{self.name(e)}#{n}"
+                except NoResuelto:
+                    continue
+                used.add(e)
+                if len(out) == most:
+                    return list(out.values())
+        return list(out.values())
 
 
 def phrases(assets):
@@ -384,12 +417,20 @@ def resolve(so, toml, gen, out_tsv, other=False, assets=None, cache=True):
                     idx.setdefault(phrase_hash(p), []).append(first + i)
             for name, spec in doc["frases"].items():
                 c = idx.get(spec["en"], [])
-                if len(c) > spec.get("k", 0):
-                    put("frase", name, spec, c[spec.get("k", 0)])
+                k = spec.get("k")
+                if len(c) == 1 and k is None:
+                    put("frase", name, spec, c[0])
+                elif k is not None and 0 <= k < len(c):
+                    put("frase", name, spec, c[k])
                 else:
-                    fails.append(f"{name}: no hay ninguna frase con ese texto")
+                    fails.append(f"{name}: el hash de frase sale {len(c)} veces")
     for name, spec in doc.get("garantias", {}).items():
-        bad = [f for f in spec.get("funciones", []) if f not in R.by_sig]
+        bad = []
+        for f in spec.get("funciones", []):
+            try:
+                R.fn(f)
+            except NoResuelto as e:
+                bad.append(str(e))
         for d in spec.get("datos", []):
             ref, n, h = d.rsplit(":", 2)
             try:
@@ -480,8 +521,9 @@ HOT_END = "# <<< hot"
 
 
 def fn_spec(R, e):
-    k, _, v = R.name(e).partition(":")
-    return {k: v} if k in ("export", "assert") else {"sig": R.name(e)}
+    ref = R.name(e)
+    k, _, v = ref.partition(":")
+    return {k: v} if k in ("export", "assert") else {"sig": ref}
 
 
 def hot_update(so, toml, gen, counts_files, share=0.99, max_n=800):
@@ -507,7 +549,11 @@ def hot_update(so, toml, gen, counts_files, share=0.99, max_n=800):
     kinds = {}
     for a, n in chosen:
         lines.append("[[hot.fn]]")
-        k, v = next(iter(fn_spec(R, a).items())) if a in R.fs else ("solo-addr", None)   # las entradas secundarias no están en fs
+        try:
+            spec = fn_spec(R, a) if a in R.fs else {}
+        except NoResuelto:
+            spec = {}   # las entradas secundarias y las firmas ambiguas solo sirven en esta versión
+        k, v = next(iter(spec.items()), ("solo-addr", None))
         if v:
             lines.append(f'{k} = "{v}"')
         kinds[k] = kinds.get(k, 0) + 1
@@ -552,10 +598,11 @@ def main(a):
         for x in a[3:]:
             x = int(x, 16)
             print(f"0x{x:x}", R.site_name(x) if x in R.owner else R.data_names(x))
-    elif len(a) == 2 and a[0] == "elegir":
+    elif a[0:1] == ["elegir"] and (len(a) == 2 or len(a) == 3 and a[2] == "--historicas"):
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "targets")
         have = {load_toml(os.path.join(root, f))["target"]["sha256"]: f[:-5] for f in sorted(os.listdir(root))
-                if f.endswith(".toml") and not f.endswith(".manual.toml")}
+                if f.endswith(".toml") and not f.endswith(".manual.toml")
+                and (len(a) == 3 or os.path.isfile(os.path.join(root, f[:-5] + ".meta")))}
         got = sha256(a[1])
         if got not in have:
             die(f"{a[1]} no es de ninguna versión con target (sha256 {got}).\n  Versiones admitidas: {', '.join(have.values())}. "

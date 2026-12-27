@@ -17,7 +17,7 @@ import gdb
 
 
 root = Path(__file__).resolve().parents[1]
-target = os.getenv("TARGET", "3.0.5")
+target = os.getenv("TARGET", "3.0.6")
 with (root / "targets" / f"{target}.toml").open("rb") as file:
     doc = tomllib.load(file)
 offsets = {

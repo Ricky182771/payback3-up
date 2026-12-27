@@ -141,7 +141,7 @@ class Control:
                 try:
                     fcntl.flock(self.bloqueo, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    raise Fallo("Otro lanzador está usando estos datos. Espera a que termine y vuelve a intentarlo.") from None
+                    raise Fallo("Otro lanzador está usando estos datos. Reintenta la operación cuando termine.") from None
             for sig in (signal.SIGINT, signal.SIGTERM):
                 anterior = signal.signal(sig, lambda *_: self.cancelada.set())
                 recursos.callback(signal.signal, sig, anterior)
@@ -489,6 +489,7 @@ def leer_apk(ui, ruta, tmp, recursos):
             if base:
                 raise ApkInvalido("Hay varios APK base. Elige una carpeta con los APK de una sola instalación.")
             version, base = m.get("versionName"), (nombre, z, en_disco)
+            comprobar_version_apk(version)
         if SO_EN_APK in z.namelist():
             if so is not None:
                 raise ApkInvalido("Hay varios APK con código para arm64. Elige los APK de una sola instalación.")
@@ -505,17 +506,12 @@ def leer_apk(ui, ruta, tmp, recursos):
     return version, so, base
 
 
-def elegir_version(version_apk, so):
-    """La versión admitida cuyo sha256 coincide con el del .so; si no hay, un mensaje que dice qué hacer."""
-    sha = hashlib.sha256(so).hexdigest()
+def comprobar_version_apk(version_apk):
+    """Comprueba el manifiesto antes de verificar el binario arm64."""
     adm = versiones_admitidas()
-    for v, (_, cab) in adm.items():
-        if v == version_apk and cab["so_sha256"] == sha:
-            return v, sha
-    lista = ", ".join(sorted(adm, key=clave_version))
     if version_apk in adm:
-        raise ApkInvalido(f"Ese APK dice ser la {version_apk}, pero su código no es el de la {version_apk} de Play Store (sha256 distinto): "
-                    "está modificado o es de otra tienda. Usa el de Play Store.")
+        return
+    lista = ", ".join(sorted(adm, key=clave_version))
     mas_nueva = max(adm, key=clave_version)
     if version_apk and clave_version(version_apk) < clave_version(mas_nueva):
         raise ApkInvalido(f"Ese APK es la versión {version_apk}, que el port no admite (admite: {lista}). Actualiza el juego en Play Store "
@@ -523,6 +519,16 @@ def elegir_version(version_apk, so):
     raise ApkInvalido(f"Ese APK es la versión {version_apk or 'desconocida'}, más nueva que las que admite este port ({lista}). Aún no "
                 "tiene soporte: hay que adaptar el port (docs/MIGRACION.md). Pide soporte enviando la "
                 "salida de \"payback3 --diagnostico\" y la versión (README, \"Common problems\"). No hace falta borrar nada.")
+
+
+def elegir_version(version_apk, so):
+    comprobar_version_apk(version_apk)
+    sha = hashlib.sha256(so).hexdigest()
+    _, cab = versiones_admitidas()[version_apk]
+    if cab["so_sha256"] != sha:
+        raise ApkInvalido(f"Ese APK dice ser la {version_apk}, pero su código no es el de la {version_apk} de Play Store (sha256 distinto): "
+                    "está modificado o es de otra tienda. Usa el de Play Store.")
+    return version_apk, sha
 
 
 def fecha_fija(sha):

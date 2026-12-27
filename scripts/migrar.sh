@@ -34,16 +34,16 @@ A="$ANALYSIS/$TARGET"; JAVA=sources/net/apex_designs/pb3/PaybackActivity.java
 
 extraer() { rm -rf "$A/ext.tmp" "$A/ext"; mkdir -p "$A"; python3 -I tools/py/apk.py extrae "$APK" "$A/ext.tmp"; mv "$A/ext.tmp" "$A/ext"; }
 fase extraer "$A/ext" extraer
-if otro=$(python3 -I tools/py/target.py elegir "$GAME_SO" 2>/dev/null) && [ "$otro" != "$TARGET" ]; then echo "este .so ya es el de la versión $otro"; exit 2; fi
+if otro=$(python3 -I tools/py/target.py elegir "$GAME_SO" --historicas 2>/dev/null) && [ "$otro" != "$TARGET" ]; then echo "este .so ya es el de la versión $otro"; exit 2; fi
 descomprimir() { rm -rf "$DECOMP"; python3 -I tools/py/descomprime.py "$ASSETS" "$DECOMP" > "$EVM/descomprime.txt"; tail -1 "$EVM/descomprime.txt"; }
 fase descomprimir "$DECOMP" descomprimir
 java_() {   # jadx sale con error si alguna clase no se puede leer; aquí solo importa la del juego
-  rm -rf "$A/jadx"; jadx --no-res -j 4 --log-level error -d "$A/jadx" "$A/base.apk" > "$EVM/jadx.log" 2>&1 || true
+  rm -rf "$A/jadx"; jadx --no-res -j 3 --log-level error -d "$A/jadx" "$A/base.apk" > "$EVM/jadx.log" 2>&1 || true
   test -s "$A/jadx/$JAVA"
 }
 ln -sfn "$([ -d "$APK" ] && echo "$APK/base.apk" || echo "$APK")" "$A/base.apk"
 fase jadx "$A/jadx/$JAVA" java_
-herramientas() { cmake -S . -B "$BUILD" -G Ninja -DTARGET="$TARGET" -DTERCEROS="$TERCEROS" -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang > "$EVM/cmake.log" && ninja -C "$BUILD" relocdump recomp | tail -1; }
+herramientas() { cmake -S . -B "$BUILD" -G Ninja -DTARGET="$TARGET" -DTERCEROS="$TERCEROS" -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang > "$EVM/cmake.log" && ninja -C "$BUILD" -j3 relocdump recomp | tail -1; }
 fase herramientas "" herramientas
 fase ghidra "$GEN/functions.json" scripts/ghidra.sh "$GEN/functions.json"
 analizar() {
@@ -80,5 +80,12 @@ fase resolver "" resolver
 metadatos() { python3 -I tools/py/meta.py exportar "$GEN" "$GAME_SO" "targets/$TARGET.meta" && python3 -I tools/py/meta.py auditar 12 "$GAME_SO" "targets/$TARGET.meta"; }
 fase metadatos "" metadatos
 [ $SOLO = 0 ] || { echo "targets/$TARGET.toml listo"; exit 0; }
+if [ -d "$APK" ]; then
+  export APKS="$APK"
+else
+  export APKS="$BUILD/tmp/apks"
+  mkdir -p "$APKS"
+  ln -sfn "$APK" "$APKS/base.apk"
+fi
 fase validar "" scripts/reproduce.sh ${SIN_MOVIL:+--sin-movil}
 awk -F'\t' '{t[$2]=$3; if(!($2 in o)) o[$2]=++n} END{for(k in t) printf "%d\t%s\t%s s\n", o[k], k, t[k]}' "$EVM/tiempos.tsv" | sort -n | cut -f2-

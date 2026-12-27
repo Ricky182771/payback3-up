@@ -32,7 +32,7 @@ class CacheLanzador(unittest.TestCase):
 
     def comprobar_reenlace(self, raiz):
         share = raiz / "share/payback3"
-        version = "3.0.5"
+        version = "3.0.6"
         for d in ("include", "targets", "py"):
             (share / d).mkdir(parents=True)
         for modulo in ("apk.py", "meta.py"):
@@ -140,7 +140,7 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
             with (objetos / "incompleto.o.tmp").open("wb") as f:
                 f.truncate(200 * mib)
             archivo = raiz / "libpb3"
-            version, sha = "3.0.5", "0" * 64
+            version, sha = "3.0.6", "0" * 64
             with (patch.dict(e, versiones_admitidas=lambda: {version: (None, {"so_sha256": sha})},
                              rutas_recompilacion=lambda *_: (None, obra, archivo)),
                   patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=1200 * mib))):

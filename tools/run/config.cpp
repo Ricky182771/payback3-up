@@ -322,7 +322,7 @@ const std::vector<Spec>& schema() {
                 "Preset you can enable under Options > Graphics. Width follows the window aspect ratio.",
                 std::move(renders), [](Config&, const Value&) {});
         add("ventana", "escala_render", decimal, "1.0", "Escala personalizada", "Custom scale",
-            "Se aplica en el modo personalizado. 1,0 usa la resolución dinámica del juego.",
+            "Este ajuste se usa al personalizar el render. 1,0 usa la resolución dinámica del juego.",
             "Applies in Custom mode. 1.0 uses the game's dynamic resolution.", &Config::render_scale, 0.5, 2.0);
         add("ventana", "render_configurada", boolean, "true", "Aplicar el ajuste de render al iniciar", "Apply the render preset at launch",
             "Si está desactivado, el juego inicia con resolución automática y conserva el ajuste elegido.",
@@ -375,7 +375,7 @@ const std::vector<Spec>& schema() {
             "Distancia que mueve una lista en el juego cada paso de la rueda, en puntos de interfaz.",
             "Distance a game list scrolls per wheel step, in interface points.", &Config::wheel_step, 10, 400);
         add("interfaz", "hud_escala", integer, "70", "Escala del HUD (%)", "HUD scale (%)",
-            "Tamaño de la interfaz durante la partida, incluidas las etiquetas de los controles.",
+            "Ajusta la interfaz de la partida y las etiquetas de sus controles.",
             "Size of the in-game HUD, including control labels.", &Config::hud_scale, kMinScale, kMaxScale, {}, true);
         add("interfaz", "ayuda_escala", integer, "70", "Escala de la ayuda (%)", "Controls help scale (%)",
             "Tamaño del panel de controles (F1 por defecto).", "Size of the controls overlay (F1 by default).", &Config::help_scale, kMinScale, kMaxScale, {}, true);

@@ -14,9 +14,9 @@ Payback 3, the Android game, running natively on x86-64 Linux and Windows by rec
 
 | | |
 |---|---|
-| Game version | **3.0.5** only (the Play Store version in December 2026). Any other version is rejected |
-| System | Linux (tested on Fedora 45 with an AMD GPU) and Windows x86-64 (tested on Windows with an NVIDIA GPU, built with `llvm-mingw`) |
-| Works | Menus, starting the campaign and playing its first mission, saving and loading, sound, keyboard and mouse, adjustable interface size. On Windows: Vulkan rendering, menus and gameplay, saving and loading, continuous audio and options persisted in `port.toml` |
+| Game version | **3.0.6** only. Use Google Play to update an earlier installation, then import the APKs again |
+| System | Linux on Fedora 45 with an AMD GPU. Windows x86-64 was tested with 3.0.5 on an NVIDIA GPU using `llvm-mingw`. Windows validation for 3.0.6 is pending |
+| Features | Menus, the campaign and its first mission, saving and loading, sound, keyboard and mouse, adjustable interface size |
 | Not available | Online services, ads and purchases: the game believes it is offline |
 | Not tested | The whole campaign, multiplayer, physical gamepads (only simulated input), NVIDIA and Intel GPUs on Linux, other distributions, other GPUs and drivers on Windows |
 
@@ -128,13 +128,13 @@ cd ~/payback3-up
 bash scripts/terceros.sh                       # in Git Bash; third_party/win/ libraries must also be present
 $toolchain = "C:\llvm-mingw"                   # folder that contains bin\clang.exe (x86_64 UCRT build)
 $env:Path = "$toolchain\bin;" + $env:Path
-cmake -S . -B build-3.0.5 -G Ninja -DTARGET:STRING=3.0.5 -DTERCEROS=third_party `
+cmake -S . -B build-3.0.6 -G Ninja -DTARGET:STRING=3.0.6 -DTERCEROS=third_party `
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build-3.0.5 --target pb3_m4 pb3_cache test_config test_bc7 -- -j4
+cmake --build build-3.0.6 --target pb3_m4 pb3_cache test_config test_bc7 -- -j3
 ```
 
-The game code generated from your APK (`generated/3.0.5/...`) and `libbionic.so` are not in git; they are produced
-locally as described in [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md). Use `-DTARGET:STRING=3.0.5` (typed as a string;
+The game code generated from your APK (`generated/3.0.6/...`) and `libbionic.so` are not in git; they are produced
+locally as described in [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md). Use `-DTARGET:STRING=3.0.6` (typed as a string;
 otherwise CMake may store `3`).
 
 ## Usage
@@ -145,7 +145,7 @@ to continue from the last completed work, even after reopening the window. Once 
 to read the latest failure log.
 
 The window uses Spanish on Spanish systems and English elsewhere. The **Theme** selector offers **System**, **Light** and **Dark**.
-System checks and failure details from the engine are in Spanish. The Fedora package `qt6-qttranslations` also localizes the standard file dialog controls.
+The engine reports system checks and errors in Spanish. The Fedora package `qt6-qttranslations` also localizes the standard file dialog controls.
 
 The terminal launcher still prepares the game and starts it in one command:
 
@@ -199,7 +199,7 @@ detected devices, the one selected and any missing capability.
 
 Saved games are in `~/.local/share/payback3/partidas/`. Open **Maintenance** to rebuild the game, clear caches, find your files, and back up or restore saves.
 Backups stay under the launcher's data directory in `respaldos/partidas/`. The launcher verifies each copy and backs up the current saves before restoring.
-**Copy diagnostics** provides the port and supported versions, installation status, memory, and tool availability.
+**Copy diagnostics** lists the installed components, port version, supported game versions, memory, and available tools.
 `./payback3 --limpiar` lists the caches and asks before deleting them. `./payback3 --ayuda` lists the other options.
 
 ### Vehicle radio
@@ -234,7 +234,7 @@ reads the music folders in read-only mode. The decoder dependencies and versions
 ### Running on Windows
 
 Double-click `jugar_windows.bat` in the repository root (or run `scripts\jugar_windows.bat` /
-`scripts\jugar_windows.ps1`). It starts `build-3.0.5\pb3_m4.exe` with the extracted game data, the recompiled
+`scripts\jugar_windows.ps1`). It starts `build-3.0.6\pb3_m4.exe` with the extracted game data, the recompiled
 library, the BC7 cache, audio enabled and traces off. Options of the PowerShell launcher:
 
 - `-Segundos N`: play at most N seconds (default: no time limit; close the window to exit).
@@ -248,7 +248,7 @@ game code generated; see [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md).
 
 ## Common problems
 
-- **"Ese APK es la versión..."**: your APK is not 3.0.5. Update the game in the Play Store and copy the files again. Newer versions need changes in the port.
+- **"Ese APK es la versión..."** means the APK version differs from 3.0.6. Open Google Play to update an older copy, then copy the APK files again. Newer versions need changes in the port.
 - **"Falta el código del juego para arm64"**: you copied only `base.apk`. Copy every APK.
 - **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
 - **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3`.

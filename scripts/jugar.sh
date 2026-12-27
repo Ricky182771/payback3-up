@@ -8,7 +8,7 @@ export PB3_CONFIG="${PB3_CONFIG:-$HOME/.config/payback3/port.toml}"
 V=auto
 if [ -f "$PB3_CONFIG" ]; then V=$(python3 -I -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb")).get("juego",{}).get("version","auto"))' "$PB3_CONFIG"); fi
 if [[ "${1:-}" =~ ^[0-9]+$ || $# = 0 ]]; then
-  [ "$V" != auto ] || V=$(for t in targets/*.toml; do t=$(basename "$t" .toml); [ ! -x "build-$t/pb3_m4" ] || echo "$t"; done | sort -V | tail -1)
+  [ "$V" != auto ] || V=$(for t in targets/*.meta; do basename "$t" .meta; done | sort -V | tail -1)
 else
   SO=$1; shift
   [ ! -d "$SO" ] || SO=$(find "$SO" -path '*arm64-v8a/libpayback3.so' | head -1)
@@ -17,7 +17,7 @@ else
   [ "$V" = auto ] || [ "$V" = "$S" ] || { echo "port.toml pide la $V (juego.version) y ese .so es de la $S"; exit 2; }
   V=$S
 fi
-[ -f "targets/$V.toml" ] || { echo "no hay target de la versión \"$V\". Hay: $(ls targets | grep -v manual | sed 's/.toml//' | tr '\n' ' '). Para añadirla: docs/MIGRACION.md"; exit 2; }
+[ -f "targets/$V.meta" ] || { echo "el port no admite la versión \"$V\" que pide port.toml. Cambia juego.version a auto"; exit 2; }
 [ -x "build-$V/pb3_m4" ] || { echo "la $V tiene target pero no está compilada: TARGET=$V scripts/reproduce.sh --basico"; exit 2; }
 echo "Payback 3 $V"
 export TARGET=$V PB3_KEEP=1 PB3_PAUSE="${PB3_PAUSE:-1}" PB3_CACHE="${PB3_CACHE:-$HOME/.cache/payback3}"

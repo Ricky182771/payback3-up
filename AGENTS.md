@@ -16,7 +16,7 @@ recompiler, not even as a test or an example. Addresses, offsets, sizes, symbol 
 
 ```
 user's APK ─ tools/lanzador/payback3 ─ extracts libpayback3.so and the assets to the home folder
-libpayback3.so + targets/3.0.5.meta ─ tools/recomp ─ C++ ─ clang ─ libpb3.so
+libpayback3.so + targets/3.0.6.meta ─ tools/recomp ─ C++ ─ clang ─ libpb3.so
 libpb3.so + runtime/ + libbionic ─ pb3_m4 ─ SDL3 window, Vulkan, audio
 ```
 
@@ -24,7 +24,7 @@ libpb3.so + runtime/ + libbionic ─ pb3_m4 ─ SDL3 window, Vulkan, audio
 |---|---|
 | `tools/recomp/` | AArch64 → C++ translator. `translate.cpp`: instruction semantics; `operands.hpp`: operand parser; `main.cpp`: functions, tables, output |
 | `tools/py/` | Function bounds (`reconcile.py`), signatures (`target.py`), metadata (`meta.py`), version migration (`migrar.py`), test oracles |
-| `targets/` | Per-version data. `3.0.5.toml` and `3.0.5.meta` are the supported version; the older TOML files only serve as a base for migrations |
+| `targets/` | Per-version data. `3.0.6.toml` and `3.0.6.meta` are the supported version; the older TOML files only serve as a base for migrations |
 | `runtime/` | Guest context and helpers (`recomp_rt.hpp`), ELF loader, libc shims, threads, locks |
 | `runtime/android/` | JNI, activity life cycle, looper, assets, OpenSL ES, Vulkan and the ASTC → BC7 layer |
 | `tools/run/` | The executable: window, config (`port.toml`), audio, input, on-screen interface |
@@ -66,8 +66,8 @@ Without game files, after `scripts/build.sh`:
 
 ```sh
 scripts/check-clean.sh --self-test && scripts/check-clean.sh
-ninja -C build-3.0.5 -j3 test_config test_bc7
-build-3.0.5/test_config && build-3.0.5/test_bc7 "$(mktemp -d)"
+ninja -C build-3.0.6 -j3 test_config test_bc7
+build-3.0.6/test_config && build-3.0.6/test_bc7 "$(mktemp -d)"
 scripts/litmus.sh      # memory model: seven variants; plain_restrict is expected to fail
 ```
 

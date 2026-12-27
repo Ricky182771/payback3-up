@@ -11,7 +11,8 @@ Zen 2 CPU (8 threads), Radeon 610M (RADV), 6–7 GB of RAM shared with the GPU. 
 - Control flow: local branches are `goto`; tail calls use `[[clang::musttail]]`; `bl` is a C++ call; unknown `br`/`blr` go through `rt::dispatch`, which
   aborts with the address if the target was not recompiled; jump tables become `switch`. Nested entry points are cases of one `switch (c->entry)`.
 - PLT stubs for symbols defined in the library itself go to the local function, as the linker would do.
-- Coverage on 3.0.5: 1,221,510 instructions, all translated. Five GCS/MTE instructions inside libunwind are treated as "feature not present".
+- Coverage on 3.0.6 includes 1,222,425 instructions, all translated. Five GCS/MTE instructions inside libunwind are treated as "feature not present".
+- Function reconciliation recovers short out-of-line blocks when a direct branch enters an uncovered gap and the gap branches back to the next instruction in the same FDE.
 - NEON is written as plain C++ lane templates (`runtime/recomp_rt.hpp`), not SIMDe: one template per instruction family, exact FMA and exact ARM NaN rules.
 - Floating point: `-ffp-contract=off`; fused operations are emitted explicitly with `std::fma` (`-mfma`). FPCR is assumed to be the default (round to
   nearest, no flush-to-zero), and FPSR exception flags are not modelled.
@@ -125,7 +126,7 @@ Ghidra is needed only to support a new game version (`docs/MIGRACION.md`, in Spa
 
 - **Per instruction:** about 187,000 generated cases compared with Unicorn (and, in early milestones, with two phone cores): 0 failures.
 - **Per component:** 56 LZMA assets and 9 Opus streams match the original ARM code bit for bit; static constructors leave identical memory (81.5 MB compared).
-- **Against a phone:** `tools/oracle` runs the original library on Android with the same shims and compares call traces per thread. It was last run with 3.0.2, not with 3.0.5.
+- **Against a phone:** `tools/oracle` runs the original library on Android with the same shims and compares call traces per thread. The last recorded run used 3.0.2.
 - **In the game:** input scripts (`docs/GUION.md`) play the first mission, save, load and use the menus.
 - **Packaging:** `scripts/auditar_paquete.sh` looks for any fragment of the game's files inside the RPM.
 

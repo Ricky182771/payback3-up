@@ -53,7 +53,7 @@ extern bool (*hook_view_foot)(rt::Ctx*), (*hook_view_seat)(rt::Ctx*), (*hook_vie
 extern bool (*hook_photo_begin)(rt::Ctx*), (*hook_photo_look)(rt::Ctx*), (*hook_photo_move)(rt::Ctx*),
     (*hook_photo_height)(rt::Ctx*), (*hook_photo_ui)(rt::Ctx*), (*hook_photo_help)(rt::Ctx*), (*hook_photo_capture_tap)(rt::Ctx*);
 extern bool (*hook_photo_share_wait)(rt::Ctx*);
-extern bool (*hook_radio_mode)(rt::Ctx*), (*hook_radio_station)(rt::Ctx*), (*hook_radio_pcm)(rt::Ctx*);
+extern bool (*hook_radio_mode)(rt::Ctx*), (*hook_radio_select)(rt::Ctx*), (*hook_radio_pcm)(rt::Ctx*);
 
 namespace host {
 namespace {
@@ -279,7 +279,7 @@ bool radio_mode(rt::Ctx* c) {
     return false;
 }
 
-bool radio_station(rt::Ctx* c) {
+bool radio_select(rt::Ctx* c) {
     // El juego sigue calculando si corresponde escuchar radio. El módulo lleva su propia selección.
     if (g_radio_fill.load()) c->x[8] = 0;
     return false;
@@ -605,8 +605,9 @@ int redo_blocks(uint64_t node, int level, bool mark) {   // devuelve los que aú
 }
 void redo_terrain() {   // en cada frame con control
     const uint64_t root = rt::g_base + g::kTerrain;
-    if (g_redo_level < 0 || ++g_redo_frames < 30) return;   // medio segundo para que aparezcan los bloques pequeños
-    if (g_redo_frames == 30) redo_blocks(root, g_redo_level, true);
+    constexpr int kTerrainReadyFrames = 150;   // en 3.0.6 los bloques pequeños pueden seguir cargando al retomar el control
+    if (g_redo_level < 0 || ++g_redo_frames < kTerrainReadyFrames) return;
+    if (g_redo_frames == kTerrainReadyFrames) redo_blocks(root, g_redo_level, true);
     else if (g_redo_frames > 1200) g_redo_level = -1;   // algún bloque ya no se pide: no insistir
     else if (!redo_blocks(root, g_redo_level, false) && --g_redo_level >= 0) redo_blocks(root, g_redo_level, true);
 }
@@ -1433,7 +1434,7 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     hook_ctl_end = ctl_end, hook_ctl_tap = ctl_tap, hook_ctl_hold = ctl_hold, hook_ctl_seat = ctl_seat, hook_ctl_hud = ctl_hud;
     hook_ctl_siren_a = hook_ctl_siren_b = ctl_siren;
     hook_radio_mode = radio_mode;
-    hook_radio_station = radio_station;
+    hook_radio_select = radio_select;
     hook_radio_pcm = radio_pcm;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;
     hook_menu_item = menu_item, hook_phrase = phrase, hook_ctl_popup = ctl_popup, hook_load = load, hook_menu_graphics = menu_graphics;

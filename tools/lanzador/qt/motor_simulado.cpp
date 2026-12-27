@@ -58,7 +58,7 @@ int main(int argc, char **argv)
 
     const auto estado = [&] {
         const auto fase = hecho == etapas.size() ? "lista" : ruta.isEmpty() ? "sin_apk" : "pendiente";
-        return QJsonObject{{"fase", fase}, {"version", "3.0.5"}, {"admitidas", QJsonArray{"3.0.5"}},
+        return QJsonObject{{"fase", fase}, {"version", "3.0.6"}, {"admitidas", QJsonArray{"3.0.6"}},
                            {"ruta", hecho == etapas.size() ? QString() : ruta},
                            {"adb", QFile::exists(home + "/adb")},
                            {"registro", QFile::exists(ficheroLog) ? ficheroLog : QString()}};

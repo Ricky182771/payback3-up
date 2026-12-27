@@ -11,6 +11,7 @@ Hace todo lo de abajo y se puede repetir: se salta lo que ya está. Termina en u
 - **otro**: ha fallado una fase; el mensaje dice cuál. Los registros están en `$ANALYSIS/evidencia/m7/migracion/X.Y.Z/`.
 
 Hace falta tener otra versión con target y análisis (`generated/<vieja>/functions.json`): de ella se parte (`--desde=`).
+Indica en `APKS_VIEJO` la carpeta de APK de la versión anterior para la prueba de instalación limpia del paquete.
 
 ## 1. Dónde está cada cosa
 
@@ -23,13 +24,13 @@ Hace falta tener otra versión con target y análisis (`generated/<vieja>/functi
 | APK extraídos, Java, proyecto de Ghidra, assets descomprimidos | `$ANALYSIS/X.Y.Z/` | no |
 
 El código del port nunca lleva una dirección: usa `g::kMenu`, que sale de `target.hpp`. `tests/test_target.py` falla si alguien
-escribe una. **La única versión admitida es la 3.0.5**: el paquete solo lleva `targets/3.0.5.meta`. Los TOML anteriores son la base
+escribe una. **La única versión admitida es la 3.0.6**: el paquete solo lleva `targets/3.0.6.meta`. Los TOML anteriores son la base
 de `migrar.sh` y no se mantienen. Para añadir un dato nuevo se busca en el desensamblado de esa versión, se pide su nombre y se pega en su TOML:
 
 ```
-TARGET=3.0.5; source scripts/env.sh
-python3 -I tools/py/target.py sitio "$GAME_SO" "$GEN" 0x30532c8      # un dato: ['0x1f0:abc...#3', ...]
-python3 -I tools/py/target.py sitio "$GAME_SO" "$GEN" 0x2526f0       # una instrucción: 0x31c4:abc...@4:def...
+TARGET=3.0.6; source scripts/env.sh
+python3 -I tools/py/target.py sitio "$GAME_SO" "$GEN" DIRECCION_HEX   # un dato: ['0x1f0:abc...#3', ...]
+python3 -I tools/py/target.py sitio "$GAME_SO" "$GEN" INSTRUCCION_HEX # una instrucción: 0x31c4:abc...@4:def...
 ```
 
 ## 2. Qué hace `migrar.sh`
@@ -73,6 +74,12 @@ Si una referencia no se distingue de otra (dos bucles casi iguales), se busca un
 refs = ["0xac8:32451286409b5934@4:98a41200a80e35bb-4.rm"]
 ```
 
+Si la firma enmascarada de una función se repite, el generador añade un hash de sus bytes completos
+cuando este identifica un solo cuerpo. Para un bloque separado de su función durante el análisis, el
+migrador puede buscar las 17 instrucciones del entorno en el binario entero y exige una sola coincidencia en cada versión.
+Cuando discrepan las referencias inferidas a un dato, se pueden recuperar al menos dos referencias declaradas
+en funciones distintas si ambas apuntan al mismo dato nuevo.
+
 Al cambiar estas reglas, repetir una migración ya hecha (3.0.2 → 3.0.4) sin su `.manual.toml`: todo lo que resuelva tiene que
 coincidir con el TOML que ya se validó.
 
@@ -94,6 +101,9 @@ valor = -1
 [revision]
 minutos = 10                # para saber cuánto cuesta cada migración
 ```
+
+La tabla opcional `[renombrar_enganches]` cambia el nombre de un enganche en el TOML generado.
+Usa el mismo nombre en el runtime. El nombre se cambia después de resolver su firma.
 
 Con esa dirección, `migrar.py` escribe las firmas de la versión nueva. Qué mirar en cada caso:
 

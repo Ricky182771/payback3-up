@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # instalacion_limpia.sh RPM EVIDENCIA — M8 6: el paquete en un HOME vacío, siguiendo solo el README, sin instalarlo en el
 # sistema (eso lo hace el usuario con dnf): se desempaqueta con rpm2cpio en una raíz aparte y se usa su /usr/bin/payback3
-# (busca lo demás junto a sí, como instalado). HOME en disco (/var/tmp): /tmp es tmpfs de 3,5 GB y no caben juego + cachés.
+# (busca lo demás junto a sí, como instalado). Los HOME de prueba van dentro de build-<versión>.
 #   1. APK de una versión anterior: rechazado, sin dejar nada a medias.
 #   2. Primera vez con el APK de TARGET hasta jugar guiones/mision1.txt; tiempos de cada paso.
 #   3. Segunda vez: directo al juego; carga de la partida (caché MipGen).
@@ -15,12 +15,13 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 RPM=$(realpath "$1") E=$2
 APK="$APKS" VIEJO="${APKS_VIEJO:?pon en APKS_VIEJO la carpeta con los APK de una versión no admitida}"
-ZIP=/var/tmp/pb3-$TARGET.apks   # los mismos APK en un .apks (zip con los splits), para el paso 5
+PRUEBA="$BUILD/instalacion-limpia"; mkdir -p "$PRUEBA"
+ZIP="$PRUEBA/pb3-$TARGET.apks"   # los mismos APK en un .apks (zip con los splits), para el paso 5
 [ -s "$ZIP" ] || python3 -I -c 'import glob, os, sys, zipfile
 with zipfile.ZipFile(sys.argv[2] + ".tmp", "w", zipfile.ZIP_DEFLATED) as z:
     for f in sorted(glob.glob(sys.argv[1] + "/*.apk")): z.write(f, os.path.basename(f))
 os.replace(sys.argv[2] + ".tmp", sys.argv[2])' "$APK" "$ZIP"
-RAIZ=/var/tmp/pb3raiz H1=/var/tmp/pb3home H2=/var/tmp/pb3home2
+RAIZ="$PRUEBA/raiz" H1="$PRUEBA/home" H2="$PRUEBA/home-cortes"
 paso() { [ -z "${SOLO:-}" ] || [[ " $SOLO " == *" $1 "* ]]; }
 mkdir -p "$E"
 if [ -z "${SOLO:-}" ]; then
@@ -34,7 +35,7 @@ lanza() {
   local h=$1 n=$2; shift 2
   env -i HOME="$h" USER="$USER" PATH=/usr/bin:/bin LANG="${LANG:-es_ES.UTF-8}" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
     WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}" DISPLAY="${DISPLAY:-}" DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-}" \
-    PB3_INTERFAZ=texto PB3_TRABAJOS=3 PB3_PAUSE=0 ${PB3_EXTRA:-} \
+    PB3_INTERFAZ=texto PB3_TRABAJOS=3 PB3_PAUSE=0 PB3_PRESENT=mailbox ${PB3_EXTRA:-} \
     setsid choom -n 1000 -- "$P" "$@" > "$E/$n.txt" 2>&1 < /dev/null &
   L=$!
   python3 -I scripts/memwatch.py "$L" "$MEM/$n.lanzador.log" & W=$!
@@ -121,7 +122,7 @@ corta() {   # corta NOMBRE CONDICIÓN: SIGKILL a todo el grupo del lanzador cuan
 lanza "$H2" 5a_corte_extraccion "$ZIP"
 corta 5a '[ "$(du -sm "$H2/.local/share/payback3/juego/$TARGET.tmp" 2>/dev/null | cut -f1)" -gt 80 ] 2>/dev/null'
 { echo; echo "## 5. Cortes con SIGKILL (HOME $H2, con el .apks $ZIP)"; echo; echo "### a. a mitad de la extracción"; echo '```'; arbol "$H2"; echo '```'; } >> "$INF"
-OBJ="$H2/.cache/payback3/obra/*/obj"
+OBJ="$H2/.cache/payback3/obra/*/obj.tmp"
 # Sin ningún juego terminado, abrir payback3 vuelve a pedir el APK: se le da otra vez y se corta a mitad de la recompilación.
 PB3_EXTRA="PB3_SOLO_PREPARAR=1" lanza "$H2" 5b_corte_recompilacion "$ZIP"
 corta 5b '[ "$(ls $OBJ 2>/dev/null | grep -c "\.o$")" -ge 60 ]'

@@ -7,12 +7,15 @@
 """
 import os
 import re
+import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, ROOT + "/tools/py")
 import migrar  # noqa: E402
+from reconcile import outlines  # noqa: E402
 import target  # noqa: E402
 
 so, gen, assets, TOML = sys.argv[1:5]
@@ -64,6 +67,30 @@ assert migrar.movida(old, junk + swap, 12) == [(17, "x21->22 x22->21")]
 assert migrar.movida(old, junk + mixed, 12) == []
 assert len(migrar.movida(old, old + junk + old, 12)) == 2 and len(migrar.movida(old, swap + junk + swap, 12)) == 2
 print("bloques movidos: correcto")
+
+# Un hash enmascarado compartido debe quedar sin resolver salvo que otra firma lo distinga.
+resolver = target.Resolver.__new__(target.Resolver)
+sig = "0x4:1234567890abcdef"
+resolver.sigs = dict.fromkeys((1, 2, 3), sig)
+resolver.fs = {i: ("", None, "", [(i, i + 4)]) for i in resolver.sigs}
+resolver.img = SimpleNamespace(read=lambda lo, size: (lo == 1).to_bytes(size, "little"))
+assert resolver.fn(resolver.unique_sig(1)) == 1
+for lookup in (lambda: resolver.fn(sig), lambda: resolver.unique_sig(2),
+               lambda: resolver.fn(f"{sig}!{resolver.exact_hash(2)}")):
+    try:
+        lookup()
+    except target.NoResuelto:
+        pass
+    else:
+        raise AssertionError("se aceptó una firma ambigua")
+print("firmas ambiguas: rechazadas")
+
+# Salto desde una función con FDE a un hueco, con vuelta a la siguiente instrucción.
+code = struct.pack("<6I", 0x14000003, 0xD65F03C0, 0xD65F03C0, 0xF9400014, 0x17FFFFFD, 0xD65F03C0)
+entries = [{"addr": 0, "end": 12}, {"addr": 20, "end": 24}]
+assert list(outlines(code, 0, entries, [(0, 12)])) == [(12, 20)]
+assert list(outlines(code, 0, entries, [(0, 4)])) == []
+print("bloques separados con ida y vuelta: correcto")
 
 values = {v for v in gold.values() if v > 0xFFFF}
 seen = 0

@@ -2,7 +2,7 @@
 # reproduce.sh — rehace el port de una versión del juego desde cero: datos derivados del .so, recompilación, compilación y
 # todas las pruebas (la escalera de validación de docs/MIGRACION.md). La evidencia va a $ANALYSIS/evidencia/ui/<versión>/m2 ... m7.
 #
-#   TARGET=3.0.5 scripts/reproduce.sh     # todo (el build completo del .so tarda ~7 min con -j3)
+#   TARGET=3.0.6 scripts/reproduce.sh     # todo (el build completo del .so tarda ~7 min con -j3)
 #   scripts/reproduce.sh --sin-movil      # se salta los pasos del teléfono aunque esté conectado
 #   scripts/reproduce.sh --basico         # hasta la primera misión validada, guardar y cargar: sin bancos, medidas ni caché BC7
 #
@@ -41,7 +41,7 @@ export ANDROID_SERIAL="$PHONE_SERIAL"
 
 step "0. herramientas (CMake + Ninja)"
 cmake -S . -B "$BUILD" -G Ninja -DTARGET="$TARGET" -DTERCEROS="$TERCEROS" -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang >/dev/null
-ninja -C "$BUILD" relocdump recomp
+ninja -C "$BUILD" -j3 relocdump recomp
 
 step "0a. relocaciones (dumper propio) y comparación RELR con llvm-readelf"
 "$BUILD/relocdump" "$GAME_SO" > "$GEN/relocs.tsv"
@@ -164,7 +164,7 @@ step "10. (M2 9a) ASTC en RADV: vk_require_astc + prueba Vulkan frente a astcenc
   vk_require_astc=true vulkaninfo 2>&1 | grep -i "deviceName\|textureCompressionASTC_LDR\|overridden"; } | tee "$EV/9a_astc_vulkaninfo.txt"
 AE="$TERCEROS/astc-encoder/build/Source/astcenc-avx2"
 if [ -x "$AE" ]; then
-  ninja -C "$BUILD" vk_astc_test
+  ninja -C "$BUILD" -j3 vk_astc_test
   D="$BUILD/astc"; mkdir -p "$D"
   python3 -I tools/astc/astc_compare.py gen "$D/test.tga"
   for b in 4x4 8x8; do
@@ -181,7 +181,7 @@ step "11. (M2 9b) libm: imports, sitios de llamada, procedural; bionic (teléfon
 python3 -I tools/py/libm_usage.py "$GAME_SO" "$GEN/functions.json" > "$EV/9b_libm_imports.md"
 sed -n 3p "$EV/9b_libm_imports.md"
 if [ $PHONE = 1 ]; then
-  ninja -C "$BUILD" libm_probe
+  ninja -C "$BUILD" -j3 libm_probe
   rm -rf "$BUILD/libm_pc" "$BUILD/libm_phone" && mkdir -p "$BUILD/libm_pc"
   "$BUILD/libm_probe" "$BUILD/libm_pc"
   "$NDKBIN/aarch64-linux-android28-clang" -O2 -fno-builtin -ffp-contract=off -o "$BUILD/phone/libm_probe" tools/libm/libm_probe.c -lm
@@ -416,7 +416,7 @@ grep -q ' 0 con diferencias al decodificar' "$EV6/2_gpu_bench.txt"
 
 step "29. (M6 3) caché BC7: pruebas, preparación en frío y en caliente, y cortes con SIGKILL"
 "$BUILD/test_bc7" "$BUILD/tmp/test_bc7" | tee "$EV6/3_test_bc7.txt"
-{ for v in fría caliente; do echo "== $v"; "$BUILD/pb3_cache" --preparar "$GAME_SO" "$ASSETS" --cache "$BUILD/tmp/bc7_prep" | tail -2; done; } | tee "$EV6/3_preparar.txt"
+{ for v in fría caliente; do echo "== $v"; "$BUILD/pb3_cache" --preparar "$GAME_SO" "$ASSETS" --hilos "${PB3_TRABAJOS:-3}" --cache "$BUILD/tmp/bc7_prep" | tail -2; done; } | tee "$EV6/3_preparar.txt"
 rm -rf "$BUILD/tmp/bc7_prep"
 scripts/m6_cortes.sh "$BUILD/tmp/bc7_cortes" | tee "$EV6/3_cortes.txt"
 
@@ -448,6 +448,9 @@ step "34. (M8 4, 5) el RPM y su auditoría: nada del juego dentro"
 scripts/paquete.sh "$EV8/4_paquete.txt"
 RPM=$(ls "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-[0-9]*.rpm)
 PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$RPM" "$EV8/5_auditoria.md"
+for qt in "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-qt-*.rpm; do
+  [ ! -f "$qt" ] || PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$qt" "$EV8/5_auditoria_qt.md"
+done
 # Control: con 64 B del .so y 48 de una frase del juego metidos en el paquete, la auditoría tiene que fallar, y solo por ellos.
 if PB3_CONTROL=1 PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$RPM" "$EV8/5_auditoria_control.md"; then
   echo "el control no falló: la auditoría no detecta nada" >&2; exit 1
