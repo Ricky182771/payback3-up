@@ -29,7 +29,7 @@ class Accesos(unittest.TestCase):
         self.menu = self.xdg / "applications/payback3-up.desktop"
         self.escritorio = self.home / "Mi Escritorio/payback3-up.desktop"
         self.icono = self.xdg / "icons/hicolor/scalable/apps/payback3-up.svg"
-        self.ejecutable = self.home / "Port 50% nuevo" / "payback3"
+        self.ejecutable = self.home / "Port 50% nuevo" / "payback3-up"
         self.ejecutable.parent.mkdir()
         shutil.copy2(MOTOR, self.ejecutable)
 

@@ -21,7 +21,7 @@ W="$BUILD/auditoria"; rm -rf "$W"; mkdir -p "$W/rpm"
 # PB3_CONTROL=1: control positivo; se mete en el paquete un fichero con 64 bytes del código del .so y 48 de una frase del juego,
 # y la auditoría tiene que fallar por ellos.
 if [ "${PB3_CONTROL:-0}" = 1 ]; then
-  python3 -I - "$GAME_SO" "$DECOMP/Data/Additional/Phrases_data.dat" "$W/rpm/usr/share/payback3/control.bin" <<'EOF'
+  python3 -I - "$GAME_SO" "$DECOMP/Data/Additional/Phrases_data.dat" "$W/rpm/usr/share/payback3-up/control.bin" <<'EOF'
 import sys
 so, fr = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
 i = len(fr) // 2
@@ -45,7 +45,7 @@ python3 -I -W ignore tools/auditoria/literales.py $PROPIO > "$W/literales.bin"
        "$PWD/tools/bc7/mesa" -type f -size -4M \( -name '*.[chS]' -o -name '*.cpp' -o -name '*.inc' -o -name 'LICENSE*' -o -name 'NOTICE*' -o -name 'COPYING*' \)
   find "$BUILD/CMakeFiles/bc7conv.dir" -name '*.o'   # objetos de terceros del conversor (astcenc, basis_universal, Mesa)
   ls /usr/lib64/{libstdc++.so.6,libc.so.6,libm.so.6,libgcc_s.so.1,ld-linux-x86-64.so.2,libSDL3.so.0,libvulkan.so.1,libzstd.so.1,libpng16.so.16,libcapstone.so.5,libcrypto.so.3,libz.so.1} 2>/dev/null | xargs -r realpath
-  if [ -f "$W/rpm/usr/libexec/payback3/pb3_lanzador" ]; then
+  if [ -f "$W/rpm/usr/libexec/payback3-up/pb3_lanzador" ]; then
     realpath /usr/lib64/libQt6Core.so.6
   fi
   ls /usr/lib/clang/*/lib/*/libclang_rt.builtins*.a 2>/dev/null || true
@@ -99,8 +99,8 @@ mkdir -p "$W/so"   # todos los .so de los APK (el del juego y los de otros split
 for a in "$APKS"/*.apk; do unzip -qo "$a" 'lib/arm64-v8a/*.so' -d "$W/so/$(basename "$a" .apk)" 2>/dev/null || true; done
 find "$W/so" -name '*.so' | sort > "$W/sos.lst"
 while read -r f; do secciones "$f" > "$f.secciones"; done < "$W/sos.lst"
-BIO="$W/rpm/usr/lib64/payback3/libbionic.so"
-[ -f "$BIO" ] || BIO="$BIONIC_SO"   # payback3-qt no incluye la biblioteca
+BIO="$W/rpm/usr/lib64/payback3-up/libbionic.so"
+[ -f "$BIO" ] || BIO="$BIONIC_SO"   # payback3-up-qt no incluye la biblioteca
 echo "$BIO" > "$W/cal_p.lst"; find "$NDK" -path '*sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' > "$W/cal_r.lst"
 "$BUILD/huellas" 16 1 "$W/cal_p.lst" "$W/cal_r.lst" 2>/dev/null > "$W/cal.tsv"
 secciones "$BIO" > "$W/secciones_bionic.txt"

@@ -24,7 +24,7 @@ Payback 3, the Android game, running natively on x86-64 Linux and Windows by rec
 
 ## How it works
 
-1. **Launcher** (`payback3` on Linux; `jugar_windows.bat` / `scripts/jugar_windows.ps1` on Windows): on Linux it checks your APKs, extracts the game library and assets, and runs the steps below; on Windows the launcher starts the game with the already extracted data and shows where the cache and captures are.
+1. **Launcher** (`payback3-up` on Linux; `jugar_windows.bat` / `scripts/jugar_windows.ps1` on Windows): on Linux it checks your APKs, extracts the game library and assets, and runs the steps below; on Windows the launcher starts the game with the already extracted data and shows where the cache and captures are.
 2. **Metadata** (`targets/`): addresses, sizes and hashes that tell the recompiler where each function starts and ends. They contain no game code.
 3. **Recompiler** (`recomp`): decodes the ARM instructions with Capstone and writes equivalent C++.
 4. **clang and lld** (with `llvm-mingw` on Windows): compile that C++ and link it with the runtime into `libpb3.so` on Linux, or into `pb3_m4.exe` on Windows.
@@ -60,9 +60,11 @@ Git Bash and a Vulkan driver providing `vulkan-1.dll`. The third-party libraries
 for Windows: they must be built with the same `llvm-mingw` and placed under `third_party/win/` (ignored by git):
 
 - `third_party/win/SDL3/SDL3-3.4.22/x86_64-w64-mingw32` (SDL3 3.4.22)
-- `third_party/win/install` (zlib 1.3.1, libpng 1.6.50, zstd 1.5.7, capstone 5.0.3, opus 1.5.2; DLLs in `bin/`)
+- `third_party/win/install` (zlib 1.3.1, libpng 1.6.50, zstd 1.5.7, capstone 5.0.3, opus 1.5.2, and for the vehicle radio
+  libogg 1.3.5, libvorbis 1.3.7, opusfile 0.12 and TagLib 2.3.2; DLLs in `bin/`)
 - `third_party/win/Vulkan-Headers/include` (Vulkan headers 1.4.371 plus `vulkan/vk_enum_string_helper.h` from
   Vulkan-Utility-Libraries `vulkan-sdk-1.4.370.0`)
+- `third_party/win/vulkan-utility/include` (`vulkan/vk_format_utils.h` from the same Vulkan-Utility-Libraries tag)
 
 Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs (Linux):
 
@@ -99,14 +101,14 @@ Do not share these files.
 git clone https://github.com/Ricky182771/payback3-up ~/payback3-up        # the address of this repository
 cd ~/payback3-up
 scripts/terceros.sh                           # downloads third-party sources into third_party/ (7 MB)
-scripts/build.sh                              # builds the port and creates ./payback3
+scripts/build.sh                              # builds the port and creates ./payback3-up
 ```
 
 None of this needs the game files. If the download is interrupted, run `scripts/terceros.sh` again: it keeps what was already complete.
 
 ### Optional graphical launcher
 
-For the RPM, install the matching `payback3-qt` package. Building the window from source requires Qt 6 Widgets and Qt Concurrent (Qt 6.4 or later).
+For the RPM, install the matching `payback3-up-qt` package. Building the window from source requires Qt 6 Widgets and Qt Concurrent (Qt 6.4 or later).
 Install them with `sudo dnf install qt6-qtbase-devel` on Fedora and build the window in its own directory.
 
 ```sh
@@ -115,7 +117,7 @@ cmake --build build-lanzador --parallel 3
 ```
 
 This builds only the window. The port and terminal launcher work without Qt. If the window is built before running
-`scripts/paquete.sh`, that script includes a separate `payback3-qt` RPM.
+`scripts/paquete.sh`, that script includes a separate `payback3-up-qt` RPM.
 
 ### Building on Windows
 
@@ -139,7 +141,7 @@ otherwise CMake may store `3`).
 
 ## Usage
 
-Open **Payback 3 UP** from the applications menu or run `./payback3 --lanzador`. The window checks CPU, Vulkan, compiler, memory and disk space.
+Open **Payback 3 UP** from the applications menu or run `./payback3-up --lanzador`. The window checks CPU, Vulkan, compiler, memory and disk space.
 Choose a local APK, a .apks or .xapk archive, or a folder of split APKs, then select **Prepare**. Use **Cancel** to stop and **Resume**
 to continue from the last completed work, even after reopening the window. Once preparation finishes, select **Play**. Use **View log**
 to read the latest failure log.
@@ -150,8 +152,8 @@ The engine reports system checks and errors in Spanish. The Fedora package `qt6-
 The terminal launcher still prepares the game and starts it in one command:
 
 ```sh
-./payback3 ~/payback3-apk                     # first time: prepares the game, then opens it
-./payback3                                    # after that
+./payback3-up ~/payback3-apk                  # first time: prepares the game, then opens it
+./payback3-up                                 # after that
 ```
 
 **The first start is slow.** After the recompilation, the first load takes about 75 s while the game and the driver fill their caches. Later loads take about 26 s. If you
@@ -200,7 +202,7 @@ detected devices, the one selected and any missing capability.
 Saved games are in `~/.local/share/payback3/partidas/`. Open **Maintenance** to rebuild the game, clear caches, find your files, and back up or restore saves.
 Backups stay under the launcher's data directory in `respaldos/partidas/`. The launcher verifies each copy and backs up the current saves before restoring.
 **Copy diagnostics** lists the installed components, port version, supported game versions, memory, and available tools.
-`./payback3 --limpiar` lists the caches and asks before deleting them. `./payback3 --ayuda` lists the other options.
+`./payback3-up --limpiar` lists the caches and asks before deleting them. `./payback3-up --ayuda` lists the other options.
 
 ### Vehicle radio
 
@@ -251,9 +253,9 @@ game code generated; see [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md).
 - **"Ese APK es la versión..."** means the APK version differs from 3.0.6. Open Google Play to update an older copy, then copy the APK files again. Newer versions need changes in the port.
 - **"Falta el código del juego para arm64"**: you copied only `base.apk`. Copy every APK.
 - **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
-- **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3`.
-- **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3 --reconstruir`.
-- **The game closes with an error**: open an issue with the output of `./payback3 --diagnostico`.
+- **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3-up`.
+- **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3-up --reconstruir`.
+- **The game closes with an error**: open an issue with the output of `./payback3-up --diagnostico`.
 - **Windows: configuration error about capstone, SDL3, PNG, zstd or Opus**: the libraries under `third_party/win/` are missing or were built with another toolchain; see *Requirements*.
 - **Windows: `test_config.exe` or `test_bc7.exe` exits with `0xC0000135`**: `SDL3.dll` or a dependency DLL is not found. Add the SDL3 `bin` folder and `third_party\win\install\bin` to `PATH`.
 - **Windows: audio has small gaps right after starting**: the 120 ms buffer is still filling; it should be continuous once the cache is warm. If it persists, check the output of `audio.txt` in the output folder.

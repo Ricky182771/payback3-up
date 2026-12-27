@@ -181,9 +181,9 @@ class AdbLanzador(unittest.TestCase):
         self.xdg = self.raiz / "DATA/payback3"
         self.datos = self.xdg / "apk-adb"
         self.puntero = self.xdg / "importacion.json"
-        share = self.raiz / "share/payback3"
+        share = self.raiz / "share/payback3-up"
         share.mkdir(parents=True)
-        shutil.copytree(MOTOR.parents[1] / "share/payback3/py", share / "py")
+        shutil.copytree(MOTOR.parents[1] / "share/payback3-up/py", share / "py")
         (share / "VERSION").write_text("0.8.3-prueba\n")
         (share / "targets").mkdir()
         (share / "targets/3.0.6.meta").write_text(

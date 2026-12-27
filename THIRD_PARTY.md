@@ -57,7 +57,7 @@ objects from the sources above into an AArch64 `libbionic.so`, which `scripts/bi
 - **It is not derived from the NDK binaries.** An early version linked `libm.a` and `libc.a` from the Android NDK, whose SDK licence agreement restricts
   redistribution. That was dropped: everything now comes from AOSP source, with the system clang and bionic's own headers.
 - Neither the sources nor the result are in this repository. A binary package does contain both the AArch64 library and its x86-64 translation, so it
-  has to carry the notices. `scripts/paquete.sh` collects them from the downloaded sources into `usr/share/licenses/payback3/`.
+  has to carry the notices. `scripts/paquete.sh` collects them from the downloaded sources into `usr/share/licenses/payback3-up/`.
 - Licences found by reading the header of each compiled file:
 
 | Part | Files | Licence |
@@ -93,7 +93,7 @@ jadx (Apache-2.0).
 
 ## Not included
 
-Nothing from Payback 3 is included: see `LEGAL.md`. The icon in `paquete/payback3.svg` is an original drawing.
+Nothing from Payback 3 is included: see `LEGAL.md`. The icon in `tools/lanzador/payback3-up.svg` is an original drawing.
 
 ## Notices
 

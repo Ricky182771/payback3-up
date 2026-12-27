@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pruebas del protocolo y del guardado. Recibe la ruta al payback3 del paquete."""
+"""Pruebas del protocolo y del guardado. Recibe la ruta al payback3-up del paquete."""
 import errno
 import json
 import os
@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/lanzador"))
 import configuracion
 
 MOTOR = Path(sys.argv.pop(1)).resolve()
-BIN = MOTOR.parents[1] / "libexec/payback3/pb3_config"
+BIN = MOTOR.parents[1] / "libexec/payback3-up/pb3_config"
 ORIGINAL = ('# Configuración de José\r\n[ventana]\r\nancho = 1240 # original\r\n'
             '[teclas.a_pie]\r\nespecial = [\r\n    "G", # segundo botón\r\n    "Z",\r\n]\r\n'
             '[futura]\r\nopcion = { fecha = 2026-12-26, lugar = "México" }\r\n').encode("utf-8")

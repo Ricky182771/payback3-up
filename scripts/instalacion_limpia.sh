@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # instalacion_limpia.sh RPM EVIDENCIA — M8 6: el paquete en un HOME vacío, siguiendo solo el README, sin instalarlo en el
-# sistema (eso lo hace el usuario con dnf): se desempaqueta con rpm2cpio en una raíz aparte y se usa su /usr/bin/payback3
+# sistema (eso lo hace el usuario con dnf): se desempaqueta con rpm2cpio en una raíz aparte y se usa su /usr/bin/payback3-up
 # (busca lo demás junto a sí, como instalado). Los HOME de prueba van dentro de build-<versión>.
 #   1. APK de una versión anterior: rechazado, sin dejar nada a medias.
 #   2. Primera vez con el APK de TARGET hasta jugar guiones/mision1.txt; tiempos de cada paso.
@@ -28,7 +28,7 @@ if [ -z "${SOLO:-}" ]; then
   rm -rf "$RAIZ" "$H1" "$H2"; mkdir -p "$RAIZ" "$H1" "$H2"
   (cd "$RAIZ" && rpm2cpio "$RPM" | cpio -idm --quiet)
 fi
-P="$RAIZ/usr/bin/payback3"
+P="$RAIZ/usr/bin/payback3-up"
 MEM="$ANALYSIS/evidencia/m8/memoria"; mkdir -p "$MEM"
 # lanza HOME NOMBRE ARGS...: el lanzador como lo abriría el usuario (sin terminal), con el entorno de un usuario nuevo.
 lanza() {
@@ -123,7 +123,7 @@ lanza "$H2" 5a_corte_extraccion "$ZIP"
 corta 5a '[ "$(du -sm "$H2/.local/share/payback3/juego/$TARGET.tmp" 2>/dev/null | cut -f1)" -gt 80 ] 2>/dev/null'
 { echo; echo "## 5. Cortes con SIGKILL (HOME $H2, con el .apks $ZIP)"; echo; echo "### a. a mitad de la extracción"; echo '```'; arbol "$H2"; echo '```'; } >> "$INF"
 OBJ="$H2/.cache/payback3/obra/*/obj.tmp"
-# Sin ningún juego terminado, abrir payback3 vuelve a pedir el APK: se le da otra vez y se corta a mitad de la recompilación.
+# Sin ningún juego terminado, abrir payback3-up vuelve a pedir el APK: se le da otra vez y se corta a mitad de la recompilación.
 PB3_EXTRA="PB3_SOLO_PREPARAR=1" lanza "$H2" 5b_corte_recompilacion "$ZIP"
 corta 5b '[ "$(ls $OBJ 2>/dev/null | grep -c "\.o$")" -ge 60 ]'
 { echo "### b. se vuelve a abrir con el APK y se corta a mitad de la recompilación"

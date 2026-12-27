@@ -2,11 +2,11 @@
 
 Lo que las pruebas con guion no pueden comprobar, porque el guion mete los eventos por dentro y se salta el sistema real
 (ratón capturado por el sistema de ventanas, teclado físico, mando físico). Hazla con el juego abierto como lo abriría
-cualquiera: `payback3` (o desde el menú de aplicaciones), sin variables de prueba.
+cualquiera: `payback3-up` (o desde el menú de aplicaciones), sin variables de prueba.
 
 Cómo apuntar el resultado: copia la tabla del final en `$ANALYSIS/evidencia/<hito>/prueba_manual.md`, pon la fecha,
-la versión (`payback3 --version`) y en cada fila **bien**, **mal** (y qué pasó) o **no probado** (y por qué). Si algo sale
-mal, adjunta `payback3 --diagnostico` (lleva el final del último registro).
+la versión (`payback3-up --version`) y en cada fila **bien**, **mal** (y qué pasó) o **no probado** (y por qué). Si algo sale
+mal, adjunta `payback3-up --diagnostico` (lleva el final del último registro).
 
 ## 1. Captura real del ratón
 
@@ -136,7 +136,7 @@ done
 ## Tabla para apuntar
 
 ```
-Fecha:            Versión (payback3 --version):            GPU:
+Fecha:            Versión (payback3-up --version):            GPU:
 Mando (modelo o "ninguno"):
 
 | #   | resultado | notas |

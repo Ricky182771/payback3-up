@@ -16,7 +16,7 @@ with a copy you obtained legitimately from Google Play.
   y unos **metadatos** de la versión admitida: direcciones y tamaños de las funciones del juego, destinos de saltos y la
   huella sha256 de su código, para reconocerlo. Son datos sobre el juego, no partes de él: la auditoría comprueba además
   que no comparten con su código ninguna secuencia de más de 12 bytes (`tools/py/meta.py auditar`).
-- Lleva componentes de terceros con licencias libres; están en `THIRD_PARTY.md` y en `/usr/share/licenses/payback3/`.
+- Lleva componentes de terceros con licencias libres; están en `THIRD_PARTY.md` y en `/usr/share/licenses/payback3-up/`.
 
 ## Qué pone cada uno
 

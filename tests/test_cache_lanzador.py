@@ -31,7 +31,7 @@ class CacheLanzador(unittest.TestCase):
                 self.comprobar_reenlace(raiz)
 
     def comprobar_reenlace(self, raiz):
-        share = raiz / "share/payback3"
+        share = raiz / "share/payback3-up"
         version = "3.0.6"
         for d in ("include", "targets", "py"):
             (share / d).mkdir(parents=True)
@@ -42,7 +42,7 @@ class CacheLanzador(unittest.TestCase):
         (share / "VERSION").write_text("0.8.3-11\n")
         (share / "include/recomp_rt.hpp").write_text("#define SUMANDO 10\n")
 
-        recomp = raiz / "libexec/payback3/recomp"
+        recomp = raiz / "libexec/payback3-up/recomp"
         recomp.parent.mkdir(parents=True)
         recomp.write_text("""#!/usr/bin/python3
 import sys
@@ -59,7 +59,7 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
 """)
         recomp.chmod(0o755)
 
-        runtime = raiz / "lib64/payback3/libpb3_rt.a"
+        runtime = raiz / "lib64/payback3-up/libpb3_rt.a"
         runtime.parent.mkdir(parents=True)
         objeto = raiz / "runtime.o"
 
@@ -78,8 +78,8 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
             f"pb3-meta 1\nversion {version}\nso_sha256 {sha}\nso_bytes {so.stat().st_size}\n"
             "[funciones] 0\n[saltos] 0\n[enganches] 0\n[calientes] 0\n[valores] 0\n")
 
-        lanzador = raiz / "payback3"
-        shutil.copyfile(ROOT / "tools/lanzador/payback3", lanzador)
+        lanzador = raiz / "payback3-up"
+        shutil.copyfile(ROOT / "tools/lanzador/payback3-up", lanzador)
         motor = runpy.run_path(str(lanzador))
         motor["escribir_json"](str(juego / "completo.json"), {"so_sha256": sha})
         marca = Path(motor["marca_texturas"](sha))
@@ -118,7 +118,7 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
         # Los límites se evalúan en bytes y se suman solo si ambas rutas comparten disco.
         with tempfile.TemporaryDirectory() as tmp:
             raiz = Path(tmp)
-            share = raiz / "share/payback3"
+            share = raiz / "share/payback3-up"
             (share / "py").mkdir(parents=True)
             for archivo in (ROOT / "tools/py/apk.py", ROOT / "tools/py/meta.py",
                             ROOT / "tools/lanzador/configuracion.py"):
@@ -129,7 +129,7 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
             with (patch.dict(os.environ, entorno), patch.dict(sys.modules), patch.object(sys, "path", sys.path.copy()),
                   warnings.catch_warnings()):
                 warnings.filterwarnings("ignore", category=ResourceWarning, message="unclosed file")
-                motor = runpy.run_path(str(ROOT / "tools/lanzador/payback3"))
+                motor = runpy.run_path(str(ROOT / "tools/lanzador/payback3-up"))
             e = motor["espacio_preparacion"].__globals__
             mib = e["MB"]
             obra = raiz / "obra"

@@ -393,7 +393,7 @@ El port es genérico: los cambios de Windows están en `runtime/win/`, `CMakeLis
 
 ## Pendiente
 
-1. Portar el lanzador (`tools/lanzador/payback3`, hoy script Python para Linux): rutas XDG/Windows,
+1. Portar el lanzador (`tools/lanzador/payback3-up`, hoy script Python para Linux): rutas XDG/Windows,
    extracción del APK, lanzamiento de `pb3_m4`/`pb3_cache` con rutas de Windows.
 2. Completar `target.py resolve` en esta máquina: los assets extraídos no traen `Phrases_main.dat` en
    LZMA y falla la resolución de frases; `target.py cabeceras` y `recomp.exe` sí funcionan.

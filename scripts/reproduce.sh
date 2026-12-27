@@ -446,16 +446,16 @@ CONTROL=2 scripts/m6_calidad.sh "$M6/control" "$EV6/control"
 scripts/m6_calidad.sh "$M6/calidad" "$EV6/calidad"
 step "34. (M8 4, 5) el RPM y su auditoría: nada del juego dentro"
 scripts/paquete.sh "$EV8/4_paquete.txt"
-RPM=$(ls "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-[0-9]*.rpm)
+RPM=$(ls "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-up-[0-9]*.rpm)
 PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$RPM" "$EV8/5_auditoria.md"
-for qt in "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-qt-*.rpm; do
+for qt in "$BUILD"/paquete/rpmbuild/RPMS/x86_64/payback3-up-qt-*.rpm; do
   [ ! -f "$qt" ] || PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$qt" "$EV8/5_auditoria_qt.md"
 done
 # Control: con 64 B del .so y 48 de una frase del juego metidos en el paquete, la auditoría tiene que fallar, y solo por ellos.
 if PB3_CONTROL=1 PB3_CACHE_BC7="$HOME/.cache/payback3-pruebas/bc7" scripts/auditar_paquete.sh "$RPM" "$EV8/5_auditoria_control.md"; then
   echo "el control no falló: la auditoría no detecta nada" >&2; exit 1
 fi
-[ "$(cut -f2 "$BUILD/auditoria/sin_explicar.tsv" | sort -u)" = "usr/share/payback3/control.bin" ] || { echo "el control falló por otra cosa" >&2; exit 1; }
+[ "$(cut -f2 "$BUILD/auditoria/sin_explicar.tsv" | sort -u)" = "usr/share/payback3-up/control.bin" ] || { echo "el control falló por otra cosa" >&2; exit 1; }
 
 step "35. (M8 6) instalación limpia en un HOME vacío: APK viejo, primera y segunda vez, otra vez el APK, cortes con SIGKILL"
 scripts/instalacion_limpia.sh "$RPM" "$EV8/6"

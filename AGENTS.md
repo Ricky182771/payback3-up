@@ -15,7 +15,7 @@ recompiler, not even as a test or an example. Addresses, offsets, sizes, symbol 
 ## Architecture
 
 ```
-user's APK ─ tools/lanzador/payback3 ─ extracts libpayback3.so and the assets to the home folder
+user's APK ─ tools/lanzador/payback3-up ─ extracts libpayback3.so and the assets to the home folder
 libpayback3.so + targets/3.0.6.meta ─ tools/recomp ─ C++ ─ clang ─ libpb3.so
 libpb3.so + runtime/ + libbionic ─ pb3_m4 ─ SDL3 window, Vulkan, audio
 ```
@@ -48,15 +48,15 @@ Generated files (never in git): `generated/<version>/` (headers and recompiled C
 
 ```sh
 scripts/terceros.sh    # third-party sources, once: 7 MB download, 28 MB on disk (the only step that uses the network)
-scripts/build.sh       # needs no game files; leaves ./payback3
-./payback3 FOLDER_WITH_YOUR_APKS
+scripts/build.sh       # needs no game files; leaves ./payback3-up
+./payback3-up FOLDER_WITH_YOUR_APKS
 ```
 
 - Do not use more than `-j3` on machines with 8 GB of RAM or less. One clang process needs up to about 530 MB on the game's code.
 - `scripts/terceros.sh` downloads only the folders that `build.sh` compiles. If the build needs another file, add its folder to that script. `--todo` adds
   1 MB for the encoder benchmark, the Vulkan ASTC test and rebuilding the `.spv` shaders, and works on top of a normal download.
 - `build.sh` links against an empty table (`generated/<version>/juego_vacio.cpp`) in place of the game. The launcher compiles the real library with the user's APK.
-- After changing `runtime/`, `tools/recomp/` or `recomp_rt.hpp`, run `scripts/build.sh` again and then `./payback3 --reconstruir`.
+- After changing `runtime/`, `tools/recomp/` or `recomp_rt.hpp`, run `scripts/build.sh` again and then `./payback3-up --reconstruir`.
 - Useful variables: `PB3_TRABAJOS` (parallel jobs), `PB3_SOLO_PREPARAR=1` (prepare without opening the game), `PB3_INPUT_PLAY` (input script, `docs/GUION.md`),
   `PB3_SEGUNDOS` (time limit), `PB3_VK_VALIDATION=1`. Set `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to keep real saves out of a test.
 
@@ -73,7 +73,7 @@ scripts/litmus.sh      # memory model: seven variants; plain_restrict is expecte
 
 With your own copy of the game:
 
-- `./payback3 FOLDER`, then `PB3_INPUT_PLAY=$PWD/scripts/guiones/mision1.txt ./payback3` with separate `XDG_*` folders plays the first mission without anyone at the keyboard.
+- `./payback3-up FOLDER`, then `PB3_INPUT_PLAY=$PWD/scripts/guiones/mision1.txt ./payback3-up` with separate `XDG_*` folders plays the first mission without anyone at the keyboard.
 - `scripts/reproduce.sh` runs everything: instruction fuzzing against Unicorn, LZMA and Opus against the original code, static constructors, Vulkan validation, saves,
   input, BC7 cache and package audit. It also needs Ghidra 12.1.4, the NDK (`GHIDRA_HOME`, `NDK`), `python3-unicorn` and about an hour.
 - `docs/PRUEBA_MANUAL.md` lists what no script can check.
@@ -94,7 +94,7 @@ Start here if you want to port it (Windows help is welcome):
 | `runtime/recomp_rt.hpp` | `__int128`, Clang vector and `musttail` extensions, System V calling convention: use Clang, not MSVC |
 | `tools/common/elf_image.hpp` | `<elf.h>` from glibc |
 | `tools/bc7/bc7cache.cpp` | `fsync` of folders and atomic `rename` |
-| `tools/lanzador/payback3` | XDG folders, `/proc/meminfo`, linking a `.so` with lld |
+| `tools/lanzador/payback3-up` | XDG folders, `/proc/meminfo`, linking a `.so` with lld |
 | `scripts/` | Bash, GNU tools and sysfs |
 
 SDL3 already covers the window, input and audio. Only Fedora with an AMD GPU has been tested, so reports from other distributions and GPUs are useful too.

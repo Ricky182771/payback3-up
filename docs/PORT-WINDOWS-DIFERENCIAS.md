@@ -57,7 +57,7 @@ versión del juego.
 
 ## Ficheros nuevos de `main` que funcionan sin cambios específicos de Windows
 
-`runtime/android/vk_gpu.inc` y `vk_dump.inc`/`vk_tex.inc` (selector de GPU y utilidades de formato; solo cambian includes/dependencias ya cubiertas), `tools/run/controls.hpp`, `tools/run/host.hpp`, `tools/run/hud.inc`, `tools/run/input.cpp`, `tools/run/photo_input.inc`, `tools/run/radio/{decoder,library,player}.cpp` y cabeceras, `scripts/guiones/claxon.txt`, `scripts/guiones/cohetes.txt`, `tests/test_cohetes.py`, y los cambios de `targets/3.0.5.toml`, `targets/3.0.5.meta`, `runtime/android/jni.cpp`, `runtime/rt_host.hpp`, `docs/PRUEBA_MANUAL.md`, `docs/TECHNICAL.md`, `paquete/payback3.spec`, `scripts/interfaz.sh`, `scripts/paquete.sh` y `tools/lanzador/payback3`.
+`runtime/android/vk_gpu.inc` y `vk_dump.inc`/`vk_tex.inc` (selector de GPU y utilidades de formato; solo cambian includes/dependencias ya cubiertas), `tools/run/controls.hpp`, `tools/run/host.hpp`, `tools/run/hud.inc`, `tools/run/input.cpp`, `tools/run/photo_input.inc`, `tools/run/radio/{decoder,library,player}.cpp` y cabeceras, `scripts/guiones/claxon.txt`, `scripts/guiones/cohetes.txt`, `tests/test_cohetes.py`, y los cambios de `targets/3.0.5.toml`, `targets/3.0.5.meta`, `runtime/android/jni.cpp`, `runtime/rt_host.hpp`, `docs/PRUEBA_MANUAL.md`, `docs/TECHNICAL.md`, `paquete/payback3-up.spec`, `scripts/interfaz.sh`, `scripts/paquete.sh` y `tools/lanzador/payback3-up`.
 
 ## Comportamiento nuevo visible para el jugador
 

@@ -1,16 +1,16 @@
 #!/usr/bin/python3 -I
-"""payback3 — lanzador de Payback 3 UP (Unofficial Port), el port no oficial de Payback 3 para Linux (M8).
+"""payback3-up — lanzador de Payback 3 UP (Unofficial Port), el port no oficial de Payback 3 para Linux (M8).
 
 La primera vez pide el APK del juego (el tuyo: un APK, la carpeta con los splits, un .apks o un .xapk), comprueba que es la
 versión que el port sabe recompilar, lo prepara en este equipo y abre el juego. Las siguientes veces abre el juego directamente.
 Nada del juego viene en el paquete: todo sale de tu APK.
 
-  payback3 [APK]          prepara lo que falte y juega (con APK: usa ese, aunque ya hubiera otro preparado)
-  payback3 --lanzador [APK] abre la ventana para comprobar requisitos, preparar y jugar
-  payback3 --version      versión del port y del juego que admite
-  payback3 --reconstruir  vuelve a recompilar el juego y a repasar la caché de texturas
-  payback3 --limpiar      muestra y borra las cachés generadas, previa confirmación
-  payback3 --diagnostico  versión, estado y requisitos, para adjuntar a un aviso de fallo
+  payback3-up [APK]          prepara lo que falte y juega (con APK: usa ese, aunque ya hubiera otro preparado)
+  payback3-up --lanzador [APK] abre la ventana para comprobar requisitos, preparar y jugar
+  payback3-up --version      versión del port y del juego que admite
+  payback3-up --reconstruir  vuelve a recompilar el juego y a repasar la caché de texturas
+  payback3-up --limpiar      muestra y borra las cachés generadas, previa confirmación
+  payback3-up --diagnostico  versión, estado y requisitos, para adjuntar a un aviso de fallo
 
 Cada paso es atómico y se puede cortar (incluso un apagón): se trabaja en una carpeta "*.tmp" o en ficheros ".tmp" que solo se
 renombran al terminar; la siguiente vez lo que quedó a medias se borra y se rehace, y lo terminado se aprovecha.
@@ -59,11 +59,11 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--hijo"]:
     sys.exit(ejecutar_hijo(int(sys.argv[2]), sys.argv[3:]))
 
 # ---------------------------------------------------------------- rutas
-# Instalado: /usr/bin/payback3 y el resto en /usr/{libexec,lib64,share}/payback3. PB3_PREFIX: otra raíz (pruebas sin instalar).
+# Instalado: /usr/bin/payback3-up y el resto en /usr/{libexec,lib64,share}/payback3-up. PB3_PREFIX: otra raíz (pruebas sin instalar).
 PREFIX = os.environ.get("PB3_PREFIX") or os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[0])))
-SHARE = os.path.join(PREFIX, "share/payback3")
-LIBEXEC = os.path.join(PREFIX, "libexec/payback3")
-LIB = os.path.join(PREFIX, "lib64/payback3")
+SHARE = os.path.join(PREFIX, "share/payback3-up")
+LIBEXEC = os.path.join(PREFIX, "libexec/payback3-up")
+LIB = os.path.join(PREFIX, "lib64/payback3-up")
 sys.path.insert(0, os.path.join(SHARE, "py"))
 import apk as apkmod   # noqa: E402  (tools/py/apk.py: lectura del AndroidManifest)
 import configuracion  # noqa: E402
@@ -72,7 +72,7 @@ import meta            # noqa: E402  (tools/py/meta.py: metadatos de recompilaci
 HOME = os.path.expanduser("~")
 def xdg(var, defecto):
     ruta = os.environ.get(var, "")
-    return os.path.join(ruta if os.path.isabs(ruta) else os.path.join(HOME, defecto), "payback3")
+    return os.path.join(ruta if os.path.isabs(ruta) else os.path.join(HOME, defecto), "payback3")   # sin "-up": ahí están las partidas de siempre
 
 
 DATOS, CACHE = xdg("XDG_DATA_HOME", ".local/share"), xdg("XDG_CACHE_HOME", ".cache")
@@ -207,7 +207,7 @@ class Interfaz:
 
     def error(self, texto):
         self.registro("ERROR: " + texto)
-        print("payback3: " + texto, file=sys.stderr, flush=True)
+        print("payback3-up: " + texto, file=sys.stderr, flush=True)
 
     def leer_terminal(self, mensaje):
         anterior = signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -228,7 +228,7 @@ class Interfaz:
             print(texto)
             r = self.leer_terminal("Ruta del APK o de la carpeta: ").strip().strip("'\"")
             return os.path.expanduser(r) if r else None
-        raise Fallo(texto + " Ejecuta: payback3 RUTA")
+        raise Fallo(texto + " Ejecuta: payback3-up RUTA")
 
     def etapa(self, nombre, titulo):
         self.control.comprobar()
@@ -518,7 +518,7 @@ def comprobar_version_apk(version_apk):
                     f"a la {mas_nueva} y vuelve a sacar el APK.")
     raise ApkInvalido(f"Ese APK es la versión {version_apk or 'desconocida'}, más nueva que las que admite este port ({lista}). Aún no "
                 "tiene soporte: hay que adaptar el port (docs/MIGRACION.md). Pide soporte enviando la "
-                "salida de \"payback3 --diagnostico\" y la versión (README, \"Common problems\"). No hace falta borrar nada.")
+                "salida de \"payback3-up --diagnostico\" y la versión (README, \"Common problems\"). No hace falta borrar nada.")
 
 
 def elegir_version(version_apk, so):
@@ -1132,7 +1132,7 @@ def main(args):
                 reconstruir = args[:1] == ["--reconstruir"]
                 apk = [a for a in args if not a.startswith("--")]
                 if any(a.startswith("--") and a != "--reconstruir" for a in args):
-                    raise Fallo("Opción desconocida. Ver: payback3 --ayuda")
+                    raise Fallo("Opción desconocida. Ver: payback3-up --ayuda")
                 recuperar_extraccion()
                 ruta = apk[0] if apk else None
                 if not ruta and not juego_preparado()[1] and not importacion_pendiente():
@@ -1165,18 +1165,18 @@ if __name__ == "__main__":
         sys.exit(protocolo.main(sys.modules[__name__], sys.argv[2:]))
     if sys.argv[1:2] == ["--lanzador"]:
         if len(sys.argv) > 3:
-            sys.exit("Uso: payback3 --lanzador [APK o carpeta]")
+            sys.exit("Uso: payback3-up --lanzador [APK o carpeta]")
         checkout = Path(os.path.abspath(sys.argv[0])).parent
         local = checkout / "build-lanzador" / "pb3_lanzador"
         instalado = Path(LIBEXEC, "pb3_lanzador")
         ventana = local if (checkout / "tools/lanzador/qt/CMakeLists.txt").is_file() and os.access(local, os.X_OK) else instalado
         if not os.access(ventana, os.X_OK):
-            sys.exit("No está compilado el lanzador gráfico. Instala payback3-qt si usas el RPM, o compílalo desde el repositorio con estos comandos.\n"
+            sys.exit("No está compilado el lanzador gráfico. Instala payback3-up-qt si usas el RPM, o compílalo desde el repositorio con estos comandos.\n"
                      "  cmake -S tools/lanzador/qt -B build-lanzador -G Ninja -DBUILD_TESTING=OFF\n"
                      "  cmake --build build-lanzador --parallel 3\n"
-                     "En la terminal, usa payback3 [APK o carpeta].")
+                     "En la terminal, usa payback3-up [APK o carpeta].")
         try:
             os.execv(ventana, [str(ventana), "--motor", os.path.realpath(__file__), "--", *sys.argv[2:]])
         except OSError as e:
-            sys.exit(f"No se pudo abrir el lanzador gráfico. {e}\nEn la terminal, usa payback3 [APK o carpeta].")
+            sys.exit(f"No se pudo abrir el lanzador gráfico. {e}\nEn la terminal, usa payback3-up [APK o carpeta].")
     sys.exit(main(sys.argv[1:]))
