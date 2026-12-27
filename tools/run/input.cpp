@@ -53,6 +53,7 @@ extern bool (*hook_view_foot)(rt::Ctx*), (*hook_view_seat)(rt::Ctx*), (*hook_vie
 extern bool (*hook_photo_begin)(rt::Ctx*), (*hook_photo_look)(rt::Ctx*), (*hook_photo_move)(rt::Ctx*),
     (*hook_photo_height)(rt::Ctx*), (*hook_photo_ui)(rt::Ctx*), (*hook_photo_help)(rt::Ctx*), (*hook_photo_capture_tap)(rt::Ctx*);
 extern bool (*hook_photo_share_wait)(rt::Ctx*);
+extern bool (*hook_terrain_updated)(rt::Ctx*);
 extern bool (*hook_radio_mode)(rt::Ctx*), (*hook_radio_select)(rt::Ctx*), (*hook_radio_pcm)(rt::Ctx*);
 
 namespace host {
@@ -587,8 +588,18 @@ bool vehicle_release_weapon(uint64_t o) {
 // Al cargar una partida, el terreno cercano se genera sin carreteras y por eso sin los árboles de sus bordes; cada
 // bloque hereda esos datos del que lo contiene, así que el juego no lo corrige hasta la siguiente pausa.
 // Se rehacen de mayor a menor (niveles 4 a 0): con una marca de más, TERRAIN_UpdateNode pide el bloque otra vez.
-int g_redo_level = -1, g_redo_frames;
-bool load(rt::Ctx*) { g_redo_level = 4, g_redo_frames = 0; return false; }
+int g_redo_level = -1;
+Uint64 g_redo_started = 0, g_redo_elapsed = 0;
+bool g_redo_marked = false;
+bool load(rt::Ctx*) {
+    g_redo_level = 4;
+    g_redo_started = g_redo_elapsed = 0;
+    g_redo_marked = false;
+    return false;
+}
+void pause_terrain_recovery() {
+    if (g_redo_started) g_redo_elapsed += SDL_GetTicks() - std::exchange(g_redo_started, 0);
+}
 int redo_blocks(uint64_t node, int level, bool mark) {   // devuelve los que aún no se han rehecho
     const uint32_t kRedo = 16;   // garantias.terreno
     int n = 0;
@@ -603,13 +614,37 @@ int redo_blocks(uint64_t node, int level, bool mark) {   // devuelve los que aú
     }
     return n;
 }
-void redo_terrain() {   // en cada frame con control
+bool terrain_updated(rt::Ctx* c) {
+    if (g_redo_level < 0) return false;
+    if (no_control()) {
+        pause_terrain_recovery();
+        return false;
+    }
+    const Uint64 now = SDL_GetTicks();
+    if (!g_redo_started) g_redo_started = now;
+    const double elapsed = (g_redo_elapsed + now - g_redo_started) / 1000.0;
+    constexpr int kTerrainTimeoutSeconds = 20;
+    if (elapsed >= kTerrainTimeoutSeconds) {
+        std::fprintf(stderr, "[terreno] aviso: espera agotada tras %d s (nivel %d%s)\n",
+                     kTerrainTimeoutSeconds, g_redo_level, g_redo_marked ? "" : ", sin marcar");
+        g_redo_level = -1;
+        g_redo_started = 0;
+        return false;
+    }
+    if (!(ask(c, g::fnTerrainReady, 0) & 0xff)) return false;
     const uint64_t root = rt::g_base + g::kTerrain;
-    constexpr int kTerrainReadyFrames = 150;   // en 3.0.6 los bloques pequeños pueden seguir cargando al retomar el control
-    if (g_redo_level < 0 || ++g_redo_frames < kTerrainReadyFrames) return;
-    if (g_redo_frames == kTerrainReadyFrames) redo_blocks(root, g_redo_level, true);
-    else if (g_redo_frames > 1200) g_redo_level = -1;   // algún bloque ya no se pide: no insistir
-    else if (!redo_blocks(root, g_redo_level, false) && --g_redo_level >= 0) redo_blocks(root, g_redo_level, true);
+    if (!g_redo_marked) {
+        if (!redo_blocks(root, g_redo_level, true)) return false;
+        g_redo_marked = true;
+        std::fprintf(stderr, "[terreno] carga inicial lista a los %.3f s; regenerando\n", elapsed);
+    } else if (!redo_blocks(root, g_redo_level, false)) {
+        if (--g_redo_level >= 0) redo_blocks(root, g_redo_level, true);
+        else {
+            std::fprintf(stderr, "[terreno] regeneración lista a los %.3f s\n", elapsed);
+            g_redo_started = 0;
+        }
+    }
+    return false;
 }
 
 // FUN_0034b91c, entrada: se toma una foto de lo pulsado para todo el frame.
@@ -656,7 +691,6 @@ bool ctl_begin(rt::Ctx* c) {
     if (vehicle != g_claxon_vehicle) g_press.erase("claxon");
     g_claxon_vehicle = vehicle;
     if (n.mode != NONE) {
-        redo_terrain();
         n.x = value("derecha") - value("izquierda");
         n.y = value("atras") - value("adelante");
         const float gas = value("acelerar") - value("frenar");
@@ -1438,8 +1472,14 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
     hook_radio_pcm = radio_pcm;
     hook_weapon_next = weapon_next, hook_weapon_prev = weapon_prev, hook_ctl_hud_end = ctl_hud_end, hook_ctl_trade = ctl_trade;
     hook_menu_item = menu_item, hook_phrase = phrase, hook_ctl_popup = ctl_popup, hook_load = load, hook_menu_graphics = menu_graphics;
+    hook_terrain_updated = terrain_updated;
     hook_hud_a = hud_a, hook_hud_b = hud_b, hook_minimap = minimap, hook_minimap_hit = minimap_hit, hook_vehicle = vehicle;
-    hook_row_width = row_width, hook_row_begin = row_begin, hook_menu_draw = menu_draw, hook_touch_limit = touch_limit, hook_pause_flat = hook_pause_tilted = pause_button;
+    hook_menu_draw = [](rt::Ctx* c) {
+        // Al cargar una partida se abre la pausa, donde se deja de actualizar el terreno.
+        if (rd<uint8_t>(g::kMenu)) pause_terrain_recovery();
+        return menu_draw(c);
+    };
+    hook_row_width = row_width, hook_row_begin = row_begin, hook_touch_limit = touch_limit, hook_pause_flat = hook_pause_tilted = pause_button;
     hook_list_row_a = list_row_a, hook_list_row_b = list_row_b, hook_list_end = list_end;
     hook_map_icons = map_icons, hook_map_icon_tap = map_icon_tap;
     if (cfg.fixed_render()) {

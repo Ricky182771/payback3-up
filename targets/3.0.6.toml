@@ -88,6 +88,11 @@ nota = "frase por número"
 sig = "0xb8:dfe1c2df0e6a9db6"
 addr = 0x2fff9c
 
+[functions.fnTerrainReady]
+nota = "bool: terminadas la generación de bloques y su segunda cola de trabajo"
+sig = "0x10c:b3a8279e185f876e"
+addr = 0x4f774c
+
 [functions.fnHudA]
 nota = "el HUD en partida: minimapa, controles y bloque del vehículo"
 sig = "0x1cc:1de6792bc2c6c1fc"
@@ -1267,6 +1272,12 @@ nota = "partida cargada"
 destino = "-"
 ref = "0x23f4:6ad3db9c1c6c6ce3@4:59a505d33038c2c9"
 addr = 0x2ec3e4
+
+[enganches.terrain_updated]
+nota = "tras actualizar la raíz del terreno y tramitar sus peticiones de bloques"
+destino = "-"
+ref = "assert:vmaGetVirtualBlockStatistics@4:7217dfb699a9badc"
+addr = 0x5112b8
 
 [enganches.hud_a]
 nota = "el HUD en partida"
