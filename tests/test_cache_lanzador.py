@@ -30,6 +30,34 @@ class CacheLanzador(unittest.TestCase):
                 warnings.filterwarnings("ignore", category=ResourceWarning, message="unclosed file")
                 self.comprobar_reenlace(raiz)
 
+    def test_hilos_elegidos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            share = Path(tmp, "share/payback3-up")
+            share.mkdir(parents=True)
+            (share / "VERSION").write_text("0.8.3-11\n")
+            with (patch.dict(os.environ, {"PB3_PREFIX": tmp}), warnings.catch_warnings(),
+                  patch.object(sys, "path", [str(ROOT / "tools/py"), str(ROOT / "tools/lanzador"), *sys.path])):
+                warnings.simplefilter("ignore")
+                e = runpy.run_path(str(ROOT / "tools/lanzador/payback3-up"), run_name="prueba")["plan_compilacion"].__globals__
+        ram = {"MemTotal": 7000, "MemAvailable": 4096}
+        with patch.dict(e, memoria_mb=lambda campo, defecto: ram[campo]), patch.object(os, "sched_getaffinity", return_value=range(8)):
+            def plan(pedido):
+                with patch.dict(os.environ, {"PB3_TRABAJOS": pedido}):
+                    p = e["plan_compilacion"]()
+                return p["trabajos"], "AVISO" in e["texto_plan"](p)
+
+            self.assertEqual(plan(""), (3, False))        # hasta 8 GiB, automático: 3
+            self.assertEqual(plan("1"), (1, False))
+            self.assertEqual(plan("5"), (5, False))       # más que el automático, si el usuario lo pide
+            self.assertEqual(plan("8"), (8, True))        # más de lo que cabe en la RAM: se respeta y se avisa
+            self.assertEqual(plan("64"), (8, True))       # no más que los hilos del equipo
+            ram.update(MemTotal=32000, MemAvailable=28000)
+            self.assertEqual(plan(""), (8, False))
+            ram.update(MemAvailable=500)
+            self.assertEqual(plan(""), (1, False))
+            for malo in ("0", "-2", "muchos"):
+                self.assertRaises(e["Fallo"], plan, malo)
+
     def comprobar_reenlace(self, raiz):
         share = raiz / "share/payback3-up"
         version = "3.0.6"

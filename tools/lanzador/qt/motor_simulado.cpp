@@ -170,9 +170,11 @@ int main(int argc, char **argv)
         enviar("requisito", {{"id", "gpu"}, {"ok", true}, {"detalle", "Vulkan 1.3 · BC7 disponible."}});
         enviar("requisito", {{"id", "herramientas"}, {"ok", true}, {"detalle", "clang y lld disponibles."}});
         enviar("requisito", {{"id", "ram"}, {"ok", true}, {"detalle", "6.5 GiB instalados. Se recomiendan 8 GiB."}});
-        enviar("plan", {{"detalle", "3 de 8 hilos de CPU para compilar. Hay 4096 MiB de RAM disponibles. "
-                                   "El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema. "
-                                   "En equipos de hasta 8 GiB se usan como máximo 3 tareas."}});
+        const int pedidos = qEnvironmentVariableIntValue("PB3_TRABAJOS");
+        enviar("plan", {{"trabajos", pedidos ? qMin(pedidos, 8) : 3}, {"hilos", 8}, {"automatico", 3}, {"tareas_ram", 5},
+                        {"detalle", "Hay 4096 MiB de RAM disponibles. "
+                                    "El valor automático calcula 600 MiB por tarea y un margen de 1024 MiB para el sistema. "
+                                    "En equipos de hasta 8 GiB usa como máximo 3 tareas."}});
         enviar("requisito", {{"id", "disco"}, {"ok", modo != "disco-lleno"}, {"aviso", modo == "disco-justo"},
                             {"faltantes", modo == "disco-lleno" ?
                                 QJsonArray{QJsonObject{{"destino", "datos y caché"}, {"mib", 320}}} : QJsonArray()},

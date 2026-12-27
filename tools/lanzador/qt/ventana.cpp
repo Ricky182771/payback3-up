@@ -30,6 +30,7 @@
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QThread>
 #include <QToolButton>
 #include <QUrl>
 #include <QtConcurrentRun>
@@ -265,13 +266,34 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
         requisitos.insert(id, {nombre, icono, detalle});
     }
     tabla->setColumnStretch(2, 1);
-    plan = etiqueta();
-    plan->setObjectName("plan");
+    hilos = new QComboBox;
+    hilos->setObjectName("hilos");
+    hilos->setFocusPolicy(Qt::StrongFocus);
+    hilos->installEventFilter(this);   // la rueda desplaza el panel; no cambia el valor al pasar por encima
+    etiquetaHilos = etiqueta();
+    etiquetaHilos->setWordWrap(false);
+    etiquetaHilos->setBuddy(hilos);
+    trabajos = qMax(0, qEnvironmentVariableIntValue("PB3_TRABAJOS"));   // si se abre con PB3_TRABAJOS, manda en esta sesión
+    if (!trabajos)
+        trabajos = qMax(0, ajustesLanzador().value("hilos", 0).toInt());
+    connect(hilos, &QComboBox::activated, this, [this](int opcion) {
+        trabajos = opcion;   // 0 es automático
+        ajustesLanzador().setValue("hilos", trabajos);
+        actualizarHilos();
+    });
+    auto *filaHilos = new QHBoxLayout;
+    filaHilos->setSpacing(10);
+    filaHilos->addWidget(etiquetaHilos);
+    filaHilos->addWidget(hilos);
+    filaHilos->addStretch();
+    avisoHilos = etiqueta();
+    avisoHilos->setObjectName("avisoHilos");
     calculo = etiqueta();
     calculo->setObjectName("calculo");
     detallesPlan = desplegable("detallesPlan", calculo);
     tabla->setRowMinimumHeight(fila++, 4);
-    tabla->addWidget(plan, fila++, 0, 1, 3);
+    tabla->addLayout(filaHilos, fila++, 0, 1, 3);
+    tabla->addWidget(avisoHilos, fila++, 0, 1, 3);
     tabla->addWidget(detallesPlan, fila++, 0, 1, 3, Qt::AlignLeft);
     tabla->addWidget(calculo, fila++, 0, 1, 3);
     comprobar = new QPushButton;
@@ -376,7 +398,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     marco->addStretch(0);
 
     QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, telefono, cambiarApk, error, detallesFallo, datosFallo,
-                          abrirCarpetaRegistro, detallesPlan, comprobar, configuracion, mantenimiento, verRegistro, detener, principal};
+                          abrirCarpetaRegistro, hilos, detallesPlan, comprobar, configuracion, mantenimiento, verRegistro, detener, principal};
     for (size_t i = 1; i < std::size(ordenTab); ++i)
         setTabOrder(ordenTab[i - 1], ordenTab[i]);
 
@@ -431,6 +453,7 @@ void Ventana::retraducir()
     detallesFallo->setText(texto("Detalles", "Details"));
     detallesFallo->setAccessibleName(texto("Detalles del cierre del juego", "Game exit details"));
     abrirCarpetaRegistro->setText(texto("Abrir carpeta del registro", "Open log folder"));
+    etiquetaHilos->setText(texto("&Hilos para compilar:", "Compiler &threads:"));
     comprobar->setText(texto("Volver a &comprobar", "&Check again"));
     verRegistro->setText(texto("Ver re&gistro", "View &log"));
     detener->setText(texto("Ca&ncelar", "Ca&ncel"));
@@ -500,31 +523,53 @@ void Ventana::actualizarRequisitos()
         campo.detalle->setAccessibleName(campo.nombre->text() + ": " + campo.detalle->text());
     }
 
-    // El protocolo v1 envía el plan como texto. Conserva el original si no coincide con el formato conocido.
-    static const QRegularExpression formato(R"(^(\d+) de (\d+) hilos de CPU para compilar\. ?)");
-    const auto hilos = formato.match(planMotor);
-    const bool conocido = hilos.hasMatch();
-    const auto resumen = conocido
-        ? texto("Se usarán %1 de %2 hilos para compilar", "%1 of %2 threads will be used to compile")
-              .arg(hilos.captured(1), hilos.captured(2))
-        : QString();
-    plan->setText(resumen);
-    plan->setVisible(conocido);
-    detallesPlan->setVisible(!planMotor.isEmpty());
-    auto calculoOriginal = conocido ? planMotor.mid(hilos.capturedEnd()) : planMotor;
-    if (!espanol && conocido) {
-        calculoOriginal.replace("Hay ", "There are ")
+    actualizarHilos();
+    auto detallePlan = planMotor.value("detalle").toString();
+    detallesPlan->setVisible(!detallePlan.isEmpty());
+    if (!espanol) {
+        detallePlan.replace("Hay ", "There are ")
             .replace("MiB de RAM disponibles.", "MiB of RAM available.")
-            .replace("El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema.",
-                     "The calculation uses 600 MiB per job and reserves 1024 MiB for the system.")
-            .replace("Con la RAM disponible se intentará compilar con una sola tarea.",
-                     "Given the available RAM, compilation will try to use a single job.")
-            .replace("En equipos de hasta 8 GiB se usan como máximo 3 tareas.",
-                     "Systems with up to 8 GiB use at most 3 jobs.")
-            .replace("PB3_TRABAJOS solicita ", "PB3_TRABAJOS requests ");
+            .replace("El valor automático calcula 600 MiB por tarea y un margen de 1024 MiB para el sistema.",
+                     "The automatic value allows 600 MiB per job and reserves 1024 MiB for the system.")
+            .replace("En equipos de hasta 8 GiB usa como máximo 3 tareas.",
+                     "On systems with up to 8 GiB it uses at most 3 jobs.");
     }
-    calculo->setText(calculoOriginal);
-    calculo->setVisible(!planMotor.isEmpty() && detallesPlan->isChecked());
+    calculo->setText(detallePlan);
+    calculo->setVisible(!detallePlan.isEmpty() && detallesPlan->isChecked());
+}
+
+void Ventana::actualizarHilos()
+{
+    // El motor manda: cuenta los hilos que puede usar. Hasta que contesta, los que ve Qt.
+    const int total = planMotor.value("hilos").toInt(qMax(QThread::idealThreadCount(), 1));
+    const int automatico = planMotor.value("automatico").toInt();
+    const int elegidos = qMin(trabajos, total);
+    if (trabajos)
+        qputenv("PB3_TRABAJOS", QByteArray::number(trabajos));   // lo heredan todas las operaciones, también Mantenimiento
+    else
+        qunsetenv("PB3_TRABAJOS");
+
+    hilos->clear();
+    hilos->addItem(automatico ? texto("Automático (%1 de %2)", "Automatic (%1 of %2)").arg(automatico).arg(total)
+                              : texto("Automático", "Automatic"));
+    for (int n = 1; n <= total; ++n)
+        hilos->addItem(n == total ? texto("%1 (todos)", "%1 (all)").arg(n) : QString::number(n));
+    hilos->setCurrentIndex(elegidos);
+
+    const int caben = qMax(planMotor.value("tareas_ram").toInt(), automatico);
+    avisoHilos->setText(texto("Con la RAM libre caben unas %1 tareas a la vez. Con %2, el equipo puede ponerse muy lento o quedarse sin memoria.",
+                              "The free RAM fits about %1 jobs at once. With %2, the computer may become very slow or run out of memory.")
+                            .arg(caben).arg(elegidos));
+    avisoHilos->setVisible(caben && elegidos > caben);
+}
+
+bool Ventana::eventFilter(QObject *objeto, QEvent *evento)
+{
+    if (objeto == hilos && evento->type() == QEvent::Wheel) {
+        evento->ignore();
+        return true;
+    }
+    return QWidget::eventFilter(objeto, evento);
 }
 
 QString Ventana::textoActividad() const
@@ -690,6 +735,7 @@ void Ventana::actualizar()
     configuracion->setEnabled(reposo);
     mantenimiento->setEnabled(reposo);
     comprobar->setEnabled(reposo);
+    hilos->setEnabled(reposo);
     avance->setVisible(operacionCancelable);
     detener->setVisible(operacionCancelable);
     detener->setEnabled(operacionCancelable && !cancelando);
@@ -786,7 +832,7 @@ void Ventana::iniciar(const QString &operacion, const QString &ruta)
             campo.estado = EstadoRequisito::Pendiente;
             campo.dato.clear();
         }
-        planMotor.clear();
+        planMotor = {};
         faltantesDisco = {};
         actualizarRequisitos();
     }
@@ -837,7 +883,7 @@ void Ventana::recibir(const QJsonObject &datos)
             actualizarRequisitos();
         }
     } else if (tipo == "plan") {
-        planMotor = textoMotor;
+        planMotor = datos;
         actualizarRequisitos();
     } else if (tipo == "etapa") {
         if (id == "verificar" && !rutaNueva.isEmpty())

@@ -64,6 +64,7 @@ private slots:
         qunsetenv("PB3_PRUEBA_MODO");
         qunsetenv("PB3_PRUEBA_ETAPA");
         qunsetenv("PB3_PRUEBA_RADIO_LENTA");
+        qunsetenv("PB3_TRABAJOS");
     }
 
     void cleanup()
@@ -87,8 +88,7 @@ private slots:
             QVERIFY(estado->text().startsWith(estadoEsperado));
             QVERIFY(!ventana.findChild<QLabel *>(estado->objectName() + "Icono")->pixmap().isNull());
         }
-        auto *plan = ventana.findChild<QLabel *>("plan");
-        QCOMPARE(plan->text(), "Se usarán 3 de 8 hilos para compilar");
+        QCOMPARE(ventana.findChild<QComboBox *>("hilos")->currentText(), "Automático (3 de 8)");
         auto *detalles = ventana.findChild<QToolButton *>("detallesPlan");
         auto *calculo = ventana.findChild<QLabel *>("calculo");
         QVERIFY(detalles->isVisible());
@@ -113,6 +113,72 @@ private slots:
         QVERIFY(ventana.findChild<QLabel *>("cpu")->text().startsWith("No compatible · "));
         const auto falta = ventana.findChild<QLabel *>("cpuIcono")->pixmap().toImage();
         QVERIFY(falta != listo && falta != aviso);
+    }
+
+    void elegirHilos()
+    {
+        const auto elegir = [](QComboBox *hilos, int opcion) {
+            hilos->setFocus();
+            QTest::keyClick(hilos, opcion ? Qt::Key_End : Qt::Key_Home);
+            while (hilos->currentIndex() > opcion)
+                QTest::keyClick(hilos, Qt::Key_Up);
+        };
+        {
+            Ventana ventana(comando(), home->filePath("original.apk"), true);
+            ventana.show();
+            ventana.arrancar();
+            auto *comprobar = ventana.findChild<QPushButton *>("comprobar");
+            auto *hilos = ventana.findChild<QComboBox *>("hilos");
+            auto *aviso = ventana.findChild<QLabel *>("avisoHilos");
+            QVERIFY(!hilos->isEnabled());
+            QTRY_VERIFY(comprobar->isEnabled());
+            QVERIFY(hilos->isEnabled());
+            QCOMPARE(hilos->count(), 9);
+            QCOMPARE(hilos->itemText(8), "8 (todos)");
+            QVERIFY(!qEnvironmentVariableIsSet("PB3_TRABAJOS"));
+
+            QWheelEvent rueda(QPointF(5, 5), hilos->mapToGlobal(QPointF(5, 5)), {}, {0, -120}, Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(hilos, &rueda);
+            QCOMPARE(hilos->currentIndex(), 0);
+
+            elegir(hilos, 5);
+            QCOMPARE(qgetenv("PB3_TRABAJOS"), "5");
+            QVERIFY(!aviso->isVisible());
+            elegir(hilos, 8);
+            QCOMPARE(qgetenv("PB3_TRABAJOS"), "8");
+            QVERIFY(aviso->isVisible());
+            QVERIFY(aviso->text().contains("unas 5 tareas"));
+            QTRY_VERIFY(aviso->height() >= aviso->heightForWidth(aviso->width()));   // se lee entero
+            QVERIFY(ventana.findChild<QPushButton *>("principal")->isEnabled());
+            const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+            if (!capturas.isEmpty())
+                QVERIFY(ventana.grab().save(QDir(capturas).filePath("hilos.png")));   // con el panel ya recolocado
+            comprobar->click();
+            QTRY_VERIFY(comprobar->isEnabled());
+            QCOMPARE(hilos->currentText(), "8 (todos)");
+        }
+        qunsetenv("PB3_TRABAJOS");
+        {
+            Ventana ventana(comando(), {}, false);
+            QCOMPARE(qgetenv("PB3_TRABAJOS"), "8");
+            ventana.show();
+            ventana.arrancar();
+            auto *hilos = ventana.findChild<QComboBox *>("hilos");
+            QTRY_VERIFY(hilos->isEnabled());
+            QCOMPARE(hilos->currentText(), "8 (all)");
+            elegir(hilos, 0);
+            QVERIFY(!qEnvironmentVariableIsSet("PB3_TRABAJOS"));
+            QCOMPARE(hilos->currentText(), "Automatic (3 of 8)");
+        }
+        qputenv("PB3_TRABAJOS", "2");   // abrir la ventana con PB3_TRABAJOS vale solo para esa sesión
+        {
+            Ventana ventana(comando(), {}, true);
+            QCOMPARE(ventana.findChild<QComboBox *>("hilos")->currentIndex(), qMin(2, QThread::idealThreadCount()));
+        }
+        qunsetenv("PB3_TRABAJOS");
+        Ventana ventana(comando(), {}, true);
+        QCOMPARE(ventana.findChild<QComboBox *>("hilos")->currentIndex(), 0);
     }
 
     void espacioEnDisco()
@@ -152,7 +218,7 @@ private slots:
             auto *afiliacion = ventana.findChild<QLabel *>("afiliacion");
             auto *impedimento = ventana.findChild<QLabel *>("impedimento");
             auto *principal = ventana.findChild<QPushButton *>("principal");
-            auto *plan = ventana.findChild<QLabel *>("plan");
+            auto *hilos = ventana.findChild<QComboBox *>("hilos");
             auto *tema = ventana.findChild<QComboBox *>("tema");
             tema->setFocus();
             QTest::keyClick(tema, Qt::Key_Tab);
@@ -162,7 +228,7 @@ private slots:
             QCOMPARE(idioma->itemText(2), "English");
             QCOMPARE(version->text(), "Supported APK version: 3.0.6");
             QCOMPARE(afiliacion->text(), "Unofficial port. Not affiliated with Apex Designs.");
-            QCOMPARE(plan->text(), "3 of 8 threads will be used to compile");
+            QCOMPARE(hilos->currentText(), "Automatic (3 of 8)");
             QVERIFY(!principal->isEnabled());
             QCOMPARE(impedimento->text(), "Choose an APK file or folder.");
 

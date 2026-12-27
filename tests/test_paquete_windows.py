@@ -150,7 +150,12 @@ sys.exit(protocolo.main(m, sys.argv[1:]))
         for m in protocolo("requisitos", apk):
             if m["tipo"] == "requisito":
                 print("  ", m["id"], m["ok"], m["detalle"])
-        etapas = [m.get("id") or m.get("etapa") for m in protocolo("preparar", apk) if m["tipo"] == "etapa"]
+        env["PB3_TRABAJOS"] = "2"   # como al elegir 2 hilos en la ventana
+        mensajes = protocolo("preparar", apk)
+        del env["PB3_TRABAJOS"]
+        plan = next(m for m in mensajes if m["tipo"] == "plan")
+        assert plan["trabajos"] == min(2, plan["hilos"]), plan
+        etapas = [m["id"] for m in mensajes if m["tipo"] == "etapa"]
         print("   etapas:", etapas)
         assert (local / "payback3-up/config/port.toml").is_file(), list(local.rglob("*"))[:40]
         hechos = list((local / "payback3-up/cache/lib").glob("*/*.exe"))

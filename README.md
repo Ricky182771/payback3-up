@@ -182,6 +182,10 @@ Choose a local APK, a .apks or .xapk archive, or a folder of split APKs, then se
 to continue from the last completed work, even after reopening the window. Once preparation finishes, select **Play**. Use **View log**
 to read the latest failure log.
 
+**Compiler threads** sets how many files are compiled at once and how many threads convert the textures. **Automatic** picks a value from your CPU and free RAM.
+You can choose any number up to the threads of your CPU, and the window warns you if they may not fit in memory. To change it halfway, select **Cancel**,
+choose another number and select **Resume**: finished work is kept. In the terminal, set `PB3_TRABAJOS`.
+
 The window uses Spanish on Spanish systems and English elsewhere. The **Theme** selector offers **System**, **Light** and **Dark**.
 The engine reports system checks and errors in Spanish. The Fedora package `qt6-qttranslations` also localizes the standard file dialog controls.
 
@@ -289,7 +293,7 @@ game code generated; see [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md).
 - **"Ese APK es la versión..."** means the APK version differs from 3.0.6. Open Google Play to update an older copy, then copy the APK files again. Newer versions need changes in the port.
 - **"Falta el código del juego para arm64"**: you copied only `base.apk`. Copy every APK.
 - **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
-- **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3-up`.
+- **The computer runs out of memory while preparing the game**: close other programs and choose fewer **Compiler threads** in the window, or run `PB3_TRABAJOS=1 ./payback3-up` in the terminal.
 - **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3-up --reconstruir`.
 - **The game closes with an error**: open an issue with the output of `./payback3-up --diagnostico`.
 - **Windows: the preparation fails or stops for a long time while compiling**: an antivirus may be checking every file. Select **Resume**: it continues where it stopped.

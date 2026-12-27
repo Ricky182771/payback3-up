@@ -45,6 +45,12 @@ bool valido(const QJsonObject &datos)
         return tipo == "etapa" ||
                (datos.value("hecho").toInteger(-1) >= 0 && datos.value("total").toInteger(-1) >= 0);
     }
+    if (tipo == "plan") {
+        for (const auto *campo : {"trabajos", "hilos", "automatico", "tareas_ram"}) {
+            if (datos.value(QLatin1StringView(campo)).toInt() < 1)
+                return false;
+        }
+    }
     return (tipo == "plan" || tipo == "error") && datos.value("detalle").isString();
 }
 }

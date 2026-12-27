@@ -255,8 +255,8 @@ class Interfaz:
         self.control.comprobar()
         self.info(titulo)
 
-    def plan(self, detalle):
-        self.info(detalle)
+    def plan(self, plan):
+        self.info(texto_plan(plan))
 
     def progreso(self, nombre, titulo):
         self.control.comprobar()
@@ -309,29 +309,39 @@ def memoria_mb(campo, defecto):
     return defecto
 
 
+def trabajos_pedidos():
+    """Lo que elige el usuario, en la ventana o con PB3_TRABAJOS. None es automático."""
+    pedido = os.environ.get("PB3_TRABAJOS")
+    if not pedido:
+        return None
+    try:
+        if (n := int(pedido)) > 0:
+            return n
+    except ValueError:
+        pass
+    raise Fallo("PB3_TRABAJOS debe ser un número entero mayor que cero.")
+
+
 def plan_compilacion():
+    """Cuántos ficheros se compilan a la vez. La RAM solo limita el valor automático: si el usuario pide más, se respeta y se avisa."""
     hilos = (os.cpu_count() or 1) if ES_WINDOWS else len(os.sched_getaffinity(0))
     ram = memoria_mb("MemTotal", 0)
     disponible = memoria_disponible_mb()
-    por_ram = (disponible - 1024) // 600
-    maximo = min(hilos, max(1, por_ram), 3 if ram <= 8192 else hilos)
-    limite = os.environ.get("PB3_TRABAJOS")
-    try:
-        solicitados = int(limite) if limite else maximo
-        if solicitados < 1:
-            raise ValueError
-    except ValueError:
-        raise Fallo("PB3_TRABAJOS debe ser un número entero mayor que cero.") from None
-    trabajos = min(solicitados, maximo)
-    detalle = (f"{trabajos} de {hilos} hilos de CPU para compilar. Hay {disponible} MiB de RAM disponibles. "
-               "El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema.")
-    if por_ram < 1:
-        detalle += " Con la RAM disponible se intentará compilar con una sola tarea."
+    por_ram = max(1, (disponible - 1024) // 600)
+    automatico = min(hilos, por_ram, 3 if ram <= 8192 else hilos)
+    detalle = (f"Hay {disponible} MiB de RAM disponibles. "
+               "El valor automático calcula 600 MiB por tarea y un margen de 1024 MiB para el sistema.")
     if ram <= 8192:
-        detalle += " En equipos de hasta 8 GiB se usan como máximo 3 tareas."
-    if limite:
-        detalle += f" PB3_TRABAJOS solicita {solicitados}."
-    return trabajos, detalle
+        detalle += " En equipos de hasta 8 GiB usa como máximo 3 tareas."
+    return {"trabajos": min(trabajos_pedidos() or automatico, hilos), "hilos": hilos, "automatico": automatico,
+            "tareas_ram": por_ram, "detalle": detalle}
+
+
+def texto_plan(plan):
+    texto = f"{plan['trabajos']} de {plan['hilos']} hilos de CPU para compilar (automático: {plan['automatico']}). {plan['detalle']}"
+    if plan["trabajos"] > max(plan["tareas_ram"], plan["automatico"]):
+        texto += f" AVISO: con la RAM disponible caben unas {plan['tareas_ram']} tareas a la vez; el equipo puede quedarse sin memoria."
+    return texto
 
 
 def disco_destino(carpeta):
@@ -795,8 +805,9 @@ def compilar_objetos(ui, version, so, clang, obra):
     pendientes = [f for f in fuentes if not os.path.exists(os.path.join(objs, f[:-4] + ".o"))]
     peso = {f: os.path.getsize(os.path.join(src, f)) * (3 if f.startswith("hot_") else 1) for f in fuentes}   # -O2 tarda más
     total, hecho = sum(peso.values()), sum(peso[f] for f in fuentes if f not in pendientes)
-    trabajos, motivo = plan_compilacion()
-    ui.plan(motivo)
+    plan = plan_compilacion()
+    trabajos = plan["trabajos"]
+    ui.plan(plan)
     pr = ui.progreso("compilar", f"Recompilando el juego ({len(fuentes)} ficheros, {trabajos} a la vez)")
     inc = os.path.join(SHARE, "include")
 
@@ -882,8 +893,10 @@ def preparar_texturas(ui, juego, lib):
         if m:
             pr(int(m[1]), int(m[2]), f"{m[1]} de {m[2]} texturas")
 
+    hilos = trabajos_pedidos()
     r, salida = ui.control.ejecutar([programa_juego(lib, "pb3_cache"), "--preparar", os.path.join(juego, "libpayback3.so"),
-                                    os.path.join(juego, "assets"), "--cache", os.path.join(CACHE, "bc7")],
+                                    os.path.join(juego, "assets"), "--cache", os.path.join(CACHE, "bc7"),
+                                    *(["--hilos", str(min(hilos, os.cpu_count() or hilos))] if hilos else [])],
                                    env=dict(os.environ, LD_LIBRARY_PATH=os.path.dirname(lib)), linea=avance)
     if r:
         raise Fallo("La conversión de texturas ha fallado:\n" + "\n".join(salida.splitlines()[-20:]))

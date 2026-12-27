@@ -5,6 +5,9 @@ opcional y conserva la selección hasta extraerla. jugar exige una instalación 
 SIGTERM cancela la preparación. Con PB3_LANZADOR_STDIN=1, cerrar stdin también cancela
 la operación. fin cierra la operación con el estado actual.
 
+plan publica trabajos (los que se usarán), hilos (los del equipo), automatico, tareas_ram
+(las que caben en la RAM libre) y detalle. PB3_TRABAJOS elige trabajos, de 1 a hilos.
+
 config-leer publica configuracion con el esquema, los valores y su revisión.
 config-guardar acepta una línea JSON por stdin con v, revision y cambios (id: valor).
 Publica configuracion al guardar o error con id, seguido de fin.
@@ -77,8 +80,7 @@ def requisitos(motor, ui, ruta=None):
     ram = motor.memoria_mb("MemTotal", 0)
     emitir("requisito", id="ram", ok=True, detalle=f"{ram / 1024:.1f} GiB instalados. Se recomiendan 8 GiB.")
     try:
-        _, motivo = motor.plan_compilacion()
-        ui.plan(motivo)
+        ui.plan(motor.plan_compilacion())
     except motor.Fallo as e:
         emitir("requisito", id="ram", ok=False, detalle=str(e))
 
@@ -117,9 +119,9 @@ def interfaz(motor):
         def info(self, texto):
             self.registro(texto)
 
-        def plan(self, detalle):
-            self.registro(detalle)
-            emitir("plan", detalle=detalle)
+        def plan(self, plan):
+            self.registro(motor.texto_plan(plan))
+            emitir("plan", **plan)
 
     return Protocolo()
 
