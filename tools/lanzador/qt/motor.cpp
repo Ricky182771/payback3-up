@@ -45,6 +45,12 @@ bool valido(const QJsonObject &datos)
         return tipo == "etapa" ||
                (datos.value("hecho").toInteger(-1) >= 0 && datos.value("total").toInteger(-1) >= 0);
     }
+    if (tipo == "plan") {
+        for (const auto *campo : {"trabajos", "hilos", "automatico", "tareas_ram"}) {
+            if (datos.value(QLatin1StringView(campo)).toInt() < 1)
+                return false;
+        }
+    }
     return (tipo == "plan" || tipo == "error") && datos.value("detalle").isString();
 }
 }
@@ -52,7 +58,11 @@ bool valido(const QJsonObject &datos)
 Motor::Motor(ComandoMotor comando, QObject *padre)
     : QObject(padre), comando(std::move(comando))
 {
+#ifdef Q_OS_WIN   // una ventana no tiene stderr que heredar; los fallos quedan en lanzador.log
+    proceso.setStandardErrorFile(QProcess::nullDevice());
+#else
     proceso.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+#endif
     limiteCancelacion.setSingleShot(true);
     limiteCancelacion.setInterval(8000);
     connect(&limiteCancelacion, &QTimer::timeout, &proceso, &QProcess::kill);

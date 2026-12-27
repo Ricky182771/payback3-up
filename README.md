@@ -15,19 +15,35 @@ Payback 3, the Android game, running natively on x86-64 Linux and Windows by rec
 | | |
 |---|---|
 | Game version | **3.0.6** only. Use Google Play to update an earlier installation, then import the APKs again |
-| System | Linux on Fedora 45 with an AMD GPU. Windows x86-64 was tested with 3.0.5 on an NVIDIA GPU using `llvm-mingw`. Windows validation for 3.0.6 is pending |
+| System | Linux on Fedora 45 with an AMD GPU. Windows 11 with integrated AMD Radeon graphics, using the packaged launcher. An earlier build with 3.0.5 was tested on an NVIDIA GPU |
 | Features | Menus, the campaign and its first mission, saving and loading, sound, keyboard and mouse, adjustable interface size |
 | Not available | Online services, ads and purchases: the game believes it is offline |
 | Not tested | The whole campaign, multiplayer, physical gamepads (only simulated input), NVIDIA and Intel GPUs on Linux, other distributions, other GPUs and drivers on Windows |
 
 **Performance:** on a Radeon 610M with 6 GB of RAM it reaches 60 FPS in quiet areas and drops during chases and fights.
 
+## Download for Windows
+
+1. Download `Payback3UP-…-instalar.exe` from [Releases](https://github.com/Ricky182771/payback3-up/releases) and run it. It installs for your user only and does not ask for
+   administrator rights. The `.zip` holds the same files: extract all of them and open `Payback 3 UP.exe`.
+2. Copy the APK files from your own phone. See [Getting the game files](#getting-the-game-files).
+3. Choose them in the window, select **Prepare**, wait, and select **Play**.
+
+You need Windows 10 or 11 (64-bit), a CPU with AVX2 and FMA, and an up-to-date NVIDIA, AMD or Intel driver. Nothing else: the compiler, Python, Qt and every
+library are included. The download has **no game code or assets**. Your PC recompiles the game from your APKs, which takes several minutes the first time.
+
+The files are not signed, so SmartScreen may show "Windows protected your PC". Select **More info** and then **Run anyway** only if you downloaded the file from
+the page above. `SHA256SUMS.txt` lists the checksums. GitHub Actions builds every release from this source
+([workflow](.github/workflows/windows.yml)).
+
+Saved games, settings and caches are in `%LOCALAPPDATA%\payback3-up`. The uninstaller asks before deleting them.
+
 ## How it works
 
-1. **Launcher** (`payback3-up` on Linux; `jugar_windows.bat` / `scripts/jugar_windows.ps1` on Windows): on Linux it checks your APKs, extracts the game library and assets, and runs the steps below; on Windows the launcher starts the game with the already extracted data and shows where the cache and captures are.
+1. **Launcher** (`payback3-up` on Linux, `Payback 3 UP.exe` on Windows): checks your APKs, extracts the game library and assets, and runs the steps below.
 2. **Metadata** (`targets/`): addresses, sizes and hashes that tell the recompiler where each function starts and ends. They contain no game code.
 3. **Recompiler** (`recomp`): decodes the ARM instructions with Capstone and writes equivalent C++.
-4. **clang and lld** (with `llvm-mingw` on Windows): compile that C++ and link it with the runtime into `libpb3.so` on Linux, or into `pb3_m4.exe` on Windows.
+4. **clang and lld** (with `llvm-mingw` on Windows): compile that C++ and link it with the runtime into `libpb3.so` on Linux, or into `pb3_m4.exe` and `pb3_cache.exe` on Windows.
 5. **Runtime**: stands in for Android (JNI, threads, files, audio) and passes Vulkan calls to your driver. On Windows, `runtime/win/` provides a small POSIX layer over WinAPI/UCRT (`mmap`, `dlopen`, `pipe`, `stat`, `readdir`, …), `vulkan.cpp` loads `vulkan-1.dll`, and the looper uses condition variables instead of epoll. The Windows changes do not depend on the game version.
 6. **libbionic**: Android's math functions and part of its C library, built from AOSP source, because glibc's results are slightly different.
 7. **Texture converter** (`pb3_cache`): turns the game's ASTC textures into BC7, which PC graphics cards can read, and caches them.
@@ -56,7 +72,9 @@ The vehicle radio build uses the system `pkg-config` modules. Fedora provides `v
 `opusfile` in `opusfile-devel`, and `taglib` in `taglib-devel`. Install the packages listed above and build with the default
 `pkg-config` search paths.
 
-**Windows:** the `llvm-mingw` toolchain (clang/clang++, lld and UCRT; tested with clang 23.1.8), CMake 4, Ninja, Python 3,
+**Windows, to play:** only the GPU driver. See [Download for Windows](#download-for-windows).
+
+**Windows, to build on Windows itself:** the `llvm-mingw` toolchain (clang/clang++, lld and UCRT; tested with clang 23.1.8), CMake 4, Ninja, Python 3,
 Git Bash and a Vulkan driver providing `vulkan-1.dll`. The third-party libraries are not fetched by `scripts/terceros.sh`
 for Windows: they must be built with the same `llvm-mingw` and placed under `third_party/win/` (ignored by git):
 
@@ -81,9 +99,13 @@ take from the same RAM. Keep about 3 GB of disk space free for the whole process
 ## Getting the game files
 
 Use your own copy, installed from the Play Store. The game is split into several APK files and you need all of them.
-In the Linux launcher, use **Import from phone** to copy and verify the APKs over USB. ADB is optional. Install the
-package named **android-tools** on Fedora or **adb** on Debian and Ubuntu through your package manager.
-The launcher saves verified APKs in its data directory under the XDG data home.
+In the launcher, use **Import from phone** to copy and verify the APKs over USB. It needs ADB:
+
+- **Windows:** the launcher offers to download it from Google the first time (8 MB). If the phone is connected with USB debugging on and is still not found,
+  install the USB driver from the phone's manufacturer.
+- **Linux:** install **android-tools** on Fedora or **adb** on Debian and Ubuntu through your package manager.
+
+The launcher saves verified APKs in its data directory. You can also copy the files yourself, as shown below.
 
 On the phone, enable *Developer options* (tap *Build number* seven times) and *USB debugging*, connect the cable and accept the prompt. Then, on the PC (Git Bash or any shell with `adb`):
 
@@ -120,9 +142,26 @@ cmake --build build-lanzador --parallel 3
 This builds only the window. The port and terminal launcher work without Qt. If the window is built before running
 `scripts/paquete.sh`, that script includes a separate `payback3-up-qt` RPM.
 
-### Building on Windows
+### Building the Windows package on Linux
 
-The Windows port is built directly with CMake and `llvm-mingw` (see
+This is what the [workflow](.github/workflows/windows.yml) runs, on Ubuntu 24.04. The Windows programs are cross-compiled with a pinned `llvm-mingw`:
+
+```sh
+sudo apt install cmake ninja-build librsvg2-bin imagemagick nsis zip unzip
+pip install aqtinstall==3.3.0 capstone==5.0.3      # in a virtual environment
+scripts/terceros.sh
+scripts/windows/dependencias.sh               # llvm-mingw and the static libraries
+scripts/windows/qt.sh                         # Qt for Windows and for this computer
+scripts/windows/compilar.sh
+scripts/windows/paquete.sh                    # build-win-3.0.6/Payback3UP-*-instalar.exe and .zip
+```
+
+`tests/test_paquete_windows.py` tests the package on Windows or Wine with a made-up game of a few functions. Pushing a tag such as `v0.8.4` makes the workflow
+create a draft release.
+
+### Building on Windows itself
+
+For development. The Windows port can also be built directly with CMake and `llvm-mingw` (see
 [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md) for the detailed steps and for regenerating the game code):
 
 ```powershell
@@ -146,6 +185,10 @@ Open **Payback 3 UP** from the applications menu or run `./payback3-up --lanzado
 Choose a local APK, a .apks or .xapk archive, or a folder of split APKs, then select **Prepare**. Use **Cancel** to stop and **Resume**
 to continue from the last completed work, even after reopening the window. Once preparation finishes, select **Play**. Use **View log**
 to read the latest failure log.
+
+**Compiler threads** sets how many files are compiled at once and how many threads convert the textures. **Automatic** picks a value from your CPU and free RAM.
+You can choose any number up to the threads of your CPU, and the window warns you if they may not fit in memory. To change it halfway, select **Cancel**,
+choose another number and select **Resume**: finished work is kept. In the terminal, set `PB3_TRABAJOS`.
 
 The window uses Spanish on Spanish systems and English elsewhere. The **Theme** selector offers **System**, **Light** and **Dark**.
 The engine reports system checks and errors in Spanish. The Fedora package `qt6-qttranslations` also localizes the standard file dialog controls.
@@ -234,9 +277,9 @@ Supported files are MP3, Ogg Vorbis, FLAC, Opus and WAV. M4A and AAC are unsuppo
 present. Otherwise it uses the filename with the extension and any leading track number removed. The port caches durations for future scans and
 reads the music folders in read-only mode. The decoder dependencies and versions are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-### Running on Windows
+### Running a build made on Windows
 
-Double-click `jugar_windows.bat` in the repository root (or run `scripts\jugar_windows.bat` /
+This is for developers. To play, use the [launcher](#download-for-windows). Double-click `jugar_windows.bat` in the repository root (or run `scripts\jugar_windows.bat` /
 `scripts\jugar_windows.ps1`). It starts `build-3.0.6\pb3_m4.exe` with the extracted game data, the recompiled
 library, the BC7 cache, audio enabled and traces off. Options of the PowerShell launcher:
 
@@ -254,11 +297,12 @@ game code generated; see [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md).
 - **"Ese APK es la versión..."** means the APK version differs from 3.0.6. Open Google Play to update an older copy, then copy the APK files again. Newer versions need changes in the port.
 - **"Falta el código del juego para arm64"**: you copied only `base.apk`. Copy every APK.
 - **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
-- **The computer runs out of memory while preparing the game**: close other programs and use fewer jobs, for example `PB3_TRABAJOS=1 ./payback3-up`.
+- **The computer runs out of memory while preparing the game**: close other programs and choose fewer **Compiler threads** in the window, or run `PB3_TRABAJOS=1 ./payback3-up` in the terminal.
 - **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3-up --reconstruir`.
 - **The game closes with an error**: open an issue with the output of `./payback3-up --diagnostico`.
-- **Windows: configuration error about capstone, SDL3, PNG, zstd or Opus**: the libraries under `third_party/win/` are missing or were built with another toolchain; see *Requirements*.
-- **Windows: `test_config.exe` or `test_bc7.exe` exits with `0xC0000135`**: `SDL3.dll` or a dependency DLL is not found. Add the SDL3 `bin` folder and `third_party\win\install\bin` to `PATH`.
+- **Windows: the preparation fails or stops for a long time while compiling**: an antivirus may be checking every file. Select **Resume**: it continues where it stopped.
+- **Windows build: configuration error about capstone, SDL3, PNG, zstd or Opus**: the libraries under `third_party/win/` are missing or were built with another toolchain; see *Requirements*.
+- **Windows build: `test_config.exe` or `test_bc7.exe` exits with `0xC0000135`**: `SDL3.dll` or a dependency DLL is not found. Add the SDL3 `bin` folder and `third_party\win\install\bin` to `PATH`.
 - **Windows: audio has small gaps right after starting**: the 120 ms buffer is still filling; it should be continuous once the cache is warm. If it persists, check the output of `audio.txt` in the output folder.
 - **Windows: the game window does not open or a test seems hung**: install the GPU Vulkan driver (`vulkan-1.dll`) and close the stuck process with `taskkill /PID <pid> /F`. When running `pb3_m4.exe` by hand, make sure `PB3_PAUSE=0`, `PB3_AUDIO=1` and `PB3_STOP` are set as the launcher does.
 

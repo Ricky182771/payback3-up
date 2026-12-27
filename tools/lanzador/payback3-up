@@ -17,7 +17,6 @@ renombran al terminar; la siguiente vez lo que quedó a medias se borra y se reh
 """
 import ctypes
 import errno
-import fcntl
 import hashlib
 import json
 import os
@@ -40,7 +39,14 @@ from functools import cache
 from pathlib import Path
 
 
+ES_WINDOWS = os.name == "nt"
+if not ES_WINDOWS:
+    import fcntl
+
+
 def vigilar_padre(padre):
+    if ES_WINDOWS:   # allí, si la ventana muere, se cierra stdin (protocolo.vigilar_stdin)
+        return
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(1, signal.SIGTERM, 0, 0, 0) != 0:  # PR_SET_PDEATHSIG
         raise OSError(ctypes.get_errno(), "prctl(PR_SET_PDEATHSIG)")
@@ -68,10 +74,15 @@ sys.path.insert(0, os.path.join(SHARE, "py"))
 import apk as apkmod   # noqa: E402  (tools/py/apk.py: lectura del AndroidManifest)
 import configuracion  # noqa: E402
 import meta            # noqa: E402  (tools/py/meta.py: metadatos de recompilación)
+if ES_WINDOWS:
+    import windows     # noqa: E402
 
 HOME = os.path.expanduser("~")
 def xdg(var, defecto):
     ruta = os.environ.get(var, "")
+    if ES_WINDOWS and not os.path.isabs(ruta):
+        # %LOCALAPPDATA%\payback3-up\{datos,cache,config,estado}
+        return os.path.join(windows.base_datos(), {".local/share": "datos", ".local/state": "estado"}.get(defecto, defecto.lstrip(".")))
     return os.path.join(ruta if os.path.isabs(ruta) else os.path.join(HOME, defecto), "payback3")   # sin "-up": ahí están las partidas de siempre
 
 
@@ -82,6 +93,11 @@ PARTIDAS = os.path.join(DATOS, "partidas")
 VERSION_PORT = open(os.path.join(SHARE, "VERSION")).read().strip()
 SO_EN_APK = "lib/arm64-v8a/libpayback3.so"
 MB = 1 << 20
+
+
+def programa(nombre):
+    return os.path.join(LIBEXEC, nombre + (".exe" if ES_WINDOWS else ""))
+
 
 # Espacio que hace falta, medido con la 3.0.4: juego extraído 380 MB, C++ y objetos al compilar 560 MB (se borran),
 # libpb3 90 MB, caché de texturas BC7 340 MB. Con margen.
@@ -139,7 +155,10 @@ class Control:
                 os.makedirs(DATOS, exist_ok=True)
                 self.bloqueo = recursos.enter_context(open(os.path.join(DATOS, ".lanzador.lock"), "a"))
                 try:
-                    fcntl.flock(self.bloqueo, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if ES_WINDOWS:
+                        windows.bloquear(self.bloqueo)
+                    else:
+                        fcntl.flock(self.bloqueo, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise Fallo("Otro lanzador está usando estos datos. Reintenta la operación cuando termine.") from None
             for sig in (signal.SIGINT, signal.SIGTERM):
@@ -152,6 +171,8 @@ class Control:
 
     def ejecutar(self, orden, *, env=None, plazo=None, linea=None):
         self.comprobar()
+        if ES_WINDOWS:
+            return windows.ejecutar(self, orden, env=env, plazo=plazo, linea=linea)
         heredados = (self.bloqueo.fileno(),) if self.bloqueo else ()
         comando = [sys.executable, "-I", os.path.realpath(__file__), "--hijo", str(os.getpid()), *orden]
         limite = time.monotonic() + plazo if plazo else None
@@ -234,8 +255,8 @@ class Interfaz:
         self.control.comprobar()
         self.info(titulo)
 
-    def plan(self, detalle):
-        self.info(detalle)
+    def plan(self, plan):
+        self.info(texto_plan(plan))
 
     def progreso(self, nombre, titulo):
         self.control.comprobar()
@@ -279,6 +300,8 @@ def memoria_disponible_mb():
 
 
 def memoria_mb(campo, defecto):
+    if ES_WINDOWS:
+        return windows.memoria_mb(campo, defecto)
     with open("/proc/meminfo") as f:
         for l in f:
             if l.startswith(campo + ":"):
@@ -286,29 +309,39 @@ def memoria_mb(campo, defecto):
     return defecto
 
 
+def trabajos_pedidos():
+    """Lo que elige el usuario, en la ventana o con PB3_TRABAJOS. None es automático."""
+    pedido = os.environ.get("PB3_TRABAJOS")
+    if not pedido:
+        return None
+    try:
+        if (n := int(pedido)) > 0:
+            return n
+    except ValueError:
+        pass
+    raise Fallo("PB3_TRABAJOS debe ser un número entero mayor que cero.")
+
+
 def plan_compilacion():
-    hilos = len(os.sched_getaffinity(0))
+    """Cuántos ficheros se compilan a la vez. La RAM solo limita el valor automático: si el usuario pide más, se respeta y se avisa."""
+    hilos = (os.cpu_count() or 1) if ES_WINDOWS else len(os.sched_getaffinity(0))
     ram = memoria_mb("MemTotal", 0)
     disponible = memoria_disponible_mb()
-    por_ram = (disponible - 1024) // 600
-    maximo = min(hilos, max(1, por_ram), 3 if ram <= 8192 else hilos)
-    limite = os.environ.get("PB3_TRABAJOS")
-    try:
-        solicitados = int(limite) if limite else maximo
-        if solicitados < 1:
-            raise ValueError
-    except ValueError:
-        raise Fallo("PB3_TRABAJOS debe ser un número entero mayor que cero.") from None
-    trabajos = min(solicitados, maximo)
-    detalle = (f"{trabajos} de {hilos} hilos de CPU para compilar. Hay {disponible} MiB de RAM disponibles. "
-               "El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema.")
-    if por_ram < 1:
-        detalle += " Con la RAM disponible se intentará compilar con una sola tarea."
+    por_ram = max(1, (disponible - 1024) // 600)
+    automatico = min(hilos, por_ram, 3 if ram <= 8192 else hilos)
+    detalle = (f"Hay {disponible} MiB de RAM disponibles. "
+               "El valor automático calcula 600 MiB por tarea y un margen de 1024 MiB para el sistema.")
     if ram <= 8192:
-        detalle += " En equipos de hasta 8 GiB se usan como máximo 3 tareas."
-    if limite:
-        detalle += f" PB3_TRABAJOS solicita {solicitados}."
-    return trabajos, detalle
+        detalle += " En equipos de hasta 8 GiB usa como máximo 3 tareas."
+    return {"trabajos": min(trabajos_pedidos() or automatico, hilos), "hilos": hilos, "automatico": automatico,
+            "tareas_ram": por_ram, "detalle": detalle}
+
+
+def texto_plan(plan):
+    texto = f"{plan['trabajos']} de {plan['hilos']} hilos de CPU para compilar (automático: {plan['automatico']}). {plan['detalle']}"
+    if plan["trabajos"] > max(plan["tareas_ram"], plan["automatico"]):
+        texto += f" AVISO: con la RAM disponible caben unas {plan['tareas_ram']} tareas a la vez; el equipo puede quedarse sin memoria."
+    return texto
 
 
 def disco_destino(carpeta):
@@ -406,6 +439,8 @@ def falta_espacio(discos):
 
 def gpu_vulkan(control=None, *, bc7=False):
     """Dispositivos que enumera el cargador. El juego comprueba compatibilidad con su superficie."""
+    if ES_WINDOWS:
+        return windows.gpus(sys.modules[__name__], control)
     if not shutil.which("vulkaninfo"):
         raise Fallo("Falta vulkaninfo (paquete vulkan-tools): sudo dnf install vulkan-tools")
     orden = ["vulkaninfo", "--text" if bc7 else "--summary"]
@@ -432,6 +467,9 @@ def gpu_vulkan(control=None, *, bc7=False):
 
 def comprobar_dependencias(ui):
     ui.etapa("requisitos", "Comprobando los requisitos para preparar el juego…")
+    if ES_WINDOWS:
+        ui.registro(f"Dispositivos Vulkan: {', '.join(gpu_vulkan(ui.control))}")
+        return
     faltan = [p for p in ("clang++", "ld.lld") if not shutil.which(p)]
     if faltan:
         raise Fallo(f"Faltan programas para recompilar el juego: {', '.join(faltan)}. Instálalos con: sudo dnf install clang lld")
@@ -610,12 +648,12 @@ def extraer(ui, ruta_apk, forzar, tmp_apks, recursos, importacion):
     ui.control.comprobar()
     anterior = final + ".anterior"
     if os.path.exists(final):
-        os.rename(final, anterior)
+        renombrar(final, anterior)
     try:
-        os.rename(tmp, final)
+        renombrar(tmp, final)
     except OSError:
         if os.path.isdir(anterior):
-            os.rename(anterior, final)
+            renombrar(anterior, final)
         raise
     sincronizar_carpeta(os.path.dirname(final))
     shutil.rmtree(anterior, ignore_errors=True)
@@ -633,11 +671,11 @@ def recuperar_extraccion():
             if os.path.isdir(final):
                 shutil.rmtree(anterior)
             else:
-                os.rename(anterior, final)
+                renombrar(anterior, final)
 
 
 # ---------------------------------------------------------------- recompilar
-ORDEN_META = [sys.executable, "-I", "{meta}", "generar", "{datos}", "{so}", "{gen}"]
+ORDEN_META = [sys.executable, "-I", *(["-X", "utf8"] if ES_WINDOWS else []), "{meta}", "generar", "{datos}", "{so}", "{gen}"]
 ORDEN_RECOMP = ["{recomp}", "--hooks={gen}/hooks.tsv", "--hot={gen}/target_hot.txt", "{so}", "{gen}", "emit", "all", "ALL"]
 ORDEN_C = ["{clang}", "-I{inc}", "-O2", "-g", "-DNDEBUG", "-std=gnu++20", "-fPIC", "-ffp-contract=off", "-g0", "-ffile-compilation-dir=.",
            "{opt}", "-mfma", "-fno-strict-aliasing", "-fwrapv", "-Wno-unused-label", "-w"]
@@ -690,6 +728,8 @@ def entradas_enlace(orden):
 
 
 def rutas_recompilacion(version, sha):
+    if ES_WINDOWS:
+        return windows.rutas_recompilacion(sys.modules[__name__], version, sha)
     clang = shutil.which("clang++")
     if not clang:
         raise Fallo("Falta clang++. Instala clang para recompilar el juego.")
@@ -747,7 +787,7 @@ def compilar_objetos(ui, version, so, clang, obra):
     if not os.path.isdir(gen):   # 1. C++ (unos 15 s): entero en gen.tmp y luego se renombra
         ui.etapa("generar", "Generando el C++ del juego a partir de tu .so…")
         opciones = dict(meta=meta.__file__, datos=versiones_admitidas()[version][0], so=so, gen=gen + ".tmp",
-                        recomp=os.path.join(LIBEXEC, "recomp"))
+                        recomp=programa("recomp"))
         r, salida = ui.control.ejecutar([a.format(**opciones) for a in ORDEN_META])
         if r:
             raise Fallo("No se pudieron generar los metadatos del juego:\n" + salida[-1500:])
@@ -757,7 +797,7 @@ def compilar_objetos(ui, version, so, clang, obra):
             raise Fallo("El recompilador ha fallado:\n" + salida[-1500:])
         sincronizar(gen + ".tmp", ui.control)
         ui.control.comprobar()
-        os.rename(gen + ".tmp", gen)
+        renombrar(gen + ".tmp", gen)
         sincronizar_carpeta(obra)
     src = os.path.join(gen, "recomp", "all")
     os.makedirs(objs, exist_ok=True)
@@ -765,20 +805,21 @@ def compilar_objetos(ui, version, so, clang, obra):
     pendientes = [f for f in fuentes if not os.path.exists(os.path.join(objs, f[:-4] + ".o"))]
     peso = {f: os.path.getsize(os.path.join(src, f)) * (3 if f.startswith("hot_") else 1) for f in fuentes}   # -O2 tarda más
     total, hecho = sum(peso.values()), sum(peso[f] for f in fuentes if f not in pendientes)
-    trabajos, motivo = plan_compilacion()
-    ui.plan(motivo)
+    plan = plan_compilacion()
+    trabajos = plan["trabajos"]
+    ui.plan(plan)
     pr = ui.progreso("compilar", f"Recompilando el juego ({len(fuentes)} ficheros, {trabajos} a la vez)")
     inc = os.path.join(SHARE, "include")
 
     def compila(f):
         o = os.path.join(objs, f[:-4] + ".o")
-        orden = [a.format(clang=clang, inc=inc, opt=OPT_HOT if f.startswith("hot_") else OPT_NORMAL) for a in ORDEN_C]
+        orden = [a.format(clang=clang, inc=inc, opt=OPT_HOT if f.startswith("hot_") else OPT_NORMAL) for a in (windows.ORDEN_C if ES_WINDOWS else ORDEN_C)]
         r, salida = ui.control.ejecutar(orden + ["-c", os.path.join(src, f), "-o", o + ".tmp"])
         if r:
             raise Fallo(f"clang no ha podido compilar {f}:\n{salida[-1500:]}")
         sincronizar_fichero(o + ".tmp")
         ui.control.comprobar()
-        os.replace(o + ".tmp", o)   # un .o solo existe si está completo
+        renombrar(o + ".tmp", o)   # un .o solo existe si está completo
         return f
 
     cantidad = len(fuentes) - len(pendientes)
@@ -800,7 +841,7 @@ def compilar_objetos(ui, version, so, clang, obra):
             ui.control.cancelada.set()
             raise
     sincronizar_carpeta(objs)
-    os.rename(objs, objetos)
+    renombrar(objs, objetos)
     sincronizar_carpeta(obra)
     pr.fin("objetos compilados")
     return [str(objetos / (f[:-4] + ".o")) for f in fuentes]
@@ -821,13 +862,15 @@ def recompilar(ui, version, juego, forzar=False):
     comprobar_espacio(CACHE, 90, "enlazar el juego")
     ui.etapa("enlazar", "Enlazando el juego recompilado…")
     os.makedirs(os.path.dirname(lib), exist_ok=True)
-    orden = orden_enlace(clang, lib + ".tmp", objetos, os.path.join(LIB, "libpb3_rt.a"))
-    r, salida = ui.control.ejecutar(orden)
-    if r:
-        raise Fallo("No se ha podido enlazar libpb3.so:\n" + salida[-1500:])
-    sincronizar_fichero(lib + ".tmp")
-    ui.control.comprobar()
-    os.replace(lib + ".tmp", lib)
+    if ES_WINDOWS:
+        windows.enlazar(sys.modules[__name__], ui, clang, lib, objetos)
+    else:
+        r, salida = ui.control.ejecutar(orden_enlace(clang, lib + ".tmp", objetos, os.path.join(LIB, "libpb3_rt.a")))
+        if r:
+            raise Fallo("No se ha podido enlazar libpb3.so:\n" + salida[-1500:])
+        sincronizar_fichero(lib + ".tmp")
+        ui.control.comprobar()
+        os.replace(lib + ".tmp", lib)
     sincronizar_carpeta(os.path.dirname(lib))
     for vigente in (Path(obra), Path(lib).parent):
         for anterior in vigente.parent.iterdir():
@@ -850,8 +893,10 @@ def preparar_texturas(ui, juego, lib):
         if m:
             pr(int(m[1]), int(m[2]), f"{m[1]} de {m[2]} texturas")
 
-    r, salida = ui.control.ejecutar([os.path.join(LIBEXEC, "pb3_cache"), "--preparar", os.path.join(juego, "libpayback3.so"),
-                                    os.path.join(juego, "assets"), "--cache", os.path.join(CACHE, "bc7")],
+    hilos = trabajos_pedidos()
+    r, salida = ui.control.ejecutar([programa_juego(lib, "pb3_cache"), "--preparar", os.path.join(juego, "libpayback3.so"),
+                                    os.path.join(juego, "assets"), "--cache", os.path.join(CACHE, "bc7"),
+                                    *(["--hilos", str(min(hilos, os.cpu_count() or hilos))] if hilos else [])],
                                    env=dict(os.environ, LD_LIBRARY_PATH=os.path.dirname(lib)), linea=avance)
     if r:
         raise Fallo("La conversión de texturas ha fallado:\n" + "\n".join(salida.splitlines()[-20:]))
@@ -860,12 +905,19 @@ def preparar_texturas(ui, juego, lib):
     pr.fin("texturas listas")
 
 
+def programa_juego(lib, nombre):
+    """En Linux los programas del paquete cargan libpb3.so. En Windows cada uno lleva el juego dentro y está en la caché."""
+    return os.path.join(os.path.dirname(lib), nombre + ".exe") if ES_WINDOWS else programa(nombre)
+
+
 def marca_texturas(sha):
     return os.path.join(CACHE, "bc7", ".preparada-" + sha[:16])
 
 
 # ---------------------------------------------------------------- configuración y juego
 def idioma_sistema():
+    if ES_WINDOWS:
+        return windows.idioma()
     for var in ("LC_ALL", "LC_MESSAGES", "LANG"):
         v = os.environ.get(var, "")
         if len(v) >= 5 and v[2] == "_" and v[:2].isalpha() and v[3:5].isalpha():
@@ -899,7 +951,7 @@ def version_toml(nueva=None):
                 raise Fallo("port.toml cambió fuera del lanzador. Vuelve a abrir el juego.")
             # Solo se admite una versión por paquete. El cambio permite migrar un archivo anterior.
             patch = f'[juego]\nversion = "{nueva}"\n'.encode()
-            herramienta = Path(LIBEXEC, "pb3_config")
+            herramienta = Path(programa("pb3_config"))
             nuevo = configuracion.invocar(herramienta, "editar", actual + b"\0" + patch)
 
             def comprobar():
@@ -912,7 +964,8 @@ def version_toml(nueva=None):
 
 def port_toml_inicial(version=None):
     version = version or max(versiones_admitidas(), key=clave_version)
-    return (Path(SHARE, "port.toml").read_bytes().replace(b"@IDIOMA@", idioma_sistema().encode("utf-8"))
+    base = windows.perfil(sys.modules[__name__]) if ES_WINDOWS else Path(SHARE, "port.toml").read_bytes()
+    return (base.replace(b"@IDIOMA@", idioma_sistema().encode("utf-8"))
             .replace(b"@VERSION@", version.encode("utf-8")))
 
 
@@ -947,12 +1000,15 @@ def jugar(ui, version, juego, lib):
         env.setdefault(k, v)   # las del entorno mandan: así se prueba con guiones (PB3_INPUT_PLAY) y otras carpetas
     registro = os.path.join(salida, "stderr.txt")
     ui.etapa("jugar", f"Abriendo Payback 3 UP con Payback 3 {version} (registro: {registro})")
-    orden = [os.path.join(LIBEXEC, "pb3_m4"), os.path.join(juego, "libpayback3.so"), os.path.join(LIB, "libbionic.so"),
+    orden = [programa_juego(lib, "pb3_m4"), os.path.join(juego, "libpayback3.so"), os.path.join(LIB, "libbionic.so"),
              os.path.join(juego, "assets"), salida, os.environ.get("PB3_SEGUNDOS", "100000000")]
     with open(os.path.join(salida, "stdout.txt"), "w") as so, open(registro, "w") as se, ExitStack() as recursos:
         try:
             bloqueo = ui.control.bloqueo
-            p = subprocess.Popen(orden, env=env, stdout=so, stderr=se, pass_fds=(bloqueo.fileno(),) if bloqueo else ())
+            if ES_WINDOWS:   # el motor espera al juego y conserva el bloqueo
+                p = subprocess.Popen(orden, env=env, stdin=subprocess.DEVNULL, stdout=so, stderr=se)
+            else:
+                p = subprocess.Popen(orden, env=env, stdout=so, stderr=se, pass_fds=(bloqueo.fileno(),) if bloqueo else ())
         except OSError as e:
             se.write(f"{e}\n")
             raise FalloJuego(f"No se pudo abrir el juego. {e}", registro) from e
@@ -969,6 +1025,9 @@ def jugar(ui, version, juego, lib):
 
 
 # ---------------------------------------------------------------- utilidades
+renombrar = windows.renombrar if ES_WINDOWS else (lambda origen, destino: Path(origen).rename(destino))
+
+
 def leer_json(ruta):
     try:
         with open(ruta) as f:
@@ -983,16 +1042,20 @@ def escribir_json(ruta, d):
         json.dump(d, f, indent=1)
         f.flush()
         os.fsync(f.fileno())
-    os.replace(ruta + ".tmp", ruta)
+    renombrar(ruta + ".tmp", ruta)
     sincronizar_carpeta(os.path.dirname(ruta))
 
 
 def sincronizar_fichero(ruta):
+    if ES_WINDOWS:
+        return windows.sincronizar_fichero(ruta)
     with open(ruta, "rb") as f:
         os.fsync(f.fileno())
 
 
 def sincronizar_carpeta(carpeta):
+    if ES_WINDOWS:   # NTFS lleva su propio diario; no se puede abrir una carpeta para fsync
+        return
     fd = os.open(carpeta, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)

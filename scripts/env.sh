@@ -15,7 +15,7 @@ export DECOMP="$ANALYSIS/$TARGET/decomp"   # assets descomprimidos con liblzma, 
 export GHIDRA_HOME="${GHIDRA_HOME:-}" NDK="${NDK:-}" PHONE_SERIAL="${PHONE_SERIAL:-}"
 export GHIDRA_PROJ_DIR="$ANALYSIS/$TARGET/ghidra" GHIDRA_PROJ_NAME=pb3
 export GEN="$RECOMP_ROOT/generated/$TARGET" GENC="$RECOMP_ROOT/generated/comun"
-export BUILD="$RECOMP_ROOT/build-$TARGET" BUILDC="$RECOMP_ROOT/build-comun"
+export BUILD="${PB3_BUILD:-$RECOMP_ROOT/build-$TARGET}" BUILDC="$RECOMP_ROOT/build-comun"
 export BIONIC_SO="$BUILDC/bionic/libbionic.so"
 # construye OBJETIVO...: ninja en $BUILD con 3 trabajos. Si va bien, solo la última línea; si falla, el error del compilador.
 construye() {

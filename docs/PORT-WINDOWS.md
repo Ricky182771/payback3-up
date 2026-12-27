@@ -6,7 +6,25 @@ poder repetir el port cuando el repositorio o la versión del juego cambien.
 
 > **Validación anterior, con Payback 3 3.0.5.** Pasaron `test_config`, `test_bc7` y `test_photo`.
 > Se probaron menú, partida, guardado, audio, opciones, radio de usuario, modo Foto, resolución
-> de render y los tres modos de ventana. Queda por repetir estas pruebas en Windows con la 3.0.6.
+> de render y los tres modos de ventana. La 3.0.6 se preparó y se jugó el
+> 27/12/2026 en Windows 11 con gráficos AMD Radeon integrados, desde el paquete para jugadores.
+
+## Paquete para jugadores
+
+El jugador no compila nada a mano: instala `Payback3UP-…-instalar.exe` y elige sus APK. El paquete se arma en Linux, con compilación cruzada
+(`.github/workflows/windows.yml` y `scripts/windows/`), y nunca contiene nada del juego.
+
+- `Payback 3 UP.exe` (Qt) abre `python/python.exe` con el mismo motor que Linux (`motor/bin/payback3-up`). Lo propio de Windows está en `tools/lanzador/windows.py`.
+- `motor/llvm` es llvm-mingw recortado (`scripts/windows/compilador.py`): clang, lld y las cabeceras y bibliotecas que pide el código recompilado. Si `recomp_rt.hpp`
+  o el enlace necesitan algo nuevo, el script lo recoge solo.
+- En Windows el juego se enlaza **dentro** de `pb3_m4.exe` y `pb3_cache.exe`. `scripts/windows/enlace.py` saca de ninja qué objetos y bibliotecas hacen falta y el motor
+  repite el enlace en la PC del usuario. El runtime va con `--whole-archive`: en COFF un símbolo débil no saca su objeto de un `.a`.
+- `scripts/windows/dlls.py` falla si algún programa pide una DLL que ni va en el paquete ni trae Windows.
+- El manifiesto (`runtime/win/pb3.manifest`) pone UTF-8 y rutas largas: así funcionan las carpetas con acentos.
+- Datos en `%LOCALAPPDATA%\payback3-up\{datos,cache,config,estado}`. No es la carpeta de `jugar_windows.bat` (`payback3-win`). Para pasar las partidas hay que copiarlas.
+- `tests/test_paquete_windows.py` prueba el paquete con un juego fabricado. No prueba el juego real ni Vulkan.
+
+Lo que sigue es para compilar en el propio Windows.
 
 ## Validación de la 3.0.5
 

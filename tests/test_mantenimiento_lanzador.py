@@ -38,12 +38,12 @@ if accion == 'mantenimiento-aplicar':
         return original(raiz, destino)
     parche = patch.object(Path, 'rename', renombrar)
 elif accion == 'mantenimiento-restaurar' and fallo in ('antes', 'despues'):
-    original = mantenimiento.intercambiar_linux
+    original = mantenimiento.intercambiar
     def intercambiar(a, b):
         if fallo == 'despues':
             original(a, b)
         cortar()
-    parche = patch.object(mantenimiento, 'intercambiar_linux', intercambiar)
+    parche = patch.object(mantenimiento, 'intercambiar', intercambiar)
 else:
     original = Path.open
     def abrir(ruta, mode='r', *args, **kwargs):

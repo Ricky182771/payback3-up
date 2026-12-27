@@ -16,6 +16,8 @@ import zipfile
 from hashlib import sha256
 from pathlib import Path
 
+from manifiesto_apk import manifest
+
 MOTOR = Path(sys.argv.pop(1)).resolve()
 PAQUETE = "net.apex_designs.pb3"
 LOCAL = "lib/arm64-v8a/libpayback3.so"
@@ -24,12 +26,14 @@ IDIOMA = "split_config.es.apk"
 BINARIO = b"Codigo sintetico para la prueba"
 
 ARRANQUE = """
-import runpy, sys, types
+import os, runpy, sys, types
 motor, direccion = sys.argv[1:]
 sys.argv = [motor]
 modulo = types.SimpleNamespace(**runpy.run_path(motor, run_name='motor_prueba'))
 import importar_adb, protocolo
 importar_adb.SERVIDOR_LOCAL = "\\0" + direccion
+if os.environ["PRUEBA_ADB"] != "autorizar":
+    importar_adb.ESPERAS = {estado: min(n, 0.5) for estado, n in importar_adb.ESPERAS.items()}
 sys.exit(protocolo.iniciar(modulo, "adb-importar", None))
 """
 
@@ -52,7 +56,7 @@ base = "/data/app/~~prueba/net.apex_designs.pb3-prueba/"
 abi = "split_config.arm64_v8a.apk"
 idioma = "split_config.es.apk"
 nombres = ["base.apk", idioma] if caso == "sin-arm64" else ["base.apk", abi, idioma]
-pm = 0
+pm = consultas = 0
 
 def registro(texto):
     with (raiz / "ordenes").open("a") as f:
@@ -102,6 +106,10 @@ with socket.socket(socket.AF_UNIX) as servidor:
                         "emulador": "emulator-5554 device transport_id:7\n",
                         "inalambrico": "192.0.2.1:5555 device transport_id:7\n",
                     }
+                    if caso == "autorizar":   # el usuario tarda en aceptar en el teléfono
+                        consultas += 1
+                        dispositivos[caso] = ("usb-A offline transport_id:7\n" if consultas < 3 else "usb-A unauthorized transport_id:7\n"
+                                              if consultas < 6 else "usb-A device transport_id:7\n")
                     salida = dispositivos.get(caso, "usb-A device usb:1-1 transport_id:7\n")
                     texto(canal, salida.encode())
                     continue
@@ -142,28 +150,6 @@ with socket.socket(socket.AF_UNIX) as servidor:
             except (EOFError, BrokenPipeError, ConnectionResetError):
                 continue
 '''
-
-
-def manifest(atributos):
-    """Un AXML mínimo fabricado para probar lector, nombres de split y versión."""
-    cadenas = []
-    for clave, valor in atributos.items():
-        cadenas.extend((clave, valor))
-    offsets, datos = [], bytearray()
-    for cadena in cadenas:
-        texto = cadena.encode()
-        offsets.append(len(datos))
-        datos += bytes([len(texto), len(texto)]) + texto + b"\0"
-    inicio = 28 + 4 * len(cadenas)
-    tabla = struct.pack("<HHIIIIII", 1, 28, inicio + len(datos), len(cadenas), 0, 0x100, inicio, 0)
-    tabla += struct.pack("<" + "I" * len(cadenas), *offsets) + datos
-    count = len(atributos)
-    elemento = struct.pack("<HHIII", 0x102, 16, 36 + 20 * count, 1, 0xffffffff)
-    elemento += struct.pack("<IIHHHHHH", 0xffffffff, 0, 20, 20, count, 0, 0, 0)
-    for i in range(count):
-        elemento += struct.pack("<IIIII", 0xffffffff, i * 2, i * 2 + 1, 0x03000008, i * 2 + 1)
-    payload = tabla + elemento
-    return struct.pack("<HHI", 3, 8, 8 + len(payload)) + payload
 
 
 class AdbLanzador(unittest.TestCase):
@@ -247,6 +233,12 @@ class AdbLanzador(unittest.TestCase):
                                                                               "RECV " + IDIOMA])
         self.assertEqual(self.ordenes().count("shell,v2,raw:pm path " + PAQUETE), 2)
         self.socket_cerrado()
+
+    def test_espera_la_autorizacion(self):
+        with self.iniciar("autorizar") as p:
+            mensajes = self.terminar(p)
+        self.assertEqual(mensajes[-1]["codigo"], 0)
+        self.assertEqual([m["id"] for m in mensajes if m["tipo"] == "etapa"][:3], ["adb-detectar", "adb-autorizar", "adb-copiar"])
 
     def test_todos_los_errores(self):
         for caso, codigo in (("sin-telefono", "sin_telefono"), ("sin-autorizar", "sin_autorizar"),

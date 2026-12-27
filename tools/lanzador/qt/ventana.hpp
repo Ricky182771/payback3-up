@@ -32,6 +32,7 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent *evento) override;
+    bool eventFilter(QObject *objeto, QEvent *evento) override;
 
 private:
     enum class EstadoRequisito { Pendiente, Listo, Aviso, Falta };
@@ -52,6 +53,7 @@ private:
     void retraducir();
     void limpiarAvisos();
     void actualizarRequisitos();
+    void actualizarHilos();
     void actualizar();
     void elegir(bool carpeta);
     void activar();
@@ -60,6 +62,7 @@ private:
     void finalizar(Motor::Salida salida, const QString &detalle);
     void cancelar();
     void abrirRegistro();
+    void ofrecerAdb();
 
     const ComandoMotor comando;
     Motor motor;
@@ -77,7 +80,8 @@ private:
     Fallo fallo = Fallo::Ninguno;
     QString mensajeMotor;
     QString idError;
-    QString planMotor;
+    QJsonObject planMotor;
+    int trabajos = 0;
     QString registro;
     QString registroJuego;
     std::optional<int> codigoJuego;
@@ -104,7 +108,9 @@ private:
     QPushButton *abrirCarpetaRegistro;
     QLabel *nota;
     QGroupBox *grupoRequisitos;
-    QLabel *plan;
+    QComboBox *hilos;
+    QLabel *etiquetaHilos;
+    QLabel *avisoHilos;
     QLabel *calculo;
     QToolButton *detallesPlan;
     QLabel *impedimento;

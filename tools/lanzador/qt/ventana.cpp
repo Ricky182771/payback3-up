@@ -21,6 +21,7 @@
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -30,6 +31,7 @@
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QStyle>
+#include <QThread>
 #include <QToolButton>
 #include <QUrl>
 #include <QtConcurrentRun>
@@ -51,6 +53,12 @@ constexpr struct {
 QSettings ajustesLanzador()
 {
     return QSettings(QSettings::IniFormat, QSettings::UserScope, "payback3", "lanzador-qt");
+}
+
+// adb-instalar baja ADB y sigue con la importación.
+bool esImportacion(const QString &accion)
+{
+    return accion == "adb-importar" || accion == "adb-instalar";
 }
 
 QToolButton *desplegable(const QString &nombre, QWidget *contenido)
@@ -265,13 +273,34 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
         requisitos.insert(id, {nombre, icono, detalle});
     }
     tabla->setColumnStretch(2, 1);
-    plan = etiqueta();
-    plan->setObjectName("plan");
+    hilos = new QComboBox;
+    hilos->setObjectName("hilos");
+    hilos->setFocusPolicy(Qt::StrongFocus);
+    hilos->installEventFilter(this);   // la rueda desplaza el panel; no cambia el valor al pasar por encima
+    etiquetaHilos = etiqueta();
+    etiquetaHilos->setWordWrap(false);
+    etiquetaHilos->setBuddy(hilos);
+    trabajos = qMax(0, qEnvironmentVariableIntValue("PB3_TRABAJOS"));   // si se abre con PB3_TRABAJOS, manda en esta sesión
+    if (!trabajos)
+        trabajos = qMax(0, ajustesLanzador().value("hilos", 0).toInt());
+    connect(hilos, &QComboBox::activated, this, [this](int opcion) {
+        trabajos = opcion;   // 0 es automático
+        ajustesLanzador().setValue("hilos", trabajos);
+        actualizarHilos();
+    });
+    auto *filaHilos = new QHBoxLayout;
+    filaHilos->setSpacing(10);
+    filaHilos->addWidget(etiquetaHilos);
+    filaHilos->addWidget(hilos);
+    filaHilos->addStretch();
+    avisoHilos = etiqueta();
+    avisoHilos->setObjectName("avisoHilos");
     calculo = etiqueta();
     calculo->setObjectName("calculo");
     detallesPlan = desplegable("detallesPlan", calculo);
     tabla->setRowMinimumHeight(fila++, 4);
-    tabla->addWidget(plan, fila++, 0, 1, 3);
+    tabla->addLayout(filaHilos, fila++, 0, 1, 3);
+    tabla->addWidget(avisoHilos, fila++, 0, 1, 3);
     tabla->addWidget(detallesPlan, fila++, 0, 1, 3, Qt::AlignLeft);
     tabla->addWidget(calculo, fila++, 0, 1, 3);
     comprobar = new QPushButton;
@@ -376,7 +405,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     marco->addStretch(0);
 
     QWidget *ordenTab[] = {tema, idioma, seleccion, archivo, carpeta, telefono, cambiarApk, error, detallesFallo, datosFallo,
-                          abrirCarpetaRegistro, detallesPlan, comprobar, configuracion, mantenimiento, verRegistro, detener, principal};
+                          abrirCarpetaRegistro, hilos, detallesPlan, comprobar, configuracion, mantenimiento, verRegistro, detener, principal};
     for (size_t i = 1; i < std::size(ordenTab); ++i)
         setTabOrder(ordenTab[i - 1], ordenTab[i]);
 
@@ -431,6 +460,7 @@ void Ventana::retraducir()
     detallesFallo->setText(texto("Detalles", "Details"));
     detallesFallo->setAccessibleName(texto("Detalles del cierre del juego", "Game exit details"));
     abrirCarpetaRegistro->setText(texto("Abrir carpeta del registro", "Open log folder"));
+    etiquetaHilos->setText(texto("&Hilos para compilar:", "Compiler &threads:"));
     comprobar->setText(texto("Volver a &comprobar", "&Check again"));
     verRegistro->setText(texto("Ver re&gistro", "View &log"));
     detener->setText(texto("Ca&ncelar", "Ca&ncel"));
@@ -467,6 +497,13 @@ void Ventana::actualizarRequisitos()
         if (!espanol) {
             dato.replace("x86-64 con AVX2 y FMA.", "x86-64 with AVX2 and FMA.")
                 .replace("clang y lld disponibles.", "clang and lld are available.")
+                .replace("Compilador incluido.", "Compiler included.")
+                .replace("La instalación está incompleta. Vuelve a instalar Payback 3 UP.",
+                         "The installation is incomplete. Reinstall Payback 3 UP.")
+                .replace("Vulkan no funciona en esta PC. Instala o actualiza el controlador de tu GPU desde la página de NVIDIA, AMD o Intel.",
+                         "Vulkan does not work on this PC. Install or update your GPU driver from the NVIDIA, AMD or Intel website.")
+                .replace("Vulkan no encontró una GPU de hardware con compresión BC7. Actualiza el controlador de tu GPU.",
+                         "Vulkan found no hardware GPU with BC7 compression. Update your GPU driver.")
                 .replace("La instalación del port está incompleta. Vuelve a construirlo o reinstala el paquete.",
                          "The port installation is incomplete. Rebuild it or reinstall the package.")
                 .replace("BC7 disponible.", "BC7 available.")
@@ -493,36 +530,58 @@ void Ventana::actualizarRequisitos()
         campo.detalle->setAccessibleName(campo.nombre->text() + ": " + campo.detalle->text());
     }
 
-    // El protocolo v1 envía el plan como texto. Conserva el original si no coincide con el formato conocido.
-    static const QRegularExpression formato(R"(^(\d+) de (\d+) hilos de CPU para compilar\. ?)");
-    const auto hilos = formato.match(planMotor);
-    const bool conocido = hilos.hasMatch();
-    const auto resumen = conocido
-        ? texto("Se usarán %1 de %2 hilos para compilar", "%1 of %2 threads will be used to compile")
-              .arg(hilos.captured(1), hilos.captured(2))
-        : QString();
-    plan->setText(resumen);
-    plan->setVisible(conocido);
-    detallesPlan->setVisible(!planMotor.isEmpty());
-    auto calculoOriginal = conocido ? planMotor.mid(hilos.capturedEnd()) : planMotor;
-    if (!espanol && conocido) {
-        calculoOriginal.replace("Hay ", "There are ")
+    actualizarHilos();
+    auto detallePlan = planMotor.value("detalle").toString();
+    detallesPlan->setVisible(!detallePlan.isEmpty());
+    if (!espanol) {
+        detallePlan.replace("Hay ", "There are ")
             .replace("MiB de RAM disponibles.", "MiB of RAM available.")
-            .replace("El cálculo usa 600 MiB por tarea y un margen de 1024 MiB para el sistema.",
-                     "The calculation uses 600 MiB per job and reserves 1024 MiB for the system.")
-            .replace("Con la RAM disponible se intentará compilar con una sola tarea.",
-                     "Given the available RAM, compilation will try to use a single job.")
-            .replace("En equipos de hasta 8 GiB se usan como máximo 3 tareas.",
-                     "Systems with up to 8 GiB use at most 3 jobs.")
-            .replace("PB3_TRABAJOS solicita ", "PB3_TRABAJOS requests ");
+            .replace("El valor automático calcula 600 MiB por tarea y un margen de 1024 MiB para el sistema.",
+                     "The automatic value allows 600 MiB per job and reserves 1024 MiB for the system.")
+            .replace("En equipos de hasta 8 GiB usa como máximo 3 tareas.",
+                     "On systems with up to 8 GiB it uses at most 3 jobs.");
     }
-    calculo->setText(calculoOriginal);
-    calculo->setVisible(!planMotor.isEmpty() && detallesPlan->isChecked());
+    calculo->setText(detallePlan);
+    calculo->setVisible(!detallePlan.isEmpty() && detallesPlan->isChecked());
+}
+
+void Ventana::actualizarHilos()
+{
+    // El motor manda: cuenta los hilos que puede usar. Hasta que contesta, los que ve Qt.
+    const int total = planMotor.value("hilos").toInt(qMax(QThread::idealThreadCount(), 1));
+    const int automatico = planMotor.value("automatico").toInt();
+    const int elegidos = qMin(trabajos, total);
+    if (trabajos)
+        qputenv("PB3_TRABAJOS", QByteArray::number(trabajos));   // lo heredan todas las operaciones, también Mantenimiento
+    else
+        qunsetenv("PB3_TRABAJOS");
+
+    hilos->clear();
+    hilos->addItem(automatico ? texto("Automático (%1 de %2)", "Automatic (%1 of %2)").arg(automatico).arg(total)
+                              : texto("Automático", "Automatic"));
+    for (int n = 1; n <= total; ++n)
+        hilos->addItem(n == total ? texto("%1 (todos)", "%1 (all)").arg(n) : QString::number(n));
+    hilos->setCurrentIndex(elegidos);
+
+    const int caben = qMax(planMotor.value("tareas_ram").toInt(), automatico);
+    avisoHilos->setText(texto("Con la RAM libre caben unas %1 tareas a la vez. Con %2, el equipo puede ponerse muy lento o quedarse sin memoria.",
+                              "The free RAM fits about %1 jobs at once. With %2, the computer may become very slow or run out of memory.")
+                            .arg(caben).arg(elegidos));
+    avisoHilos->setVisible(caben && elegidos > caben);
+}
+
+bool Ventana::eventFilter(QObject *objeto, QEvent *evento)
+{
+    if (objeto == hilos && evento->type() == QEvent::Wheel) {
+        evento->ignore();
+        return true;
+    }
+    return QWidget::eventFilter(objeto, evento);
 }
 
 QString Ventana::textoActividad() const
 {
-    if (cancelando && accion == "adb-importar")
+    if (cancelando && esImportacion(accion))
         return texto("Eliminando la copia temporal…", "Discarding the temporary copy…");
     if (cancelando)
         return texto("Guardando las etapas terminadas…", "Keeping the completed steps…");
@@ -545,6 +604,8 @@ QString Ventana::textoActividad() const
         {"texturas", texto("Convirtiendo texturas a BC7…", "Converting textures to BC7…")},
         {"jugar", texto("Abriendo el juego…", "Starting the game…")},
         {"adb-detectar", texto("Buscando el teléfono con ADB…", "Looking for the phone with ADB…")},
+        {"adb-descargar", texto("Descargando ADB de Google…", "Downloading ADB from Google…")},
+        {"adb-autorizar", texto("Desbloquea el teléfono y acepta la depuración USB…", "Unlock your phone and allow USB debugging…")},
         {"adb-copiar", texto("Copiando y verificando los APK del teléfono…", "Copying and verifying the phone APKs…")},
     };
     return etapas.value(actividad.value("id").toString(), detalleMotor);
@@ -568,7 +629,13 @@ QString Ventana::textoError() const
         if (!espanol && idError.startsWith("adb_")) {
             static const QHash<QString, QString> mensajes{
                 {"adb_sin_adb", "Install ADB for USB import. The package is android-tools on Fedora or adb on Debian and Ubuntu."},
+                {"adb_descargable", "USB import needs ADB, a free tool from Google."},
+                {"adb_descarga", "Could not download ADB from Google. Check your connection and try again."},
+#ifdef Q_OS_WIN
+                {"adb_sin_telefono", "Connect your phone by USB and enable USB debugging. If you already did, install the phone maker's USB driver."},
+#else
                 {"adb_sin_telefono", "Connect your phone by USB and enable USB debugging."},
+#endif
                 {"adb_varios", "Multiple ADB devices are connected. Leave only the phone you want to use connected."},
                 {"adb_sin_autorizar", "Unlock your phone and approve the USB debugging request."},
                 {"adb_no_disponible", "ADB found a device that is unavailable. Check the connection and USB permissions."},
@@ -603,7 +670,7 @@ void Ventana::actualizar()
     const auto ruta = rutaNueva.isEmpty() ? estado.value("ruta").toString() : rutaNueva;
     const bool reposo = accion.isEmpty();
     const bool preparando = accion == "preparar";
-    const bool importando = accion == "adb-importar";
+    const bool importando = esImportacion(accion);
     const bool operacionCancelable = preparando || importando;
     const bool lista = fase == "lista" && rutaNueva.isEmpty();
     const bool continuar = fase == "pendiente" && rutaNueva.isEmpty();
@@ -679,6 +746,7 @@ void Ventana::actualizar()
     configuracion->setEnabled(reposo);
     mantenimiento->setEnabled(reposo);
     comprobar->setEnabled(reposo);
+    hilos->setEnabled(reposo);
     avance->setVisible(operacionCancelable);
     detener->setVisible(operacionCancelable);
     detener->setEnabled(operacionCancelable && !cancelando);
@@ -775,13 +843,13 @@ void Ventana::iniciar(const QString &operacion, const QString &ruta)
             campo.estado = EstadoRequisito::Pendiente;
             campo.dato.clear();
         }
-        planMotor.clear();
+        planMotor = {};
         faltantesDisco = {};
         actualizarRequisitos();
     }
     avance->setRange(0, 0);
     actualizar();
-    if (accion == "preparar" || accion == "adb-importar") {
+    if (accion == "preparar" || esImportacion(accion)) {
         detener->setFocus();
         scroll->ensureWidgetVisible(titulo, 0, 0);
     }
@@ -826,7 +894,7 @@ void Ventana::recibir(const QJsonObject &datos)
             actualizarRequisitos();
         }
     } else if (tipo == "plan") {
-        planMotor = textoMotor;
+        planMotor = datos;
         actualizarRequisitos();
     } else if (tipo == "etapa") {
         if (id == "verificar" && !rutaNueva.isEmpty())
@@ -877,7 +945,7 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         } else if (salida == Motor::Salida::Interrumpida && mensajeMotor.isEmpty()) {
             fallo = Fallo::Interrupcion;
         } else if (salida == Motor::Salida::Normal && pedido && resultado == 130) {
-            importacionCancelada = operacion == "adb-importar";
+            importacionCancelada = esImportacion(operacion);
             cancelada = !importacionCancelada;
         } else if (salida == Motor::Salida::Normal && resultado != 0 && mensajeMotor.isEmpty()) {
             fallo = Fallo::Operacion;
@@ -888,12 +956,12 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         comprobado = salida == Motor::Salida::Normal && resultado == 0;
         actualizarRequisitos();
     }
-    if (operacion == "adb-importar" && salida == Motor::Salida::Normal && resultado == 0) {
+    if (esImportacion(operacion) && salida == Motor::Salida::Normal && resultado == 0) {
         rutaNueva.clear();
         arrancar();
         return;
     }
-    if ((operacion == "preparar" || operacion == "jugar" || operacion == "adb-importar") &&
+    if ((operacion == "preparar" || operacion == "jugar" || esImportacion(operacion)) &&
         (salida == Motor::Salida::Protocolo || salida == Motor::Salida::Interrumpida)) {
         iniciar("estado");
         return;
@@ -903,6 +971,28 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         principal->setFocus();
     else if (archivo->isVisible() && archivo->isEnabled())
         archivo->setFocus();
+    if (operacion == "adb-importar" && idError == "adb_descargable")
+        ofrecerAdb();
+}
+
+void Ventana::ofrecerAdb()
+{
+    auto *dialogo = new QMessageBox(QMessageBox::Question, texto("Importar del teléfono", "Import from phone"),
+        texto("Para copiar el juego por USB hace falta ADB, una herramienta gratuita de Google. ¿Descargarla ahora? Son 8 MB.",
+              "Copying the game over USB needs ADB, a free tool from Google. Download it now? It is 8 MB."),
+        QMessageBox::Cancel, this);
+    dialogo->setObjectName("ofrecerAdb");
+    dialogo->setAttribute(Qt::WA_DeleteOnClose);
+    dialogo->setTextFormat(Qt::RichText);
+    dialogo->setInformativeText(texto(
+        "Se baja de dl.google.com. Al descargarla aceptas la <a href=\"%1\">licencia del SDK de Android</a>.",
+        "It comes from dl.google.com. By downloading it you accept the <a href=\"%1\">Android SDK license</a>.")
+            .arg("https://developer.android.com/studio/terms"));
+    auto *descargar = dialogo->addButton(texto("&Descargar", "&Download"), QMessageBox::AcceptRole);
+    dialogo->button(QMessageBox::Cancel)->setText(texto("Cancelar", "Cancel"));
+    dialogo->setDefaultButton(descargar);
+    connect(descargar, &QPushButton::clicked, this, [this] { iniciar("adb-instalar"); });
+    dialogo->open();
 }
 
 void Ventana::cancelar()

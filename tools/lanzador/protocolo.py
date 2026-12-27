@@ -5,6 +5,12 @@ opcional y conserva la selección hasta extraerla. jugar exige una instalación 
 SIGTERM cancela la preparación. Con PB3_LANZADOR_STDIN=1, cerrar stdin también cancela
 la operación. fin cierra la operación con el estado actual.
 
+adb-importar copia los APK del teléfono. En Windows, si falta ADB, termina con el error
+adb_descargable; adb-instalar lo baja de Google y después importa.
+
+plan publica trabajos (los que se usarán), hilos (los del equipo), automatico, tareas_ram
+(las que caben en la RAM libre) y detalle. PB3_TRABAJOS elige trabajos, de 1 a hilos.
+
 config-leer publica configuracion con el esquema, los valores y su revisión.
 config-guardar acepta una línea JSON por stdin con v, revision y cambios (id: valor).
 Publica configuracion al guardar o error con id, seguido de fin.
@@ -42,7 +48,10 @@ def estado(motor):
 
 
 def requisitos(motor, ui, ruta=None):
-    if os.uname().machine != "x86_64":
+    if os.name == "nt":
+        import windows
+        cpu = windows.cpu_compatible(motor)
+    elif os.uname().machine != "x86_64":
         cpu = False
     else:
         with open("/proc/cpuinfo") as f:
@@ -51,8 +60,10 @@ def requisitos(motor, ui, ruta=None):
     emitir("requisito", id="cpu", ok=cpu,
            detalle="x86-64 con AVX2 y FMA." if cpu else "Procesador no compatible. Se requiere x86-64 con AVX2 y FMA.")
 
-    faltan = [p for p in ("clang++", "ld.lld") if not shutil.which(p)]
-    if faltan:
+    if os.name == "nt":
+        faltan = [r for r in (windows.compilador(motor.PREFIX), *(motor.programa(p) for p in ("recomp", "pb3_config"))) if not os.path.isfile(r)]
+        detalle = ("La instalación está incompleta. Vuelve a instalar Payback 3 UP." if faltan else "Compilador incluido.")
+    elif faltan := [p for p in ("clang++", "ld.lld") if not shutil.which(p)]:
         detalle = f"Falta {', '.join(faltan)}. En Fedora, instala clang y lld."
     elif any(not os.access(os.path.join(motor.LIBEXEC, p), os.X_OK) for p in ("recomp", "pb3_cache", "pb3_m4")):
         faltan = ["port"]
@@ -72,8 +83,7 @@ def requisitos(motor, ui, ruta=None):
     ram = motor.memoria_mb("MemTotal", 0)
     emitir("requisito", id="ram", ok=True, detalle=f"{ram / 1024:.1f} GiB instalados. Se recomiendan 8 GiB.")
     try:
-        _, motivo = motor.plan_compilacion()
-        ui.plan(motivo)
+        ui.plan(motor.plan_compilacion())
     except motor.Fallo as e:
         emitir("requisito", id="ram", ok=False, detalle=str(e))
 
@@ -112,9 +122,9 @@ def interfaz(motor):
         def info(self, texto):
             self.registro(texto)
 
-        def plan(self, detalle):
-            self.registro(detalle)
-            emitir("plan", detalle=detalle)
+        def plan(self, plan):
+            self.registro(motor.texto_plan(plan))
+            emitir("plan", **plan)
 
     return Protocolo()
 
@@ -262,7 +272,7 @@ MANTENIMIENTO = ("mantenimiento-listar", "mantenimiento-carpeta", "mantenimiento
 ACCESOS = ("accesos-estado", "accesos-crear", "accesos-quitar")
 CON_PETICION = ("mantenimiento-carpeta", "mantenimiento-restaurar", "mantenimiento-plan", "mantenimiento-aplicar",
                 "accesos-crear", "accesos-quitar")
-GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS, "adb-importar")
+GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS, "adb-importar", "adb-instalar")
 
 
 def ejecutar(motor, ui, accion, ruta, pedido):
@@ -277,8 +287,10 @@ def ejecutar(motor, ui, accion, ruta, pedido):
     elif accion in ACCESOS:
         import accesos
         emitir("accesos", **accesos.gestionar(motor, accion, pedido.get("destino", "")))
-    elif accion == "adb-importar":
+    elif accion in ("adb-importar", "adb-instalar"):
         import importar_adb
+        if accion == "adb-instalar" and not importar_adb.buscar_adb(motor):
+            importar_adb.instalar(motor, ui)
         importar_adb.importar(motor, ui)
     elif accion == "requisitos":
         emitir("estado", **estado(motor))

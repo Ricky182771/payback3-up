@@ -78,12 +78,15 @@ With your own copy of the game:
   input, BC7 cache and package audit. It also needs Ghidra 12.1.4, the NDK (`GHIDRA_HOME`, `NDK`), `python3-unicorn` and about an hour.
 - `docs/PRUEBA_MANUAL.md` lists what no script can check.
 
+- `tests/test_paquete_windows.py` tests the Windows package on Windows or Wine. The workflow in `.github/workflows/windows.yml` runs it. **Never give that workflow
+  game files**, not even as a secret.
+
 A change to the translator needs the instruction fuzzer (step 4 of `reproduce.sh`). Say in the pull request which tests you ran and which you could not run.
 
 ## Linux-specific code
 
-The Windows port replaces most of this with `_WIN32` branches and `runtime/win/` (`docs/PORT-WINDOWS.md`). The launcher, the RPM and most scripts are
-still Linux-only, and help with them is welcome. If you change one of these files, check both sides:
+The Windows port replaces most of this with `_WIN32` branches and `runtime/win/` (`docs/PORT-WINDOWS.md`). The launcher runs on both
+(`tools/lanzador/windows.py`); the RPM and most scripts are Linux-only. If you change one of these files, check both sides:
 
 | Where | What it depends on |
 |---|---|
@@ -95,11 +98,11 @@ still Linux-only, and help with them is welcome. If you change one of these file
 | `runtime/recomp_rt.hpp` | `__int128`, Clang vector and `musttail` extensions, System V calling convention: use Clang, not MSVC |
 | `tools/common/elf_image.hpp` | `<elf.h>` from glibc |
 | `tools/bc7/bc7cache.cpp` | `fsync` of folders and atomic `rename` |
-| `tools/lanzador/payback3-up` | XDG folders, `/proc/meminfo`, linking a `.so` with lld |
+| `tools/lanzador/payback3-up` | XDG folders, `/proc/meminfo`, linking a `.so` with lld; the Windows side is in `windows.py` |
 | `scripts/` | Bash, GNU tools and sysfs |
 
-SDL3 already covers the window, input and audio. Linux has only been tested on Fedora with an AMD GPU, and Windows only on one NVIDIA GPU with
-3.0.5, so reports from other systems and GPUs are useful too.
+SDL3 already covers the window, input and audio. Linux has only been tested on Fedora with an AMD GPU, and Windows only on one
+NVIDIA GPU (3.0.5) and one integrated AMD GPU (3.0.6), so reports from other systems and GPUs are useful too.
 
 ## Pull requests
 

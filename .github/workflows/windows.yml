@@ -1,0 +1,101 @@
+# Arma el lanzador para Windows (instalador y .zip) y lo prueba en Windows. Aquí no entra nada del juego: ni APK, ni código, ni secretos.
+# Con una etiqueta vX.Y.Z crea además un borrador de Release; publicarlo es a mano.
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  armar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nada del juego en git
+        run: scripts/check-clean.sh
+      - name: Herramientas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cmake ninja-build librsvg2-bin imagemagick nsis zip unzip
+          python3 -m venv "$HOME/venv"
+          "$HOME/venv/bin/pip" install -q aqtinstall==3.3.0 capstone==5.0.3
+          echo "$HOME/venv/bin" >> "$GITHUB_PATH"
+      - name: Caché de terceros
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: third_party
+          key: terceros-${{ hashFiles('scripts/terceros.sh', 'scripts/env.sh', 'scripts/windows/*') }}
+      - run: scripts/terceros.sh
+      - run: scripts/windows/dependencias.sh
+      - run: scripts/windows/qt.sh
+      - run: scripts/windows/compilar.sh
+      - run: scripts/windows/paquete.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Payback3UP-windows
+          path: build-win-*/Payback3UP-*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  probar:
+    needs: armar
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Payback3UP-windows
+          path: paquete-ci
+      - name: Instalar
+        shell: pwsh
+        run: |
+          $i = Get-ChildItem paquete-ci -Recurse -Filter *-instalar.exe
+          $p = Start-Process $i.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode) { throw "el instalador terminó con $($p.ExitCode)" }
+          "INST=$env:LOCALAPPDATA\Programs\Payback 3 UP" >> $env:GITHUB_ENV
+      - name: Probar lo instalado, sin herramientas en el PATH
+        shell: pwsh
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$env:INST\python\python.exe" -I -X utf8 tests\test_paquete_windows.py "$env:INST"
+          exit $LASTEXITCODE
+      - name: Desinstalar
+        shell: pwsh
+        run: |
+          Start-Process "$env:INST\Desinstalar.exe" -ArgumentList '/S' -Wait
+          foreach ($n in 1..30) { if (-not (Test-Path $env:INST)) { exit 0 }; Start-Sleep 1 }
+          Get-ChildItem $env:INST; throw 'quedaron archivos después de desinstalar'
+
+  borrador:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: probar
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Payback3UP-windows
+          path: paquete-ci
+      - name: Borrador de Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir salida; find paquete-ci -type f -name 'Payback3UP-*' -exec mv {} salida/ \;
+          cd salida; ls Payback3UP-"${GITHUB_REF_NAME#v}"-*-instalar.exe   # la etiqueta tiene que ser la versión del paquete
+          sha256sum Payback3UP-* > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes ./*

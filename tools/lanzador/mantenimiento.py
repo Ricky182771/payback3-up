@@ -15,6 +15,10 @@ from pathlib import Path
 
 import configuracion
 
+ES_WINDOWS = os.name == "nt"
+if ES_WINDOWS:
+    import windows
+
 
 ID_RESPALDO = re.compile(r"\d{8}-\d{6}-[0-9a-f]{12}")
 GRUPOS = {
@@ -25,6 +29,8 @@ GRUPOS = {
 
 def carpeta_usuario(motor, nombre, defecto):
     """Lee la configuración de xdg-user-dirs sin ejecutar el contenido del archivo."""
+    if ES_WINDOWS:
+        return Path(windows.imagenes() if nombre == "PICTURES" and windows.imagenes() else Path(motor.HOME, defecto))
     try:
         config = Path(motor.CONFIG).parent / "user-dirs.dirs"
         for linea in config.read_text(encoding="utf-8").splitlines():
@@ -103,7 +109,7 @@ def borrar_cache(motor, control, entradas):
             apartada = ruta
         else:
             apartada = ruta.with_name(f".{ruta.name}.limpieza")
-            ruta.rename(apartada)
+            motor.renombrar(ruta, apartada)
         motor.sincronizar_carpeta(ruta.parent)
         if apartada.is_dir():
             shutil.rmtree(apartada)
@@ -113,6 +119,8 @@ def borrar_cache(motor, control, entradas):
 
 def verificar_rutas_partidas(motor):
     raiz = Path(motor.PARTIDAS)
+    if ES_WINDOWS:
+        windows.recuperar_intercambio(raiz)
     repositorio = respaldos(motor)
     config = Path(os.environ.get("PB3_CONFIG") or motor.PORT_TOML)
     if (any(os.environ.get(var) for var in ("PB3_DATA", "PB3_EXT")) or
@@ -196,7 +204,7 @@ def respaldar(motor, control):
                             {"formato": 1, "id": nombre, "fecha": fecha.isoformat(), "archivos": originales})
         motor.sincronizar(tmp, control)
         control.comprobar()
-        tmp.rename(destino / nombre)
+        motor.renombrar(tmp, destino / nombre)
         motor.sincronizar_carpeta(destino)
     finally:
         limpiar_temporal(tmp)
@@ -226,7 +234,9 @@ def listar_respaldos(motor):
             if (d := manifiesto(motor, r.name))]
 
 
-def intercambiar_linux(a, b):
+def intercambiar(a, b):
+    if ES_WINDOWS:
+        return windows.intercambiar(a, b)
     # POSIX rename no puede reemplazar un directorio lleno. En Linux se publica
     # la partida con renameat2, en el mismo sistema de archivos.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -266,9 +276,9 @@ def restaurar(motor, control, nombre):
         motor.sincronizar(tmp, control)
         control.comprobar()
         if raiz.exists():
-            intercambiar_linux(raiz, tmp)
+            intercambiar(raiz, tmp)
         else:
-            tmp.rename(raiz)
+            motor.renombrar(tmp, raiz)
         motor.sincronizar_carpeta(raiz.parent)
     finally:
         limpiar_temporal(tmp)
@@ -279,8 +289,12 @@ def diagnostico(motor):
     """Formato de lista permitida. No incorpora TOML, registros ni salida de herramientas."""
     fase, _ = motor.estado_instalacion()
     versiones = ", ".join(motor.versiones_admitidas())
-    herramientas = ", ".join(f"{nombre}={'sí' if shutil.which(nombre) else 'no'}"
-                             for nombre in ("clang++", "ld.lld", "vulkaninfo", "adb"))
+    hay = {nombre: shutil.which(nombre) for nombre in (("adb",) if ES_WINDOWS else ("clang++", "ld.lld", "vulkaninfo", "adb"))}
+    if ES_WINDOWS:
+        import importar_adb
+        hay["adb"] = importar_adb.buscar_adb(motor)
+        hay["compilador"] = os.path.isfile(windows.compilador(motor.PREFIX))
+    herramientas = ", ".join(f"{nombre}={'sí' if esta else 'no'}" for nombre, esta in hay.items())
     return (f"Payback 3 UP {motor.VERSION_PORT}\nVersiones admitidas: {versiones}\n"
             f"Estado: {fase}\nRAM instalada: {motor.memoria_mb('MemTotal', 0)} MiB\n"
             f"Herramientas: {herramientas}")
