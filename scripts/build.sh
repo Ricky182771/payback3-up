@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 source scripts/env.sh
 python3 -I tools/py/target.py cabeceras "targets/$TARGET.toml" "$GEN"
 configura() { cmake -S . -B "$BUILD" -G Ninja -DTARGET="$TARGET" -DTERCEROS="$TERCEROS" -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang >/dev/null; }
-echo "== recompilador"; configura; ninja -C "$BUILD" -j3 relocdump recomp | tail -1
+echo "== recompilador"; configura; construye relocdump recomp
 echo "== libbionic (libm y parte de libc, de AOSP), recompilada a x86-64"; scripts/bionic.sh
 echo "== runtime y conversor de texturas"; configura   # otra vez: ahora existe el C++ de libbionic
 SOLO_RAIZ=1 scripts/paquete.sh

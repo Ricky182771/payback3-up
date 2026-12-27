@@ -75,7 +75,7 @@ No file is under the GPL or has an advertising clause. Five msun files carry no 
 | Package | Used by | Licence |
 |---|---|---|
 | SDL3 | the game window, input and audio | Zlib |
-| Vulkan loader and headers | graphics | Apache-2.0 |
+| Vulkan loader, headers and utility libraries (headers only) | graphics | Apache-2.0 |
 | Capstone | the recompiler | BSD-3-Clause (parts under other permissive licences) |
 | zstd | required by the Basis Universal library | BSD-3-Clause OR GPL-2.0-only |
 | libpng | debug screenshots | libpng |

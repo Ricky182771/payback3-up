@@ -10,7 +10,7 @@ VER=0.8.3 REL=13
 P="$BUILD/paquete" T="$TERCEROS"
 N="payback3-up-$VER" R="$BUILD/paquete/raiz/payback3-up-$VER"
 rm -rf "$P/raiz" "$P/rpmbuild"; mkdir -p "$R" "$P/rpmbuild"/{SOURCES,SPECS,BUILD,RPMS,SRPMS}
-ninja -C "$BUILD" -j3 pb3_m4 pb3_cache pb3_config recomp | tail -1
+construye pb3_m4 pb3_cache pb3_config recomp
 pon() { install -D -m "$1" "$2" "$R/$3"; }   # pon MODO ORIGEN DESTINO
 
 pon 755 tools/lanzador/payback3-up usr/bin/payback3-up

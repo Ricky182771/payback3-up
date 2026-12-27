@@ -45,7 +45,7 @@ poder repetir el port cuando el repositorio o la versión del juego cambien.
   `F:\Payback3-PC\Vulkan-Headers\include` (`VK_HEADER_VERSION 371`). Además se descargó
   `vulkan/vk_enum_string_helper.h` de Vulkan-Utility-Libraries, etiqueta `vulkan-sdk-1.4.370.0`
   (la de `main` usa `VK_DRIVER_ID_MESA_ETNAVK`, que no está en estas cabeceras), y en
-  `third_party/win/vulkan-utility/include/vulkan/vk_format_utils.h` el `vk_format_utils.h` de la
+  `third_party/win/vulkan-utility/include/vulkan/utility/vk_format_utils.h` el `vk_format_utils.h` de la
   misma etiqueta (lo incluye `vk_tex.inc` al integrar `main`). En Windows no se enlaza `Vulkan::Vulkan`:
   `vulkan.cpp` carga `vulkan-1.dll` con `dlopen`.
 - `third_party/dr_libs` (`dr_mp3.h`, `dr_flac.h`, `dr_wav.h`, `LICENSE`, commit
@@ -287,7 +287,7 @@ Comprobado por el usuario el 24/12/2026 cerrando con Alt+F4 y con la X: `Resume_
 - `tools/run/radio/library.cpp`: `file_clock::duration` es `__int128` en MinGW; castear con
   `static_cast<int64_t>` antes de guardarlo en `Stamp`.
 - `vk_format_utils.h` de `vk_tex.inc`: descargarlo de Vulkan-Utility-Libraries en
-  `third_party/win/vulkan-utility/include/vulkan/` y añadir ese directorio en el bloque `WIN32`
+  `third_party/win/vulkan-utility/include/vulkan/utility/` y añadir ese directorio en el bloque `WIN32`
   de `CMakeLists.txt`.
 - Librerías de radio en Windows: `find_package(ZLIB/Ogg/Vorbis/taglib CONFIG REQUIRED)` y `opusfile`
   como `STATIC IMPORTED` apuntando a `third_party/win/install/lib/libopusfile.a` (no usar `PkgConfig`
@@ -361,7 +361,7 @@ El port es genérico: los cambios de Windows están en `runtime/win/`, `CMakeLis
      `third_party/win/build-zlib`, compiladas con el mismo llvm-mingw.
    - Cabeceras Vulkan en `third_party/win/Vulkan-Headers/include` + `vk_enum_string_helper.h` y
      `vk_format_utils.h` de la etiqueta correspondiente de Vulkan-Utility-Libraries
-     (`third_party/win/vulkan-utility/include/vulkan/`).
+     (`third_party/win/vulkan-utility/include/vulkan/utility/`).
    - Regenerar `generated/<TARGET>/` con `meta.py`, `target.py` y `recomp.exe`, y `generated/comun/bionic/`
      con `scripts/bionic.sh`, como en los comandos de arriba. Ambas rutas están excluidas de git.
 3. **Configurar y compilar** con los comandos de la sección anterior cambiando `3.0.6` por `<TARGET>`.

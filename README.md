@@ -47,7 +47,8 @@ An x86-64 CPU with AVX2 and FMA and a GPU with Vulkan and BC7 textures.
 
 ```sh
 sudo dnf install clang lld llvm cmake ninja-build git curl tar xz python3-capstone capstone-devel opus-devel \
-  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-tools mesa-vulkan-drivers \
+  SDL3-devel libpng-devel libzstd-devel vulkan-loader-devel vulkan-headers vulkan-utility-libraries-devel \
+  vulkan-tools mesa-vulkan-drivers \
   libvorbis-devel opusfile-devel taglib-devel
 ```
 
@@ -64,7 +65,7 @@ for Windows: they must be built with the same `llvm-mingw` and placed under `thi
   libogg 1.3.5, libvorbis 1.3.7, opusfile 0.12 and TagLib 2.3.2; DLLs in `bin/`)
 - `third_party/win/Vulkan-Headers/include` (Vulkan headers 1.4.371 plus `vulkan/vk_enum_string_helper.h` from
   Vulkan-Utility-Libraries `vulkan-sdk-1.4.370.0`)
-- `third_party/win/vulkan-utility/include` (`vulkan/vk_format_utils.h` from the same Vulkan-Utility-Libraries tag)
+- `third_party/win/vulkan-utility/include` (`vulkan/utility/vk_format_utils.h` from the same Vulkan-Utility-Libraries tag)
 
 Measured on a Ryzen 5 7520U (4 cores, 8 threads) with three parallel jobs (Linux):
 

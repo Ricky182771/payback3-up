@@ -17,3 +17,11 @@ export GHIDRA_PROJ_DIR="$ANALYSIS/$TARGET/ghidra" GHIDRA_PROJ_NAME=pb3
 export GEN="$RECOMP_ROOT/generated/$TARGET" GENC="$RECOMP_ROOT/generated/comun"
 export BUILD="$RECOMP_ROOT/build-$TARGET" BUILDC="$RECOMP_ROOT/build-comun"
 export BIONIC_SO="$BUILDC/bionic/libbionic.so"
+# construye OBJETIVO...: ninja en $BUILD con 3 trabajos. Si va bien, solo la última línea; si falla, el error del compilador.
+construye() {
+  local s
+  if s=$(ninja -C "$BUILD" -j3 "$@" 2>&1); then tail -1 <<< "$s"; return; fi
+  grep -vE '^\[[0-9]+/[0-9]+\] (Building|Linking)' <<< "$s" | head -60 >&2
+  echo "No compiló. Si falta una cabecera o una biblioteca, revisa los paquetes de README.md, \"Requirements\"." >&2
+  return 1
+}
