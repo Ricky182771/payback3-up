@@ -26,12 +26,14 @@ IDIOMA = "split_config.es.apk"
 BINARIO = b"Codigo sintetico para la prueba"
 
 ARRANQUE = """
-import runpy, sys, types
+import os, runpy, sys, types
 motor, direccion = sys.argv[1:]
 sys.argv = [motor]
 modulo = types.SimpleNamespace(**runpy.run_path(motor, run_name='motor_prueba'))
 import importar_adb, protocolo
 importar_adb.SERVIDOR_LOCAL = "\\0" + direccion
+if os.environ["PRUEBA_ADB"] != "autorizar":
+    importar_adb.ESPERAS = {estado: min(n, 0.5) for estado, n in importar_adb.ESPERAS.items()}
 sys.exit(protocolo.iniciar(modulo, "adb-importar", None))
 """
 
@@ -54,7 +56,7 @@ base = "/data/app/~~prueba/net.apex_designs.pb3-prueba/"
 abi = "split_config.arm64_v8a.apk"
 idioma = "split_config.es.apk"
 nombres = ["base.apk", idioma] if caso == "sin-arm64" else ["base.apk", abi, idioma]
-pm = 0
+pm = consultas = 0
 
 def registro(texto):
     with (raiz / "ordenes").open("a") as f:
@@ -104,6 +106,10 @@ with socket.socket(socket.AF_UNIX) as servidor:
                         "emulador": "emulator-5554 device transport_id:7\n",
                         "inalambrico": "192.0.2.1:5555 device transport_id:7\n",
                     }
+                    if caso == "autorizar":   # el usuario tarda en aceptar en el teléfono
+                        consultas += 1
+                        dispositivos[caso] = ("usb-A offline transport_id:7\n" if consultas < 3 else "usb-A unauthorized transport_id:7\n"
+                                              if consultas < 6 else "usb-A device transport_id:7\n")
                     salida = dispositivos.get(caso, "usb-A device usb:1-1 transport_id:7\n")
                     texto(canal, salida.encode())
                     continue
@@ -227,6 +233,12 @@ class AdbLanzador(unittest.TestCase):
                                                                               "RECV " + IDIOMA])
         self.assertEqual(self.ordenes().count("shell,v2,raw:pm path " + PAQUETE), 2)
         self.socket_cerrado()
+
+    def test_espera_la_autorizacion(self):
+        with self.iniciar("autorizar") as p:
+            mensajes = self.terminar(p)
+        self.assertEqual(mensajes[-1]["codigo"], 0)
+        self.assertEqual([m["id"] for m in mensajes if m["tipo"] == "etapa"][:3], ["adb-detectar", "adb-autorizar", "adb-copiar"])
 
     def test_todos_los_errores(self):
         for caso, codigo in (("sin-telefono", "sin_telefono"), ("sin-autorizar", "sin_autorizar"),

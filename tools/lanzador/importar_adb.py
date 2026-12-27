@@ -21,6 +21,12 @@ import configuracion
 SERVIDOR_LOCAL = ("127.0.0.1", 5037)
 PAQUETE = apk.PACKAGE
 NOMBRE_APK = re.compile(r"(?:base|split_[a-zA-Z0-9_.-]+)\.apk")
+# En Windows, ADB se baja de Google si el usuario acepta. El paquete no lo incluye: la licencia del SDK no deja redistribuirlo.
+ADB_GOOGLE = "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip"
+ADB_GOOGLE_SHA256 = "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d"
+ADB_ARCHIVOS = ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll", "NOTICE.txt", "source.properties")
+# Segundos de espera según lo que diga ADB. "" es sin teléfono: en Windows, el servidor recién abierto tarda más en verlo.
+ESPERAS = {"": 8 if os.name == "nt" else 2, "offline": 5, "authorizing": 10, "connecting": 10, "unauthorized": 60}
 RUTA_INSTALACION = re.compile(r"/(?:data/app|mnt/expand/[a-zA-Z0-9-]+/app)/[a-zA-Z0-9_./~+=-]+")
 
 
@@ -151,16 +157,22 @@ def servidor(motor, control, ejecutable):
                 pass
 
 
-def telefono(direccion, control):
-    limite = time.monotonic() + 2
+def telefono(direccion, ui):
+    control = ui.control
+    inicio, avisado = time.monotonic(), False
     while True:
         texto = abrir_servicio(direccion, control, "host:devices-l")
         lineas = [linea.split() for linea in texto.splitlines() if linea.strip()]
-        if lineas or time.monotonic() >= limite:
+        estado = lineas[0][1] if lineas and len(lineas[0]) > 1 else ""
+        if len(lineas) > 1 or time.monotonic() - inicio >= ESPERAS.get(estado, 0):
             break
+        if estado == "unauthorized" and not avisado:
+            ui.etapa("adb-autorizar", "Desbloquea el teléfono y acepta la depuración USB…")
+            avisado = True
         control.cancelada.wait(0.2)
     if not lineas:
-        raise ErrorAdb("sin_telefono", "Conecta el teléfono por USB y activa la depuración USB.")
+        raise ErrorAdb("sin_telefono", "Conecta el teléfono por USB y activa la depuración USB." +
+                       (" Si ya lo hiciste, instala el controlador USB de la marca del teléfono." if os.name == "nt" else ""))
     if len(lineas) != 1:
         raise ErrorAdb("varios", "Hay varios dispositivos ADB conectados. Deja conectado solo el teléfono que quieres usar.")
     dispositivo = lineas[0]
@@ -265,7 +277,7 @@ def verificar_apk(motor, control, ruta):
 
 def descargar(motor, ui, direccion, temporal):
     control = ui.control
-    id_ = telefono(direccion, control)
+    id_ = telefono(direccion, ui)
     rutas = rutas_apk(direccion, id_, control)
     nombres = ["base.apk", *sorted(set(rutas) - {"base.apk"})]
     progreso = ui.progreso("adb-copiar", "Copiando y verificando los APK del teléfono…")
@@ -290,11 +302,50 @@ def descargar(motor, ui, direccion, temporal):
         raise ErrorAdb("partes", "Faltan partes de los APK o el código no coincide con la versión oficial admitida.") from exc
 
 
+def buscar_adb(motor):
+    if ruta := shutil.which("adb"):
+        return ruta
+    propio = os.path.join(motor.DATOS, "platform-tools", "adb.exe")
+    return propio if os.name == "nt" and os.path.isfile(propio) else None
+
+
+def instalar(motor, ui):
+    """Baja el ADB oficial de Google a la carpeta de datos. Solo en Windows y solo cuando el usuario lo acepta en la ventana."""
+    ui.etapa("adb-descargar", "Descargando ADB de Google…")
+    temporal, final = Path(motor.DATOS, ".platform-tools.tmp"), Path(motor.DATOS, "platform-tools")
+    shutil.rmtree(temporal, ignore_errors=True)
+    temporal.mkdir(parents=True)
+    try:
+        paquete = temporal / "platform-tools.zip"
+        # El curl de Windows usa los certificados y el proxy del sistema; el Python incluido, no siempre.
+        curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+        try:
+            r, salida = ui.control.ejecutar([curl, "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--retry", "2",
+                                             "--connect-timeout", "20", "--max-time", "600", "--output", str(paquete), ADB_GOOGLE])
+        except FileNotFoundError:
+            r, salida = 1, "Falta curl.exe."
+        if r:
+            ui.registro(salida[-1000:])
+            raise ErrorAdb("descarga", "No se pudo descargar ADB de Google. Revisa tu conexión e inténtalo otra vez.")
+        if motor.huella_archivo(paquete) != ADB_GOOGLE_SHA256:
+            raise ErrorAdb("descarga", "La descarga de ADB llegó dañada. Inténtalo otra vez.")
+        with zipfile.ZipFile(paquete) as z:
+            for nombre in ADB_ARCHIVOS:
+                (temporal / nombre).write_bytes(z.read("platform-tools/" + nombre))
+        paquete.unlink()
+        motor.sincronizar(temporal, ui.control)
+        shutil.rmtree(final, ignore_errors=True)
+        motor.renombrar(temporal, final)
+    finally:
+        shutil.rmtree(temporal, ignore_errors=True)
+
+
 def importar(motor, ui):
-    ejecutable = shutil.which("adb")
+    ejecutable = buscar_adb(motor)
+    if not ejecutable and os.name == "nt":
+        raise ErrorAdb("descargable", "Para importar por USB hace falta ADB, una herramienta gratuita de Google.")
     if not ejecutable:
-        raise ErrorAdb("sin_adb", "Descarga Platform-Tools de Android (Google) y agrega su carpeta al PATH para importar por USB." if os.name == "nt" else
-                       "Instala ADB para importar por USB: android-tools en Fedora o adb en Debian y Ubuntu.")
+        raise ErrorAdb("sin_adb", "Instala ADB para importar por USB: android-tools en Fedora o adb en Debian y Ubuntu.")
     control = ui.control
     ui.etapa("adb-detectar", "Buscando el teléfono con ADB…")
     almacen = Path(motor.DATOS, "apk-adb")

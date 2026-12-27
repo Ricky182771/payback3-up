@@ -21,6 +21,7 @@
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -52,6 +53,12 @@ constexpr struct {
 QSettings ajustesLanzador()
 {
     return QSettings(QSettings::IniFormat, QSettings::UserScope, "payback3", "lanzador-qt");
+}
+
+// adb-instalar baja ADB y sigue con la importación.
+bool esImportacion(const QString &accion)
+{
+    return accion == "adb-importar" || accion == "adb-instalar";
 }
 
 QToolButton *desplegable(const QString &nombre, QWidget *contenido)
@@ -574,7 +581,7 @@ bool Ventana::eventFilter(QObject *objeto, QEvent *evento)
 
 QString Ventana::textoActividad() const
 {
-    if (cancelando && accion == "adb-importar")
+    if (cancelando && esImportacion(accion))
         return texto("Eliminando la copia temporal…", "Discarding the temporary copy…");
     if (cancelando)
         return texto("Guardando las etapas terminadas…", "Keeping the completed steps…");
@@ -597,6 +604,8 @@ QString Ventana::textoActividad() const
         {"texturas", texto("Convirtiendo texturas a BC7…", "Converting textures to BC7…")},
         {"jugar", texto("Abriendo el juego…", "Starting the game…")},
         {"adb-detectar", texto("Buscando el teléfono con ADB…", "Looking for the phone with ADB…")},
+        {"adb-descargar", texto("Descargando ADB de Google…", "Downloading ADB from Google…")},
+        {"adb-autorizar", texto("Desbloquea el teléfono y acepta la depuración USB…", "Unlock your phone and allow USB debugging…")},
         {"adb-copiar", texto("Copiando y verificando los APK del teléfono…", "Copying and verifying the phone APKs…")},
     };
     return etapas.value(actividad.value("id").toString(), detalleMotor);
@@ -619,12 +628,14 @@ QString Ventana::textoError() const
     case Fallo::Ninguno:
         if (!espanol && idError.startsWith("adb_")) {
             static const QHash<QString, QString> mensajes{
-#ifdef Q_OS_WIN
-                {"adb_sin_adb", "Download Android Platform-Tools from Google and add its folder to PATH to import over USB."},
-#else
                 {"adb_sin_adb", "Install ADB for USB import. The package is android-tools on Fedora or adb on Debian and Ubuntu."},
-#endif
+                {"adb_descargable", "USB import needs ADB, a free tool from Google."},
+                {"adb_descarga", "Could not download ADB from Google. Check your connection and try again."},
+#ifdef Q_OS_WIN
+                {"adb_sin_telefono", "Connect your phone by USB and enable USB debugging. If you already did, install the phone maker's USB driver."},
+#else
                 {"adb_sin_telefono", "Connect your phone by USB and enable USB debugging."},
+#endif
                 {"adb_varios", "Multiple ADB devices are connected. Leave only the phone you want to use connected."},
                 {"adb_sin_autorizar", "Unlock your phone and approve the USB debugging request."},
                 {"adb_no_disponible", "ADB found a device that is unavailable. Check the connection and USB permissions."},
@@ -659,7 +670,7 @@ void Ventana::actualizar()
     const auto ruta = rutaNueva.isEmpty() ? estado.value("ruta").toString() : rutaNueva;
     const bool reposo = accion.isEmpty();
     const bool preparando = accion == "preparar";
-    const bool importando = accion == "adb-importar";
+    const bool importando = esImportacion(accion);
     const bool operacionCancelable = preparando || importando;
     const bool lista = fase == "lista" && rutaNueva.isEmpty();
     const bool continuar = fase == "pendiente" && rutaNueva.isEmpty();
@@ -838,7 +849,7 @@ void Ventana::iniciar(const QString &operacion, const QString &ruta)
     }
     avance->setRange(0, 0);
     actualizar();
-    if (accion == "preparar" || accion == "adb-importar") {
+    if (accion == "preparar" || esImportacion(accion)) {
         detener->setFocus();
         scroll->ensureWidgetVisible(titulo, 0, 0);
     }
@@ -934,7 +945,7 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         } else if (salida == Motor::Salida::Interrumpida && mensajeMotor.isEmpty()) {
             fallo = Fallo::Interrupcion;
         } else if (salida == Motor::Salida::Normal && pedido && resultado == 130) {
-            importacionCancelada = operacion == "adb-importar";
+            importacionCancelada = esImportacion(operacion);
             cancelada = !importacionCancelada;
         } else if (salida == Motor::Salida::Normal && resultado != 0 && mensajeMotor.isEmpty()) {
             fallo = Fallo::Operacion;
@@ -945,12 +956,12 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         comprobado = salida == Motor::Salida::Normal && resultado == 0;
         actualizarRequisitos();
     }
-    if (operacion == "adb-importar" && salida == Motor::Salida::Normal && resultado == 0) {
+    if (esImportacion(operacion) && salida == Motor::Salida::Normal && resultado == 0) {
         rutaNueva.clear();
         arrancar();
         return;
     }
-    if ((operacion == "preparar" || operacion == "jugar" || operacion == "adb-importar") &&
+    if ((operacion == "preparar" || operacion == "jugar" || esImportacion(operacion)) &&
         (salida == Motor::Salida::Protocolo || salida == Motor::Salida::Interrumpida)) {
         iniciar("estado");
         return;
@@ -960,6 +971,28 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         principal->setFocus();
     else if (archivo->isVisible() && archivo->isEnabled())
         archivo->setFocus();
+    if (operacion == "adb-importar" && idError == "adb_descargable")
+        ofrecerAdb();
+}
+
+void Ventana::ofrecerAdb()
+{
+    auto *dialogo = new QMessageBox(QMessageBox::Question, texto("Importar del teléfono", "Import from phone"),
+        texto("Para copiar el juego por USB hace falta ADB, una herramienta gratuita de Google. ¿Descargarla ahora? Son 8 MB.",
+              "Copying the game over USB needs ADB, a free tool from Google. Download it now? It is 8 MB."),
+        QMessageBox::Cancel, this);
+    dialogo->setObjectName("ofrecerAdb");
+    dialogo->setAttribute(Qt::WA_DeleteOnClose);
+    dialogo->setTextFormat(Qt::RichText);
+    dialogo->setInformativeText(texto(
+        "Se baja de dl.google.com. Al descargarla aceptas la <a href=\"%1\">licencia del SDK de Android</a>.",
+        "It comes from dl.google.com. By downloading it you accept the <a href=\"%1\">Android SDK license</a>.")
+            .arg("https://developer.android.com/studio/terms"));
+    auto *descargar = dialogo->addButton(texto("&Descargar", "&Download"), QMessageBox::AcceptRole);
+    dialogo->button(QMessageBox::Cancel)->setText(texto("Cancelar", "Cancel"));
+    dialogo->setDefaultButton(descargar);
+    connect(descargar, &QPushButton::clicked, this, [this] { iniciar("adb-instalar"); });
+    dialogo->open();
 }
 
 void Ventana::cancelar()

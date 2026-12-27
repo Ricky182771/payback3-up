@@ -5,6 +5,9 @@ opcional y conserva la selección hasta extraerla. jugar exige una instalación 
 SIGTERM cancela la preparación. Con PB3_LANZADOR_STDIN=1, cerrar stdin también cancela
 la operación. fin cierra la operación con el estado actual.
 
+adb-importar copia los APK del teléfono. En Windows, si falta ADB, termina con el error
+adb_descargable; adb-instalar lo baja de Google y después importa.
+
 plan publica trabajos (los que se usarán), hilos (los del equipo), automatico, tareas_ram
 (las que caben en la RAM libre) y detalle. PB3_TRABAJOS elige trabajos, de 1 a hilos.
 
@@ -269,7 +272,7 @@ MANTENIMIENTO = ("mantenimiento-listar", "mantenimiento-carpeta", "mantenimiento
 ACCESOS = ("accesos-estado", "accesos-crear", "accesos-quitar")
 CON_PETICION = ("mantenimiento-carpeta", "mantenimiento-restaurar", "mantenimiento-plan", "mantenimiento-aplicar",
                 "accesos-crear", "accesos-quitar")
-GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS, "adb-importar")
+GESTION_LOCAL = (*MANTENIMIENTO, *ACCESOS, "adb-importar", "adb-instalar")
 
 
 def ejecutar(motor, ui, accion, ruta, pedido):
@@ -284,8 +287,10 @@ def ejecutar(motor, ui, accion, ruta, pedido):
     elif accion in ACCESOS:
         import accesos
         emitir("accesos", **accesos.gestionar(motor, accion, pedido.get("destino", "")))
-    elif accion == "adb-importar":
+    elif accion in ("adb-importar", "adb-instalar"):
         import importar_adb
+        if accion == "adb-instalar" and not importar_adb.buscar_adb(motor):
+            importar_adb.instalar(motor, ui)
         importar_adb.importar(motor, ui)
     elif accion == "requisitos":
         emitir("estado", **estado(motor))

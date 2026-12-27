@@ -182,7 +182,11 @@ int main(int argc, char **argv)
                                 QString(" GiB libres para datos y caché. Se recomiendan 3 GiB libres.")}});
         return fin(0);
     }
-    if (operacion == "adb-importar") {
+    if (operacion == "adb-importar" && modo == "adb-descargable") {
+        enviar("error", {{"id", "adb_descargable"}, {"detalle", "Para importar por USB hace falta ADB."}});
+        return fin(1);
+    }
+    if (operacion == "adb-importar" || operacion == "adb-instalar") {
         enviar("etapa", {{"id", "adb-detectar"}, {"detalle", "Buscando el teléfono"}});
         if (modo == "adb-sin-adb") {
             enviar("error", {{"id", "adb_sin_adb"}, {"detalle", "Instala ADB para importar por USB."}});

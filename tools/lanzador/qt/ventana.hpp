@@ -62,6 +62,7 @@ private:
     void finalizar(Motor::Salida salida, const QString &detalle);
     void cancelar();
     void abrirRegistro();
+    void ofrecerAdb();
 
     const ComandoMotor comando;
     Motor motor;

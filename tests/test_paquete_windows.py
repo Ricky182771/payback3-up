@@ -135,6 +135,13 @@ sys.exit(protocolo.main(m, sys.argv[1:]))
         local.mkdir()
         env = dict(os.environ, LOCALAPPDATA=str(local))
 
+        def adb(accion):
+            """El identificador del error con que termina: aquí nunca hay un teléfono."""
+            r = subprocess.run([str(inst / "python/python.exe"), "-I", "-X", "utf8", str(arranque), str(motor / "bin/payback3-up"), accion],
+                               input=b"", capture_output=True, env=env, timeout=700)
+            m = [json.loads(l) for l in r.stdout.splitlines()]
+            return next((x["id"] for x in m if x["tipo"] == "error"), (r.returncode, m, r.stderr[-2000:]))
+
         def protocolo(*a, entrada=None):
             r = subprocess.run([str(inst / "python/python.exe"), "-I", "-X", "utf8", str(arranque), str(motor / "bin/payback3-up"), *map(str, a)],
                                input=entrada or b"", capture_output=True, env=env, timeout=1200)
@@ -167,6 +174,19 @@ sys.exit(protocolo.main(m, sys.argv[1:]))
         antes = {p: p.stat().st_mtime_ns for p in hechos}
         protocolo("preparar")
         assert antes == {p: p.stat().st_mtime_ns for p in hechos}, "ha recompilado sin motivo"
+
+        curl = Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/curl.exe")
+        if shutil.which("adb"):
+            print("== ADB: ya hay uno en el PATH, no se prueba la descarga")
+        else:
+            paso("importar del teléfono sin ADB" + ("" if curl.is_file() else " (sin curl.exe: solo los avisos)"))
+            assert (e := adb("adb-importar")) == "adb_descargable", e
+            carpeta = local / "payback3-up/datos/platform-tools"
+            assert not carpeta.exists()
+            e = adb("adb-instalar")   # lo baja de Google, abre el servidor y busca el teléfono
+            assert e == ("adb_sin_telefono" if curl.is_file() else "adb_descarga"), e
+            assert sorted(p.name for p in carpeta.glob("*.exe")) == (["adb.exe"] if curl.is_file() else [])
+            assert not carpeta.with_name(".platform-tools.tmp").exists()
 
         paso("configuración")
         conf = next(m for m in protocolo("config-leer") if m["tipo"] == "configuracion")

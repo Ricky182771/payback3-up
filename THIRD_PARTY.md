@@ -110,6 +110,9 @@ Except for Qt, Python and the compiler, everything is linked statically into the
 - **TagLib** is used under the MPL 1.1, which allows static linking. It is unmodified, and its source is the 2.3.2 release at [taglib.org](https://taglib.org/).
 - **zstd** is used under the BSD licence.
 
+ADB is not in the package, because the Android SDK licence does not allow redistributing it. If the user accepts, the launcher downloads Google's own
+Platform-Tools 37.0.3 from `dl.google.com`, checks its sha256 and keeps ADB in the user's data folder.
+
 For development only: Unicorn (**GPL-2.0-only**, imported by the comparison tests), Ghidra (Apache-2.0), the Android NDK (its own agreement; nothing from it is redistributed) and
 jadx (Apache-2.0).
 

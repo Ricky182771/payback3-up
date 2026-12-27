@@ -291,6 +291,8 @@ def diagnostico(motor):
     versiones = ", ".join(motor.versiones_admitidas())
     hay = {nombre: shutil.which(nombre) for nombre in (("adb",) if ES_WINDOWS else ("clang++", "ld.lld", "vulkaninfo", "adb"))}
     if ES_WINDOWS:
+        import importar_adb
+        hay["adb"] = importar_adb.buscar_adb(motor)
         hay["compilador"] = os.path.isfile(windows.compilador(motor.PREFIX))
     herramientas = ", ".join(f"{nombre}={'sí' if esta else 'no'}" for nombre, esta in hay.items())
     return (f"Payback 3 UP {motor.VERSION_PORT}\nVersiones admitidas: {versiones}\n"

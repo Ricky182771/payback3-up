@@ -99,9 +99,13 @@ take from the same RAM. Keep about 3 GB of disk space free for the whole process
 ## Getting the game files
 
 Use your own copy, installed from the Play Store. The game is split into several APK files and you need all of them.
-In the Linux launcher, use **Import from phone** to copy and verify the APKs over USB. ADB is optional. Install the
-package named **android-tools** on Fedora or **adb** on Debian and Ubuntu through your package manager.
-The launcher saves verified APKs in its data directory under the XDG data home.
+In the launcher, use **Import from phone** to copy and verify the APKs over USB. It needs ADB:
+
+- **Windows:** the launcher offers to download it from Google the first time (8 MB). If the phone is connected with USB debugging on and is still not found,
+  install the USB driver from the phone's manufacturer.
+- **Linux:** install **android-tools** on Fedora or **adb** on Debian and Ubuntu through your package manager.
+
+The launcher saves verified APKs in its data directory. You can also copy the files yourself, as shown below.
 
 On the phone, enable *Developer options* (tap *Build number* seven times) and *USB debugging*, connect the cable and accept the prompt. Then, on the PC (Git Bash or any shell with `adb`):
 

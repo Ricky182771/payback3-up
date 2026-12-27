@@ -406,8 +406,22 @@ private slots:
         QVERIFY(aviso->isVisible());
         QVERIFY(ventana.findChild<QLabel *>("seleccion")->text().isEmpty());
 
-        qputenv("PB3_PRUEBA_MODO", "adb-ok");
+        // En Windows, sin ADB: ofrece bajarlo de Google, y no lo baja sin que el usuario acepte.
+        qputenv("PB3_PRUEBA_MODO", "adb-descargable");
+        const auto oferta = [&ventana] { return ventana.findChild<QMessageBox *>("ofrecerAdb"); };
         importar->click();
+        QTRY_VERIFY(oferta());
+        QVERIFY(oferta()->informativeText().contains("https://developer.android.com/studio/terms"));
+        QTRY_VERIFY(oferta()->isVisible());
+        if (!capturas.isEmpty())
+            QVERIFY(oferta()->grab().save(QDir(capturas).filePath("ofrecer-adb.png")));
+        oferta()->button(QMessageBox::Cancel)->click();
+        QTRY_VERIFY(!oferta());
+        QVERIFY(importar->isEnabled());
+        QVERIFY(!principal->isEnabled());
+        importar->click();
+        QTRY_VERIFY(oferta() && oferta()->isVisible());
+        oferta()->defaultButton()->click();
         QTRY_VERIFY(principal->isEnabled());
         QCOMPARE(principal->text(), "&Preparar");
         QCOMPARE(ventana.findChild<QLabel *>("seleccion")->text(), "/datos-de-prueba/APK importados");
