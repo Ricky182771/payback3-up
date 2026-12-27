@@ -100,10 +100,25 @@ def servidor(motor, control, ejecutable):
     try:
         abrir_servicio(SERVIDOR_LOCAL, control, "host:version")
     except OSError as exc:
-        if not isinstance(exc, ConnectionRefusedError):
+        # Windows reintenta antes de rechazar: ahí se agota el tiempo de espera.
+        if not isinstance(exc, (ConnectionRefusedError, *((TimeoutError,) if os.name == "nt" else ()))):
             raise
     else:
         yield SERVIDOR_LOCAL
+        return
+
+    if os.name == "nt":   # sin sockets abstractos: el servidor normal de adb, que se cierra al terminar
+        import windows
+        r = subprocess.run([ejecutable, "start-server"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=windows.SIN_VENTANA, timeout=30)
+        if r.returncode:
+            raise ErrorAdb("servidor", "No se pudo iniciar el servidor local de ADB.")
+        try:
+            yield SERVIDOR_LOCAL
+        finally:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run([ejecutable, "kill-server"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=windows.SIN_VENTANA, timeout=10)
         return
 
     nombre = "payback3-up-" + uuid.uuid4().hex
@@ -278,7 +293,8 @@ def descargar(motor, ui, direccion, temporal):
 def importar(motor, ui):
     ejecutable = shutil.which("adb")
     if not ejecutable:
-        raise ErrorAdb("sin_adb", "Instala ADB para importar por USB: android-tools en Fedora o adb en Debian y Ubuntu.")
+        raise ErrorAdb("sin_adb", "Descarga Platform-Tools de Android (Google) y agrega su carpeta al PATH para importar por USB." if os.name == "nt" else
+                       "Instala ADB para importar por USB: android-tools en Fedora o adb en Debian y Ubuntu.")
     control = ui.control
     ui.etapa("adb-detectar", "Buscando el teléfono con ADB…")
     almacen = Path(motor.DATOS, "apk-adb")
@@ -296,7 +312,7 @@ def importar(motor, ui):
 
         motor.sincronizar(temporal, control)
         control.comprobar()
-        temporal.rename(final)
+        motor.renombrar(temporal, final)
         try:
             motor.sincronizar_carpeta(almacen)
             motor.escribir_json(motor.archivo_importacion(), {"ruta": str(final), "id": final.name, "origen": "adb"})

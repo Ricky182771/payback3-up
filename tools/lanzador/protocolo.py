@@ -42,7 +42,10 @@ def estado(motor):
 
 
 def requisitos(motor, ui, ruta=None):
-    if os.uname().machine != "x86_64":
+    if os.name == "nt":
+        import windows
+        cpu = windows.cpu_compatible(motor)
+    elif os.uname().machine != "x86_64":
         cpu = False
     else:
         with open("/proc/cpuinfo") as f:
@@ -51,8 +54,10 @@ def requisitos(motor, ui, ruta=None):
     emitir("requisito", id="cpu", ok=cpu,
            detalle="x86-64 con AVX2 y FMA." if cpu else "Procesador no compatible. Se requiere x86-64 con AVX2 y FMA.")
 
-    faltan = [p for p in ("clang++", "ld.lld") if not shutil.which(p)]
-    if faltan:
+    if os.name == "nt":
+        faltan = [r for r in (windows.compilador(motor.PREFIX), *(motor.programa(p) for p in ("recomp", "pb3_config"))) if not os.path.isfile(r)]
+        detalle = ("La instalación está incompleta. Vuelve a instalar Payback 3 UP." if faltan else "Compilador incluido.")
+    elif faltan := [p for p in ("clang++", "ld.lld") if not shutil.which(p)]:
         detalle = f"Falta {', '.join(faltan)}. En Fedora, instala clang y lld."
     elif any(not os.access(os.path.join(motor.LIBEXEC, p), os.X_OK) for p in ("recomp", "pb3_cache", "pb3_m4")):
         faltan = ["port"]

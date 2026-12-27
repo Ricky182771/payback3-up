@@ -52,7 +52,11 @@ bool valido(const QJsonObject &datos)
 Motor::Motor(ComandoMotor comando, QObject *padre)
     : QObject(padre), comando(std::move(comando))
 {
+#ifdef Q_OS_WIN   // una ventana no tiene stderr que heredar; los fallos quedan en lanzador.log
+    proceso.setStandardErrorFile(QProcess::nullDevice());
+#else
     proceso.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+#endif
     limiteCancelacion.setSingleShot(true);
     limiteCancelacion.setInterval(8000);
     connect(&limiteCancelacion, &QTimer::timeout, &proceso, &QProcess::kill);

@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QDir>
 #include <QLocale>
 
 int main(int argc, char **argv)
@@ -18,9 +19,16 @@ int main(int argc, char **argv)
     argumentos.addOption({"motor", espanol ? "Ruta al motor del lanzador." : "Path to the launcher engine.", "path"});
     argumentos.addPositionalArgument("APK", espanol ? "Archivo o carpeta de APK." : "APK file or folder.", "[APK]");
     argumentos.process(app);
-    if (argumentos.value("motor").isEmpty() || argumentos.positionalArguments().size() > 1)
+    ComandoMotor motor{argumentos.value("motor"), {}};
+#ifdef Q_OS_WIN
+    if (motor.ejecutable.isEmpty()) {   // instalado: el motor y su Python van junto a este programa
+        const QDir carpeta(QCoreApplication::applicationDirPath());
+        motor = {carpeta.filePath("python/python.exe"), {"-I", "-X", "utf8", carpeta.filePath("motor/bin/payback3-up")}};
+    }
+#endif
+    if (motor.ejecutable.isEmpty() || argumentos.positionalArguments().size() > 1)
         argumentos.showHelp(2);
-    Ventana ventana({argumentos.value("motor"), {}}, argumentos.positionalArguments().value(0), espanol);
+    Ventana ventana(motor, argumentos.positionalArguments().value(0), espanol);
     QObject::connect(&ventana, &Ventana::cerrada, &app, &QApplication::quit);
     ventana.show();
     ventana.arrancar();

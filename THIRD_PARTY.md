@@ -70,7 +70,7 @@ objects from the sources above into an AArch64 `libbionic.so`, which `scripts/bi
 
 No file is under the GPL or has an advertising clause. Five msun files carry no notice of their own (four 6-line wrappers and `s_signgam.c`); they belong to msun and are covered by its licence.
 
-## System libraries and tools (installed with dnf, not redistributed)
+## System libraries and tools (on Linux installed with dnf, not redistributed)
 
 | Package | Used by | Licence |
 |---|---|---|
@@ -90,18 +90,25 @@ No file is under the GPL or has an advertising clause. Five msun files carry no 
 
 ### Windows
 
-A Windows build uses the same libraries, but nobody installs them for you: each developer builds them with `llvm-mingw` under `third_party/win/`, which git
-ignores (`docs/PORT-WINDOWS.md`). None of them is in this repository, and the project does not distribute Windows builds. Besides the ones above:
+The Windows package contains everything it needs, so it redistributes the components below, plus SDL3 3.4.22, Capstone 5.0.3, zstd 1.5.7, libpng 1.6.50,
+Opus 1.5.2, libvorbis 1.3.7, opusfile 0.12 and TagLib 2.3.2 from the table above. `scripts/windows/dependencias.sh`, `qt.sh` and `paquete.sh` download them at these
+versions. Their notices are in the `licencias` folder of the package. None of them is in this repository.
 
 | Component | Version | Used by | Licence |
 |---|---|---|---|
 | [zlib](https://zlib.net/) | 1.3.1 | libpng and TagLib | Zlib |
 | [libogg](https://xiph.org/ogg/) | 1.3.5 | libvorbis and opusfile | BSD-3-Clause |
 | [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) and [Vulkan-Utility-Libraries](https://github.com/KhronosGroup/Vulkan-Utility-Libraries) | 1.4.371 and `vulkan-sdk-1.4.370.0` | headers only | Apache-2.0 (Vulkan-Headers also has parts under MIT) |
-| [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | 20261215 | the compiler, and the mingw-w64 runtime linked into the program | Apache-2.0 WITH LLVM-exception; mingw-w64 has its own permissive notices |
+| [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) | 20261215 | the compiler (also included, reduced to what the launcher uses), and the mingw-w64 runtime linked into the program | Apache-2.0 WITH LLVM-exception; mingw-w64 has its own permissive notices |
+| [Qt Base](https://download.qt.io/official_releases/qt/6.10/6.10.2/submodules/) | 6.10.2 | the window: four unmodified DLLs from the Qt servers | LGPL-3.0-only |
+| [CPython](https://www.python.org/downloads/release/python-31317/) embeddable package | 3.13.17 | the launcher's engine | PSF, with the notices of the libraries it includes |
+| [UTF8-CPP](https://github.com/nemtrif/utfcpp) | 4.0.6 | TagLib | BSL-1.0 |
 
-There the Vorbis, Opus and TagLib libraries are linked statically. Anyone who shares such a build has to include their notices, and TagLib's licence adds
-conditions for static linking.
+Except for Qt, Python and the compiler, everything is linked statically into the programs.
+
+- **Qt** is used under the LGPL 3. It stays in separate DLLs that you can replace with your own build of the same version. The link in the table has its source.
+- **TagLib** is used under the MPL 1.1, which allows static linking. It is unmodified, and its source is the 2.3.2 release at [taglib.org](https://taglib.org/).
+- **zstd** is used under the BSD licence.
 
 For development only: Unicorn (**GPL-2.0-only**, imported by the comparison tests), Ghidra (Apache-2.0), the Android NDK (its own agreement; nothing from it is redistributed) and
 jadx (Apache-2.0).

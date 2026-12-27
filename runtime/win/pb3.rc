@@ -1,0 +1,5 @@
+// Manifiesto e icono de los programas de Windows. Con PB3_ICONO, pb3.ico está hecho del SVG del lanzador (scripts/windows/compilar.sh).
+1 24 "pb3.manifest"
+#ifdef PB3_ICONO
+1 ICON "pb3.ico"
+#endif

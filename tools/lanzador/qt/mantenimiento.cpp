@@ -96,6 +96,9 @@ Mantenimiento::Mantenimiento(ComandoMotor comando, bool espanol, QWidget *padre)
     herramientas->addWidget(diagnostico);
     auto *accesosDirectos = new QPushButton(texto("Accesos directos…", "Shortcuts…"));
     accesosDirectos->setObjectName("abrirAccesos");
+#ifdef Q_OS_WIN
+    accesosDirectos->hide();   // los crea el instalador
+#endif
     herramientas->addWidget(accesosDirectos);
     herramientas->addStretch();
     grupos->addLayout(herramientas);

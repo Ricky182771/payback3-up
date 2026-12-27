@@ -467,6 +467,13 @@ void Ventana::actualizarRequisitos()
         if (!espanol) {
             dato.replace("x86-64 con AVX2 y FMA.", "x86-64 with AVX2 and FMA.")
                 .replace("clang y lld disponibles.", "clang and lld are available.")
+                .replace("Compilador incluido.", "Compiler included.")
+                .replace("La instalación está incompleta. Vuelve a instalar Payback 3 UP.",
+                         "The installation is incomplete. Reinstall Payback 3 UP.")
+                .replace("Vulkan no funciona en esta PC. Instala o actualiza el controlador de tu GPU desde la página de NVIDIA, AMD o Intel.",
+                         "Vulkan does not work on this PC. Install or update your GPU driver from the NVIDIA, AMD or Intel website.")
+                .replace("Vulkan no encontró una GPU de hardware con compresión BC7. Actualiza el controlador de tu GPU.",
+                         "Vulkan found no hardware GPU with BC7 compression. Update your GPU driver.")
                 .replace("La instalación del port está incompleta. Vuelve a construirlo o reinstala el paquete.",
                          "The port installation is incomplete. Rebuild it or reinstall the package.")
                 .replace("BC7 disponible.", "BC7 available.")
@@ -567,7 +574,11 @@ QString Ventana::textoError() const
     case Fallo::Ninguno:
         if (!espanol && idError.startsWith("adb_")) {
             static const QHash<QString, QString> mensajes{
+#ifdef Q_OS_WIN
+                {"adb_sin_adb", "Download Android Platform-Tools from Google and add its folder to PATH to import over USB."},
+#else
                 {"adb_sin_adb", "Install ADB for USB import. The package is android-tools on Fedora or adb on Debian and Ubuntu."},
+#endif
                 {"adb_sin_telefono", "Connect your phone by USB and enable USB debugging."},
                 {"adb_varios", "Multiple ADB devices are connected. Leave only the phone you want to use connected."},
                 {"adb_sin_autorizar", "Unlock your phone and approve the USB debugging request."},
