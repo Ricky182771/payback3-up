@@ -77,6 +77,12 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 ## 6. Vulkan and textures
 
 - `vulkan.cpp` forwards to the real driver. Changes: the surface extension (SDL picks it), a limit on `vkAllocateMemory` (`PB3_VRAM_MB`) and the texture layer below.
+- `tools/common/gpu_limit.hpp` sets the automatic limit from the GPU the game is using: 75% of its VRAM, from 2600 to 12288 MB, when it is a discrete GPU and
+  the computer has more than 8 GB of RAM; otherwise 2600 MB. `limite_mb = 2600` in `port.toml` means automatic, so files from older versions get it too. The launcher asks
+  `pb3_config gpu` for the same number to show it. It has not been tested on a discrete GPU.
+- The game compares `MemTotal` with one threshold, 4 GiB, and the port reports 3906 MB (`memoria_mb`). At 4 GiB or more it creates 18 texture atlases at twice the size
+  (up to 8192×7808 instead of 4096×3904) and doubles its geometry buffers. It copies the same APK textures into the second mip level and leaves the first one empty: that
+  level comes in the `hqtextures` asset pack, which the port does not include. Measured in the first mission: 1728 MB of Vulkan memory instead of 715 MB, with the same picture.
 - The game writes ASTC textures. RADV can emulate ASTC (`vk_require_astc`), but it stores them uncompressed. `vk_tex.inc` converts them to **BC7** instead: about 1.4 GB of
   GPU memory for the whole system during the first mission, against 2.5 GB with emulation. Average quality is 45.6 dB PSNR over the 81 textures.
 - Data written by the CPU is converted there (basis_universal's bc7f) and cached on disk. Data written by the GPU (mipmaps on the first run) is converted by two compute
@@ -137,6 +143,6 @@ The full suite (`scripts/reproduce.sh`) needs the user's game files, Ghidra, the
 
 - The A15 raises SIGBUS on memory accesses with a misaligned SP and on misaligned exclusive or ordered accesses. Unicorn does not.
 - Unicorn's default AArch64 model lacks LSE atomics; the tests select the "max" CPU.
-- When the GPU runs out of system memory, amdgpu rejects submissions from every program, so the desktop session can die too. That is why the port reports 4 GB of RAM to
-  the game (which selects its low-memory mode), limits its allocations and, in the test scripts, runs `memwatch.py`.
+- When the GPU runs out of system memory, amdgpu rejects submissions from every program, so the desktop session can die too. That is why the port reports less than
+  4 GiB of RAM to the game (which then reserves about 1 GB less, section 6), limits its allocations and, in the test scripts, runs `memwatch.py`.
 - niri drops an unfocused window to about 1 fps. Measurements use `PB3_PRESENT=mailbox`.

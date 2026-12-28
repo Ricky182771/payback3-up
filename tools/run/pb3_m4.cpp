@@ -310,6 +310,7 @@ int main(int argc, char** argv) {
 #if defined(__linux__) && !defined(__ANDROID__)
     plat.device_selector = cfg.gpu_device;
 #endif
+    plat.ram_mb = SDL_GetSystemRAM();
     plat.window_minimized = window_minimized;
     plat.save_png = save_png;
     plat.rewrite_surface = true;
