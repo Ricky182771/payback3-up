@@ -10,7 +10,10 @@ recompiler, not even as a test or an example. Addresses, offsets, sizes, symbol 
 - Work with game data only in ignored folders (`analysis/`, `generated/`, `build-*/`) or outside the repository.
 - Run `scripts/check-clean.sh` after `git add` and before every commit. It fails on binaries, forbidden extensions and files over 1 MB.
 - It cannot recognise game text or decompiled code pasted into a source file. That is up to you. If in doubt, leave it out.
-- Do not add features that unlock purchases, remove ads or bypass a licence check.
+- Do not add features that unlock purchases, remove ads or bypass a licence check. The port skips one pop-up, the one that asks the player to buy something in the shop
+  (`shop_popup` and `ad_break`), because it has no shop to open. It also stops drawing the countdown to that pop-up (`ad_countdown`); the counter itself keeps running.
+  **That is not a precedent**: it gives no coins or rewards, unlocks nothing and leaves the ad and purchase answers in `runtime/android/jni.cpp` as they are. Do not
+  extend it to ads, purchases or any other pop-up.
 
 ## Architecture
 
