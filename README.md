@@ -218,6 +218,11 @@ so that a runtime-only update needs just a relink.
 | Map / pause | M / Esc | Back / Start |
 | Show all controls / release the mouse | F1 / hold left Alt | |
 
+In the game's pop-ups with one or two buttons, choose with the D-pad, the left stick or the arrow keys. **A** or **Enter** accepts and **B** or **Escape** cancels.
+
+The port skips one of the game's pop-ups: the message that thanks you for playing and offers *Continue* or *Shop*. The port has no shop, so the game carries on as if you
+had chosen *Continue*, without pausing. It also hides the *Ad break in...* countdown that came before it. You get no coins or rewards from this and nothing is unlocked.
+
 Keys can be changed in the game (*Options > Controls*) or in `~/.config/payback3/port.toml`, which also sets the resolution, window mode, interface size, language and
 mouse sensitivity. Every option is explained in the file, in Spanish.
 
