@@ -92,7 +92,8 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 
 In automatic mode, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
 The preset heights in `resolucion_render` follow the window aspect ratio. A preset or an explicit non-unit scale enables window resizing.
-While the configured mode is active, the port disables the graphics profile's cap on the guest's base resolution. Below window height, the preset sets the input to
+The port always disables the graphics profile's cap on the guest's base resolution. On displays above about 333 PPI that cap requests a swapchain smaller than the window,
+which Android stretches; the port's swapchain always matches the window, so the image would only fill its top-left corner. Below window height, the preset sets the input to
 `AGAPI_SetDynamicResolution` to the ratio of target to window height. At equal height it fixes the scale at `1.0` and uses the real swapchain directly.
 The game quantizes the viewport size. Its TAA and prepasses run at sizes derived from that viewport, while the final composition and HUD use the full window.
 Some render targets retain their full-size allocations even with a smaller viewport.

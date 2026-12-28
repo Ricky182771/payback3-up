@@ -1487,11 +1487,10 @@ void input_init(const Config& cfg, SDL_Window* win, const std::string& out) {
             if (const float scale = vk_fixed_scene_scale(); scale > 0) rt::set_scalar<float>(c->vr[0], scale);
             return false;
         };
-        hook_scene_base = [](rt::Ctx* c) {
-            if (vk_fixed_scene_scale() > 0) c->x[0] = 0;
-            return false;
-        };
     }
+    // El límite por densidad pide una swapchain menor que la ventana. Android la estira; aquí mide siempre lo que la ventana
+    // y la imagen quedaba en una esquina. La resolución dinámica sigue activa.
+    hook_scene_base = [](rt::Ctx* c) { c->x[0] = 0; return false; };
     if (cfg.fixed_render()) hook_swap_extent = [](rt::Ctx*) {
         uint32_t w, h;
         if (vk_take_swap_extent(w, h)) {
