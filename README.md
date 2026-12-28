@@ -244,6 +244,11 @@ The row shows the current scene size in pixels. With the preset active, the port
 The menu remembers the choice in `[ventana] render_configurada` and keeps the preset. If a switch exceeds the graphics memory budget,
 the game keeps the previous resolution and displays a warning.
 
+`[gpu] limite_mb` caps the GPU memory the game can allocate, and `[juego] memoria_mb` is the RAM the game sees. Their default values, `2600` and `3906`, mean
+**Automatic**, and the settings window shows the number in use. With a discrete GPU and more than 8 GB of RAM, the automatic cap is 75% of the VRAM, between 2600 and
+12288 MB. On other computers it is 2600 MB. Any other value you write is kept. The automatic `memoria_mb` is always 3906. Raising it to 4096 or more does not improve the
+textures: the game reserves about 1 GB more GPU memory for HD textures that the port does not include.
+
 On Linux, `[gpu] dispositivo = "auto"` chooses a compatible hardware GPU and prefers a discrete GPU when available. Set it to the exact device name
 or UUID from `vulkaninfo --summary` to choose a specific GPU. Set it to `"software"` to allow a CPU Vulkan driver for testing. The game log lists the
 detected devices, the one selected and any missing capability.

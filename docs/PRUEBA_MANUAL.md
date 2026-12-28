@@ -133,6 +133,16 @@ done
   presentación. Cuenta los huecos de SDL con `PB3_AUDIO_REC=1` y usa `tools/py/frame_stats.py` con los tiempos de `marcas.tsv`. Se puede incorporar
   una carpeta temporal con muchos tonos durante la conducción para medir el siguiente indexado, delimitado por los mensajes `[radio]`.
 
+## 10. Memoria automática con GPU dedicada
+
+Hace falta un equipo con GPU dedicada y más de 8 GB de RAM. Deja `limite_mb = 2600` y `memoria_mb = 3906` en `port.toml`.
+
+| # | Qué hacer | Qué debe pasar |
+|---|-----------|----------------|
+| 10.1 | Abre Configuración > GPU y mira el límite de memoria. En un equipo con dos GPU, cambia de dispositivo (Linux). | Dice «Automático (N)», con el 75 % de la VRAM de la GPU elegida, entre 2600 y 12288. Con la integrada, N es 2600. |
+| 10.2 | Juega la primera misión y busca «límite de memoria de GPU automático» en el registro. | Nombra la GPU en uso y da el mismo N que la ventana. No aparece ninguna línea `TOPE`. |
+| 10.3 | Escribe `limite_mb = 4000` y vuelve a jugar. | La ventana muestra 4000 y el registro ya no menciona el límite automático. |
+
 ## Tabla para apuntar
 
 ```
@@ -187,4 +197,7 @@ Mando (modelo o "ninguno"):
 | 8.2 |           |       |
 | 8.3 |           |       |
 | 8.4 |           |       |
+| 10.1|           |       |
+| 10.2|           |       |
+| 10.3|           |       |
 ```

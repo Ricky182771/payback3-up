@@ -305,7 +305,7 @@ fi
 
 step "19. (M4 1-3) PC hasta vkCreateDevice con Vulkan real; el A15 con el suyo; comparación por hilo"
 ninja -C "$BUILD" -j3 pb3_m4
-# La misma MemTotal que el A15: con menos de 4 GiB el juego toma otro camino (modo de poca memoria).
+# La misma MemTotal que el A15: con menos de 4 GiB el juego reserva atlas y búferes más pequeños.
 scripts/m4_run.sh "$M4/pc_dev" 20 PB3_STOP=vkCreateDevice PB3_MEMTOTAL_KB=5690100
 guardar pc_dev
 if [ $PHONE = 1 ]; then

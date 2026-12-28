@@ -50,6 +50,7 @@
 #include <vector>
 
 #include "android.hpp"
+#include "gpu_limit.hpp"
 #include "target.hpp"
 #include "vk_fields.inc"
 

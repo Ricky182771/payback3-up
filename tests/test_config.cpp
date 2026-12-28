@@ -6,6 +6,7 @@
 #include <iterator>
 #include <stdexcept>
 
+#include "gpu_limit.hpp"
 #include "host.hpp"
 
 static int g_bad = 0;
@@ -111,8 +112,63 @@ static void test_control_contexts() {
            cfg.bindings(ControlContext::ground, false, "frenar") == Keys{"leftshoulder"}, "lista vacía explícita sólo a pie");
 }
 
+static void test_gpu_limit() {
+    constexpr auto dedicated = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, integrated = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    // Un equipo simulado: su RAM, y los montones de su GPU en MiB (los locales, y el de la RAM del sistema).
+    const auto limit = [](int ram_mb, VkPhysicalDeviceType type, std::vector<VkDeviceSize> local) {
+        VkPhysicalDeviceMemoryProperties memory{};
+        memory.memoryHeaps[memory.memoryHeapCount++] = {VkDeviceSize(ram_mb) << 20, 0};
+        for (auto mb : local) memory.memoryHeaps[memory.memoryHeapCount++] = {mb << 20, VK_MEMORY_HEAP_DEVICE_LOCAL_BIT};
+        return auto_gpu_mb(ram_mb, type, memory);
+    };
+    struct { const char* name; int ram_mb; VkPhysicalDeviceType type; std::vector<VkDeviceSize> local; int expected; } const cases[]{
+        {"integrada", 31900, integrated, {16000}, 2600},
+        {"2 GB", 15900, dedicated, {2048}, 2600},
+        {"4 GB", 15900, dedicated, {4096}, 3072},
+        {"4 GB sin ReBAR", 15900, dedicated, {3840, 256}, 3072},
+        {"6 GB", 15900, dedicated, {6144}, 4608},
+        {"8 GB", 15900, dedicated, {8176}, 6144},
+        {"12 GB", 15900, dedicated, {12115}, 9216},
+        {"16 GB", 31900, dedicated, {16368}, 12288},
+        {"24 GB", 63900, dedicated, {24564}, 12288},
+        {"8 GB de RAM", 8192, dedicated, {8192}, 2600},
+        {"RAM desconocida", 0, dedicated, {8192}, 2600},
+        {"VRAM desconocida", 15900, dedicated, {}, 2600},
+        {"VRAM cero", 15900, dedicated, {0}, 2600},
+        {"tipo desconocido", 15900, VK_PHYSICAL_DEVICE_TYPE_OTHER, {8192}, 2600},
+        {"GPU virtual", 15900, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU, {8192}, 2600},
+    };
+    for (const auto& c : cases) {
+        const int mb = limit(c.ram_mb, c.type, c.local);
+        if (mb != c.expected) g_bad++, std::printf("FALLA: límite de GPU, %s: %d en lugar de %d\n", c.name, mb, c.expected);
+    }
+
+    // En port.toml, 2600 y la opción ausente dejan el límite al runtime; cualquier otro valor se respeta.
+    const auto clear = [] {
+#ifdef _WIN32
+        _putenv_s("PB3_VRAM_MB", "");
+#else
+        unsetenv("PB3_VRAM_MB");
+#endif
+    };
+    clear();
+    const std::string path = "test_config_limite.toml";
+    const auto variable = [&](const char* text) -> std::string {
+        std::ofstream(path) << text;
+        host::load_config(path);
+        const char* v = std::getenv("PB3_VRAM_MB");
+        return v ? v : "";
+    };
+    expect(variable("").empty() && variable("[gpu]\nlimite_mb = 2600\n").empty(), "2600 es automático");
+    expect(variable("[gpu]\nlimite_mb = 2601\n") == "2601", "respeta el límite elegido");
+    clear();
+    std::remove(path.c_str());
+    expect(host::parse_config("").mem_mb == 3906 && host::parse_config("[juego]\nmemoria_mb = 8192\n").mem_mb == 8192, "memoria del juego");
+}
+
 int main() {
     test_control_contexts();
+    test_gpu_limit();
     host::Config d = host::parse_config("");
     expect(d.width == 1280 && d.height == 720 && d.audio && d.screen == host::WINDOWED && d.textures == "bc7" && d.keys.at("adelante") == std::vector<std::string>{"W"}, "valores por defecto");
     host::Config c = host::parse_config("[ventana]\nancho = 1920 # nota\nalto = 1080\nmodo = \"sin_bordes\"\n[juego]\nidioma = \"es_MX\"\n"
