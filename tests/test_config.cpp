@@ -6,6 +6,7 @@
 #include <iterator>
 #include <stdexcept>
 
+#include "frame_limit.hpp"
 #include "gpu_limit.hpp"
 #include "host.hpp"
 
@@ -112,6 +113,53 @@ static void test_control_contexts() {
            cfg.bindings(ControlContext::ground, false, "frenar") == Keys{"leftshoulder"}, "lista vacía explícita sólo a pie");
 }
 
+static void test_frame_limit() {
+    constexpr double ms = 1e6;
+    // Un equipo simulado: cada cuadro cuesta cost(i) ns y el sistema despierta late ns tarde. Devuelve cuándo sigue cada cuadro.
+    const auto run = [](int frames, double fps, auto cost, int64_t late = 0) {
+        FrameLimit limit;
+        std::vector<int64_t> at;
+        int64_t now = 1'000'000'000;
+        for (int i = 0; i < frames; ++i) {
+            const int64_t due = limit.next(now, fps);
+            if (due > now) now = due + late;
+            at.push_back(now);
+            now += static_cast<int64_t>(cost(i));
+        }
+        return at;
+    };
+    const auto rate = [](const std::vector<int64_t>& at) { return (at.size() - 1) * 1e9 / (at.back() - at.front()); };
+    const auto near = [](double value, double want) { return std::abs(value - want) <= want * 1e-3; };
+    for (const double fps : {30.0, 60.0, 90.0, 120.0})
+        expect(near(rate(run(6000, fps, [=](int) { return 1 * ms; })), fps) &&
+               near(rate(run(6000, fps, [=](int) { return 1 * ms; }, 900'000)), fps), "el límite no se desvía aunque el sistema despierte tarde");
+    expect(near(rate(run(600, 60, [=](int) { return 25 * ms; })), 40), "un equipo lento no espera");
+    expect(near(rate(run(600, 0, [=](int) { return 1 * ms; })), 1000), "0 quita el límite");
+    expect(near(rate(run(6000, 60, [=](int i) { return i % 10 ? 5 * ms : 25 * ms; })), 60), "recupera un cuadro lento");
+    const auto paused = run(200, 60, [=](int i) { return i == 100 ? 5000 * ms : 5 * ms; });
+    int rushed = 0;
+    for (size_t i = 102; i < paused.size(); ++i) rushed += paused[i] - paused[i - 1] < 16 * ms;
+    expect(!rushed, "tras una pausa no hay una ráfaga de cuadros");
+
+    // Cola FIFO de tres imágenes: cada una se ve en el primer refresco libre. Cuenta los refrescos que repiten imagen.
+    const auto repeated = [](double hz) {
+        const double refresh = 1e9 / hz;
+        FrameLimit limit;
+        double now = 0;
+        std::vector<int64_t> shown;
+        for (int i = 0; i < 20000; ++i) {
+            if (shown.size() >= 3) now = std::max(now, shown[shown.size() - 3] * refresh);   // espera una imagen libre
+            now = static_cast<double>(std::max(static_cast<int64_t>(now), limit.next(static_cast<int64_t>(now), paced_fps(60, true, hz))));
+            now += 4e6 + i * 7919 % 5 * 1e6;   // de 4 a 8 ms por cuadro
+            shown.push_back(std::max(shown.empty() ? 0 : shown.back() + 1, static_cast<int64_t>(std::ceil(now / refresh))));
+        }
+        return shown.back() - shown[100] - static_cast<int64_t>(shown.size() - 101);
+    };
+    for (const double hz : {59.94, 60.0, 60.056}) expect(repeated(hz) == 0, "a 60 Hz no se repite ni un cuadro");
+    expect(paced_fps(60, false, 60.056) == 60 && paced_fps(60, true, 144) == 60 && paced_fps(60, true, 0) == 60 &&
+           paced_fps(0, true, 60) == 0, "sin vsync o con otro monitor manda el límite");
+}
+
 static void test_gpu_limit() {
     constexpr auto dedicated = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, integrated = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     // Un equipo simulado: su RAM, y los montones de su GPU en MiB (los locales, y el de la RAM del sistema).
@@ -168,6 +216,7 @@ static void test_gpu_limit() {
 
 int main() {
     test_control_contexts();
+    test_frame_limit();
     test_gpu_limit();
     host::Config d = host::parse_config("");
     expect(d.width == 1280 && d.height == 720 && d.audio && d.screen == host::WINDOWED && d.textures == "bc7" && d.keys.at("adelante") == std::vector<std::string>{"W"}, "valores por defecto");
