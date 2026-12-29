@@ -32,6 +32,7 @@
 #include <string>
 
 #include "android.hpp"
+#include "guest_watch.hpp"
 
 namespace rt {
 uint64_t export_addr(const std::string& name);
@@ -185,6 +186,7 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
     if (!init) { log("no existe initializeNativeCode"); return 3; }
 
     g_t0 = std::chrono::steady_clock::now();
+    log(host_report());
     trace_note("ciclo: onCreate -> initializeNativeCode");
     const Paths& p = paths();
     uint64_t handle = call(c, g_base + init, env, act, java_string(p.internal_data), java_string(p.obb), java_string(p.external_data),
@@ -277,6 +279,7 @@ int run_lifecycle(const std::string& out_dir, int timeout_s) {
     step("cierre: " + why);
     log("cierre: " + why + fmt_frames());
     std::ofstream(g_out + "/jni.txt") << java_calls();
+    vk_stall_closing();
     vk_report();   // antes del cierre: lo que se vio con el juego corriendo
     if (g_before_exit) g_before_exit(g_out);   // ídem (counts.tsv)
     step("onWindowFocusChanged(false)");

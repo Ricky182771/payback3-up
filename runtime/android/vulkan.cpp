@@ -54,6 +54,7 @@
 #include "android.hpp"
 #include "frame_limit.hpp"
 #include "gpu_limit.hpp"
+#include "guest_watch.hpp"
 #include "target.hpp"
 #include "vk_fields.inc"
 
@@ -275,7 +276,10 @@ template <int I> void sh(Ctx* c) {
     static const bool acquires = std::string_view(e.name) == "vkAcquireNextImageKHR";
     // Las dos esperas, antes de g_sw_mu: si no, los vkQueueSubmit de otros hilos esperarían también.
     if (acquires) {
-        if (g_rest.exchange(false)) sleep_ns(16'000'000);   // sin presentar nada frena: no girar a miles de cuadros por segundo
+        if (g_rest.exchange(false)) {   // sin presentar nada frena: no girar a miles de cuadros por segundo
+            WatchHost watch("descanso tras descartar un cuadro (g_rest)");
+            sleep_ns(16'000'000);
+        }
         limit_frame();
     }
     CallScope scope(e.name);
@@ -1226,7 +1230,9 @@ void limit_frame() {
     static FrameLimit pace;   // solo el hilo del juego adquiere imágenes
     const int64_t now = std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count();
     const int64_t due = pace.next(now, paced_fps(limit, g_vsync, g_plat->monitor_hz ? g_plat->monitor_hz() : 0));
-    if (due > now) sleep_ns(due - now);
+    if (due <= now) return;
+    WatchHost watch("limit_frame");
+    sleep_ns(due - now);
 }
 #ifndef _WIN32
 uint64_t sp_vkDestroySwapchainKHR(uint64_t* a, void* f) {
@@ -2303,6 +2309,11 @@ void vk_shot(const std::string& name) {
 size_t vk_frames() {
     std::lock_guard l(g_mu);
     return g_present_ms.size();
+}
+
+void vk_stall_closing() {
+    if (g_out.empty() || !g_presented || watch_looper_alive()) return;
+    report_stall(fmt("al cerrar, el hilo del juego sigue ocupado, tras %llu cuadros", (unsigned long long)g_presented.load()), 0);
 }
 
 // Resumen al final: tiempos de frame, memoria, decisiones del juego, llamadas y validación.

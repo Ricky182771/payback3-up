@@ -190,6 +190,42 @@ static void test_watch() {
     check(stall_file().find("se volvió a presentar tras 120 s") != std::string::npos, "y cuándo se recupera");
 }
 
+// Lo que atasco.txt dice de los hilos del juego: qué esperan, quién lo tiene y quién avisó por última vez.
+static void test_guest_watch() {
+    using rt::Watch, rt::WatchScope;
+    alignas(8) static uint32_t mutex[10], sem[4];
+    static rt::WatchedMutex port{"mutex de prueba"};
+    std::promise<void> done;
+    std::shared_future<void> finish = done.get_future().share();
+    std::atomic<int> ready{0};
+    auto shim = [](const char* name, void* obj, const std::function<void()>& body = {}) {
+        rt::Ctx c{};
+        c.x[0] = (uint64_t)obj;
+        WatchScope scope(&c, name, rt::watch_kind(name));
+        if (body) body();
+        c.x[0] = 0;
+    };
+    std::thread owner([&] {
+        shim("pthread_mutex_lock", mutex), shim("sem_post", sem);
+        port.lock(), ready++, finish.wait(), port.unlock();
+        shim("pthread_mutex_unlock", mutex);
+    });
+    while (ready < 1) std::this_thread::yield();
+    std::thread a([&] { shim("pthread_mutex_lock", mutex, [&] { ready++, finish.wait(); }); });
+    std::thread b([&] { shim("sem_wait", sem, [&] { ready++, finish.wait(); }); });
+    std::thread d([&] { rt::WatchHost hook("enganche de prueba"); ready++; std::lock_guard l(port); });
+    while (ready < 4) std::this_thread::yield();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const std::string s = rt::watch_report();
+    done.set_value();
+    owner.join(), a.join(), b.join(), d.join();
+    auto after = [&](const char* first, const char* second) { const size_t i = s.find(first); return i != s.npos && s.find(second, i) < s.find("-- hilo", i); };
+    check(after("en pthread_mutex_lock", "lo tiene el hilo"), "dice quién tiene el mutex que se espera");
+    check(after("en sem_wait", "último aviso: sem_post del hilo"), "y quién avisó por última vez al semáforo");
+    check(after("en el port: enganche de prueba", "en el port: mutex de prueba"), "y qué enganche está en curso y qué espera");
+    check(rt::watch_report().find("enganche de prueba") == s.npos, "un hilo que termina deja de salir");
+}
+
 int main() {
     setenv("PB3_FPS", "1", 1);   // una espera de 1 s, para distinguirla de un retraso del sistema
     char dir[] = "/tmp/test_cola.XXXXXX";
@@ -218,6 +254,7 @@ int main() {
         std::printf("%s: %s tarda %.0f ms durante una espera de %.0f ms\n", ok ? "bien" : "FALLA", name, blocked, waited);
     }
     test_watch();
+    test_guest_watch();
     std::printf("cola: %s\n", g_bad ? "FALLA" : "correcta");
     std::filesystem::remove_all(dir);
     std::fflush(nullptr);

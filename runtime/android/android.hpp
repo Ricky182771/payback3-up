@@ -120,6 +120,7 @@ void* vk_real_proc(uint64_t instance, const char* name);   // vkGetInstanceProcA
 uint64_t vk_dlsym(const std::string& name);                // dlsym(libvulkan, name) para el juego
 void vk_set_out(const std::string& dir);                   // OUT/vulkan.txt, capturas
 void vk_report();                   // OUT/frames.txt (tiempos, memoria, decisiones, llamadas)
+void vk_stall_closing();            // OUT/atasco.txt, si al cerrar el hilo del juego sigue ocupado
 size_t vk_frames();                 // frames presentados hasta ahora
 
 // ---------------------------------------------------------------- OpenSL (opensl.cpp)

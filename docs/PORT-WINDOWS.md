@@ -113,7 +113,7 @@ git -C third_party/aosp/bionic sparse-checkout set --no-cone /libm/ /libc/async_
 
 - `runtime/sync.cpp`: rama `_WIN32` con tablas propias dirección → objeto del anfitrión
   (`GMutex` normal/recursivo/errorcheck, `GCond` con `seq` + reloj REALTIME/MONOTONIC,
-  `std::shared_mutex`, semáforo propio). Reconoce los inicializadores estáticos de bionic
+  `GRwlock`, `GSem`), con una marca en la memoria del invitado para notar que se reutilizó. Reconoce los inicializadores estáticos de bionic
   (`0`, `1<<14`, `2<<14`) y deja el `kind` en +16 como glibc. La rama Linux queda intacta.
 - `runtime/threads.cpp`: `win_aligned_alloc`/`win_free` para `Ctx`, `BionicTls` y la pila TLS;
   `sh_qsort` usa `std::qsort` con contexto `thread_local` (mingw no tiene `qsort_r`).

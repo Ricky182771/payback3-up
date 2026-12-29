@@ -34,7 +34,8 @@ compare-and-swap (theoretical ABA).
 | `relaxed` (default) | relaxed atomics; one unaligned volatile store when misaligned | Correct in all variants; about 8 % slower than `plain` on LZMA and Opus |
 | `hybrid` | relaxed only inside wait loops | Correct in the tests, but depends on a heuristic |
 
-`tests/litmus/` holds the concurrency tests (spin-wait, producer/consumer, LDXR/STXR and LSE counters, message passing, condvars, recursive mutexes, rwlocks).
+`tests/litmus/` holds the concurrency tests (spin-wait, producer/consumer, LDXR/STXR and LSE counters, message passing, condvars, recursive mutexes, rwlocks,
+locks in reused memory). `PB3_LITMUS_HILOS=16` runs them with 16 threads instead of 4.
 `__restrict` on the whole game was correct in `relaxed` mode but gave no measurable gain, so it is off.
 
 ## 3. Loading, threads and synchronisation
@@ -44,6 +45,10 @@ compare-and-swap (theoretical ABA).
 - Each guest thread is a host thread with its own `Ctx`, an 8 MB stack and a TLS block laid out like bionic (stack canary in slot 5).
 - bionic arm64 and glibc x86-64 use the same sizes for `pthread_mutex_t`, `pthread_cond_t` and `pthread_rwlock_t` (40, 48, 56 bytes), so the glibc objects
   live directly in guest memory. bionic's static initialisers are recognised on first use. A `static_assert` in `runtime/sync.cpp` checks the sizes.
+- On Windows the objects live in tables indexed by guest address. Each one also leaves a tag in guest memory; if the tag is gone, the game reused that memory and the
+  object goes back to its initial state in place, so a waiter still gets the next wake-up. `tests/test_sync.cpp` runs that branch on Linux. Until 0.8.4-3 a rwlock
+  released after writing stayed closed for ever with libc++. The game only writes to it when it streams its largest atlases (`memoria_mb` of 4096 or more), so only then
+  did loading freeze.
 - Exception: bionic's gdtoa declares 8-byte locks. `tools/libc/build_bionic_aosp.sh` renames those calls to full-size mutexes.
 
 ## 4. libbionic: Android's libm and part of libc
@@ -101,9 +106,11 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 
 ### Stalls
 
-If 10 s pass without a presented frame while the window is visible and the game is not paused, `vk_watch.inc` appends a report to `atasco.txt`, next to `stderr.txt`, and
-repeats it at 30 and 60 s: the Vulkan call each thread is in, who holds and who waits for the layer's mutexes, the copy fence, the last `VkResult` and the memory in use. It
-only reads atomics, so it still works when those mutexes are stuck, and it never stops the game. The start, end and result of each texture converter compilation go to
+If 10 s pass without a presented frame, and the window is visible or the game thread is ignoring a pause, `vk_watch.inc` appends a report to `atasco.txt`, next to `stderr.txt`, and
+repeats it at 30 and 60 s: the Vulkan call each thread is in, who holds and who waits for the layer's mutexes, the copy fence, the last `VkResult` and the memory in use.
+Then comes the machine (uptime, CPU threads, clocks, audio channels, gamepads) and a block per thread from `guest_watch.cpp`: the call or port hook it is in and for how
+long, the object it waits for, who holds it and who last signalled it, the guest backtrace, the CPU time used and its last 32 calls. Closing the window while the game thread
+is busy writes one more report. It only reads atomics, so it still works when those mutexes are stuck, and it never stops the game. The start, end and result of each texture converter compilation go to
 `stderr.txt`. `PB3_BC7_RETRASO=60` adds 60 s to the encoder's compilation, in the launcher or in the game, to test a slow driver.
 
 ### Frame limit

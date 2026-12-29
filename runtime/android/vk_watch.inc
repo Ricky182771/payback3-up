@@ -1,8 +1,9 @@
 // vk_watch.inc — qué hace cada hilo en Vulkan y vigilante de atascos. Se incluye en vulkan.cpp.
 //
 // Si pasan 10 s sin presentar (y otra vez a los 30 y 60) con la ventana a la vista y el juego sin pausar, OUT/atasco.txt
-// recibe la llamada en curso de cada hilo, los mutex de la capa, el fence de la copia, el último VkResult y la memoria; en
-// stderr queda un resumen. Solo lee atómicos: no toma ningún mutex de la capa ni toca el juego.
+// recibe la llamada en curso de cada hilo, los mutex de la capa, el fence de la copia, el último VkResult, la memoria, el equipo y
+// qué hace cada hilo del juego (guest_watch.hpp); en stderr queda un resumen. También en pausa, si el hilo del juego no la atiende,
+// y al cerrar si sigue ocupado. Solo lee atómicos: no toma ningún mutex de la capa ni toca el juego.
 
 int64_t now_ns() { return std::chrono::nanoseconds(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -117,7 +118,8 @@ std::string proc_status();
 void append_stall(const std::string& s) {
     if (FILE* f = std::fopen((g_out + "/atasco.txt").c_str(), "a")) std::fputs(s.c_str(), f), std::fclose(f);
 }
-void report_stall(int seconds) {
+// memory_at: segundos que se ponen a la línea de memoria; 0, sin ella.
+void report_stall(const std::string& head, int memory_at) {
     const int64_t now = now_ns();
     auto secs = [&](int64_t since) { return std::max<int64_t>(0, now - since) / 1e9; };
     std::string threads, summary;
@@ -147,18 +149,17 @@ void report_stall(int seconds) {
     }
     const char* error = g_error_call;
     const char* lost = g_lost_call;
-    const std::string head = fmt("%d s sin presentar, tras %llu cuadros", seconds, (unsigned long long)g_presented.load());
     std::string s = fmt("== %s (a los %.1f s de onCreate)\n", head.c_str(), since_oncreate_ms() / 1000) + threads + mutexes + "\n";
     s += fmt("fence de la copia: %s", g_copy_fence.load());
     if (const int64_t since = g_copy_fence_since) s += fmt(" (%.1f s)", secs(since));
     s += "\núltimo error: " + (error ? fmt("%s = %s", error, string_VkResult((VkResult)g_error_result.load())) : std::string("ninguno"));
     s += std::string("\nDEVICE_LOST: ") + (lost ? lost : "no");
     s += fmt("\nmemoria Vulkan del juego: %llu MB\n", (unsigned long long)(g_guest_bytes.load() >> 20));
-    append_stall(s);
+    append_stall(s + host_report() + "\n" + watch_report());
     std::fprintf(stderr, "[atasco] %s%s\n  %s\n  detalle: %s/atasco.txt\n", head.c_str(), summary.c_str(), mutexes.c_str(), g_out.c_str());
     std::fflush(stderr);
     // Aparte: preguntar al driver podría no volver si está atascado por dentro.
-    if (g_dev) std::thread([seconds] { append_stall(fmt("memoria a los %d s: ", seconds) + proc_status() + budget() + "\n"); }).detach();
+    if (g_dev && memory_at) std::thread([memory_at] { append_stall(fmt("memoria a los %d s: ", memory_at) + proc_status() + budget() + "\n"); }).detach();
 }
 
 // Cuenta el tiempo a la vista en vez de restar relojes: así no cuenta el equipo suspendido.
@@ -179,8 +180,10 @@ struct StallWatch {
         }
         const int64_t before = quiet_ms;
         quiet_ms += ms;
+        if (before < 5000 && quiet_ms >= 5000) watch_cpu_mark();
         for (int s : kReports)
-            if (before < s * 1000 && quiet_ms >= s * 1000) report_stall(s);
+            if (before < s * 1000 && quiet_ms >= s * 1000)
+                report_stall(fmt("%d s sin presentar, tras %llu cuadros", s, (unsigned long long)g_presented.load()), s);
     }
 };
 void start_stall_watch() {   // con la primera swapchain: antes no hay nada que presentar
@@ -190,7 +193,7 @@ void start_stall_watch() {   // con la primera swapchain: antes no hay nada que 
             constexpr int kTick = 250;
             for (StallWatch w;;) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(kTick));
-                w.tick(kTick, activity_paused() || (g_plat && g_plat->window_minimized && g_plat->window_minimized()));
+                w.tick(kTick, (activity_paused() || (g_plat && g_plat->window_minimized && g_plat->window_minimized())) && watch_looper_alive());
             }
         }).detach();
     });
