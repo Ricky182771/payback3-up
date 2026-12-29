@@ -260,6 +260,7 @@ template <class PFN> PFN instance_proc(const char* n) { return reinterpret_cast<
 std::atomic<int> g_errors{0};
 #ifdef _WIN32
 std::mutex g_sw_mu;   // serializa las operaciones de cola del juego y de la swapchain virtual (antes que g_mu)
+void limit_frame();
 #endif
 template <int I> void sh(Ctx* c) {
     Entry& e = g_e[I];
@@ -268,6 +269,8 @@ template <int I> void sh(Ctx* c) {
         return name.starts_with("vkQueue") || name == "vkDeviceWaitIdle" || name == "vkAcquireNextImageKHR" ||
                name == "vkCreateSwapchainKHR" || name == "vkDestroySwapchainKHR";
     }(e.name);
+    static const bool acquires = std::string_view(e.name) == "vkAcquireNextImageKHR";
+    if (acquires) limit_frame();   // antes de g_sw_mu: si no, los vkQueueSubmit de otros hilos esperarían también
     std::unique_lock queue_lock(g_sw_mu, std::defer_lock);
     if (uses_queue) queue_lock.lock();
 #endif
@@ -1196,6 +1199,7 @@ uint64_t sp_vkCreateSwapchainKHR(uint64_t* a, void* f) {
 #endif
 }
 // Aquí y no al presentar: entonces el juego tiene tomado el mutex de su cola. Es donde ya espera a que haya una imagen libre.
+// Se llama sin ningún mutex de la capa (tests/test_cola.cpp): en Windows, desde sh<>.
 void limit_frame() {
     if (!g_plat) return;
     static const double limit = [] {   // PB3_FPS: otro límite, o 0 para medir sin él
@@ -1328,7 +1332,6 @@ uint64_t sp_vkGetSwapchainImagesKHR(uint64_t* a, void* f) {
 // El juego adquiere una de las imágenes VIRTUALES (rotando); el semáforo/fence que pasa se
 // señala con un submit vacío en su cola. La imagen real se adquiere al presentar.
 uint64_t sp_vkAcquireNextImageKHR(uint64_t* a, void* f) {
-    limit_frame();
     VkSwapchainKHR sc = (VkSwapchainKHR)a[1];
     Swap* swp = nullptr;
     {

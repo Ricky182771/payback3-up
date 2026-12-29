@@ -98,8 +98,9 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 
 The game measures how long each frame took, but it never advances less than 1/60 s (nor more than 1/15 s) per frame, so above 60 FPS it runs fast: 1.35 times at 81 FPS.
 Its own 30 FPS option works; its 60 FPS option relied on the phone's display. The port therefore limits the game to 60 FPS (`tools/common/frame_limit.hpp`, called
-from `limit_frame` in `vulkan.cpp`). It sleeps before `vkAcquireNextImageKHR`, because the game holds its queue mutex while it presents. Deadlines are absolute, and a frame
-more than one period late starts a new series. When the display itself runs at about 60 Hz and presentation waits for it, the display sets the pace and the limit
+from `limit_frame` in `vulkan.cpp`). It sleeps before `vkAcquireNextImageKHR`, because the game holds its queue mutex while it presents. On Windows the layer serializes
+queue calls with a mutex of its own, so there `sh<>` waits before taking it and other threads can keep submitting (`tests/test_cola.cpp`). Deadlines are absolute, and a
+frame more than one period late starts a new series. When the display itself runs at about 60 Hz and presentation waits for it, the display sets the pace and the limit
 stays 1 % above, so that two close rates do not repeat a frame every few seconds.
 
 ### Render resolution
