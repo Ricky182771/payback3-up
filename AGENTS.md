@@ -61,7 +61,7 @@ scripts/build.sh       # needs no game files; leaves ./payback3-up
 - `build.sh` links against an empty table (`generated/<version>/juego_vacio.cpp`) in place of the game. The launcher compiles the real library with the user's APK.
 - After changing `runtime/`, `tools/recomp/` or `recomp_rt.hpp`, run `scripts/build.sh` again and then `./payback3-up --reconstruir`.
 - Useful variables: `PB3_TRABAJOS` (parallel jobs), `PB3_SOLO_PREPARAR=1` (prepare without opening the game), `PB3_INPUT_PLAY` (input script, `docs/GUION.md`),
-  `PB3_SEGUNDOS` (time limit), `PB3_VK_VALIDATION=1`. Set `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to keep real saves out of a test.
+  `PB3_SEGUNDOS` (time limit), `PB3_FPS` (frame limit, 60 by default; 0 removes it and is only for measuring: the game runs fast above 60), `PB3_VK_VALIDATION=1`. Set `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to keep real saves out of a test.
 
 ## Tests
 
@@ -69,8 +69,8 @@ Without game files, after `scripts/build.sh`:
 
 ```sh
 scripts/check-clean.sh --self-test && scripts/check-clean.sh
-ninja -C build-3.0.6 -j3 test_config test_bc7
-build-3.0.6/test_config && build-3.0.6/test_bc7 "$(mktemp -d)"
+ninja -C build-3.0.6 -j3 test_config test_cola test_bc7
+build-3.0.6/test_config && build-3.0.6/test_cola && build-3.0.6/test_bc7 "$(mktemp -d)"
 scripts/litmus.sh      # memory model: seven variants; plain_restrict is expected to fail
 ```
 

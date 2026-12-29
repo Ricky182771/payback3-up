@@ -20,7 +20,7 @@ Payback 3, the Android game, running natively on x86-64 Linux and Windows by rec
 | Not available | Online services, ads and purchases: the game believes it is offline |
 | Not tested | The whole campaign, multiplayer, physical gamepads (only simulated input), NVIDIA and Intel GPUs on Linux, other distributions, other GPUs and drivers on Windows |
 
-**Performance:** on a Radeon 610M with 6 GB of RAM it reaches 60 FPS in quiet areas and drops during chases and fights.
+**Performance:** on a Radeon 610M with 6 GB of RAM it reaches 60 FPS in quiet areas and drops during chases and fights. The port never goes above 60 FPS, on any monitor, because the game speeds up beyond that.
 
 ## Download for Windows
 

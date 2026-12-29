@@ -94,6 +94,15 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 - A GPU job over about 2 s makes the kernel reset the GPU. `gpu_bench` never submits more than 4 Mtexels at once.
 - The Vulkan validation layers report two errors that come from the game's own calls: `VUID-vkCmdDraw-None-09600` and a write-after-write hazard between two copies.
 
+### Frame limit
+
+The game measures how long each frame took, but it never advances less than 1/60 s (nor more than 1/15 s) per frame, so above 60 FPS it runs fast: 1.35 times at 81 FPS.
+Its own 30 FPS option works; its 60 FPS option relied on the phone's display. The port therefore limits the game to 60 FPS (`tools/common/frame_limit.hpp`, called
+from `limit_frame` in `vulkan.cpp`). It sleeps before `vkAcquireNextImageKHR`, because the game holds its queue mutex while it presents. On Windows the layer serializes
+queue calls with a mutex of its own, so there `sh<>` waits before taking it and other threads can keep submitting (`tests/test_cola.cpp`). Deadlines are absolute, and a
+frame more than one period late starts a new series. When the display itself runs at about 60 Hz and presentation waits for it, the display sets the pace and the limit
+stays 1 % above, so that two close rates do not repeat a frame every few seconds.
+
 ### Render resolution
 
 In automatic mode, SDL supplies the window size to the guest and the game presents its own swapchain with automatic scene resolution.
@@ -145,4 +154,4 @@ The full suite (`scripts/reproduce.sh`) needs the user's game files, Ghidra, the
 - Unicorn's default AArch64 model lacks LSE atomics; the tests select the "max" CPU.
 - When the GPU runs out of system memory, amdgpu rejects submissions from every program, so the desktop session can die too. That is why the port reports less than
   4 GiB of RAM to the game (which then reserves about 1 GB less, section 6), limits its allocations and, in the test scripts, runs `memwatch.py`.
-- niri drops an unfocused window to about 1 fps. Measurements use `PB3_PRESENT=mailbox`.
+- niri drops an unfocused window to about 1 fps. Measurements use `PB3_PRESENT=mailbox`, plus `PB3_FPS=0` when they measure what a frame costs.
