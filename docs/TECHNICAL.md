@@ -94,6 +94,13 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 - A GPU job over about 2 s makes the kernel reset the GPU. `gpu_bench` never submits more than 4 Mtexels at once.
 - The Vulkan validation layers report two errors that come from the game's own calls: `VUID-vkCmdDraw-None-09600` and a write-after-write hazard between two copies.
 
+### Stalls
+
+If 10 s pass without a presented frame while the window is visible and the game is not paused, `vk_watch.inc` appends a report to `atasco.txt`, next to `stderr.txt`, and
+repeats it at 30 and 60 s: the Vulkan call each thread is in, who holds and who waits for the layer's mutexes, the copy fence, the last `VkResult` and the memory in use. It
+only reads atomics, so it still works when those mutexes are stuck, and it never stops the game. The start, end and result of each texture converter compilation go to
+`stderr.txt`. `PB3_BC7_RETRASO=60` adds 60 s to the encoder's compilation, to test a slow driver.
+
 ### Frame limit
 
 The game measures how long each frame took, but it never advances less than 1/60 s (nor more than 1/15 s) per frame, so above 60 FPS it runs fast: 1.35 times at 81 FPS.

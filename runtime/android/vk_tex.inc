@@ -57,7 +57,7 @@ std::string tex_head(const char* what) { return fmt("%.0f\t%x\t%s\t", since_oncr
 std::string sub_str(const VkImageSubresourceLayers& s, const VkOffset3D& o) { return fmt("mip %u capa %u+%u (%d,%d)", s.mipLevel, s.baseArrayLayer, s.layerCount, o.x, o.y); }
 
 void tex_forget(VkImage i) {
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     g_tex.erase(i);
     g_copy_sources.erase(i);
 }
@@ -90,7 +90,7 @@ void tex_free(std::vector<TexTmp>& v) {   // con g_mu
 void tex_reap() {   // con g_mu
     for (size_t i = 0; i < g_tex_flight.size();) {
         auto& f = g_tex_flight[i];
-        if (R<PFN_vkGetFenceStatus>("vkGetFenceStatus")(g_dev, f.fence) != VK_SUCCESS) { i++; continue; }
+        if (driver_call("vkGetFenceStatus (texturas)", R<PFN_vkGetFenceStatus>("vkGetFenceStatus"), g_dev, f.fence) != VK_SUCCESS) { i++; continue; }
         tex_free(f.tmp);
         R<PFN_vkDestroyFence>("vkDestroyFence")(g_dev, f.fence, nullptr);
         g_tex_flight.erase(g_tex_flight.begin() + (long)i);
@@ -116,7 +116,7 @@ TexTmp tex_buffer(uint64_t size, VkBufferUsageFlags usage, uint8_t** map) {
         if (t.mem) R<PFN_vkFreeMemory>("vkFreeMemory")(g_dev, t.mem, nullptr);
         return {};
     }
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     g_tex_n.live += size, g_tex_n.peak = std::max(g_tex_n.peak, g_tex_n.live);
     return t;
 }
@@ -131,7 +131,7 @@ TexSrc tex_src(const VkBufferImageCopy& r, const AstcFmt& af) {
 }
 uint64_t tex_bytes(uint32_t w, uint32_t h) { return tex_mode() == TEX_BC7 ? (uint64_t)((w + 3) / 4) * ((h + 3) / 4) * 16 : (uint64_t)w * h * 4; }
 void tex_problem(const std::string& s) {
-    { std::lock_guard<std::mutex> l(g_mu); g_tex_n.lost++; }
+    { std::lock_guard l(g_mu); g_tex_n.lost++; }
     vlog("TEXTURAS: " + s);
     if (first_time("tex " + s.substr(0, 20))) log("texturas: " + s);
 }
@@ -139,14 +139,14 @@ void tex_problem(const std::string& s) {
 // ---------------------------------------------------------------- estado de compute del juego
 void tex_track_pipeline(uint64_t* a) {
     if (tex_mode() == TEX_DRIVER || a[1] != VK_PIPELINE_BIND_POINT_COMPUTE) return;
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     g_tex_cb[reinterpret_cast<VkCommandBuffer>(a[0])].pipe = (VkPipeline)a[2];
 }
 void tex_track_push(uint64_t* a) {
     if (tex_mode() == TEX_DRIVER || !(a[2] & VK_SHADER_STAGE_COMPUTE_BIT)) return;
     auto* p = reinterpret_cast<const uint8_t*>(a[5]);
     TexPush n{(VkPipelineLayout)a[1], (VkShaderStageFlags)a[2], (uint32_t)a[3], {p, p + (uint32_t)a[4]}};
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     auto& v = g_tex_cb[reinterpret_cast<VkCommandBuffer>(a[0])].push;
     v.erase(std::remove_if(v.begin(), v.end(), [&](auto& x) { return x.offset >= n.offset && x.offset + x.data.size() <= n.offset + n.data.size(); }), v.end());
     v.push_back(std::move(n));
@@ -156,7 +156,7 @@ uint64_t sp_vkCmdBindDescriptorSets(uint64_t* a, void* f) {   // (cb, punto, lay
     auto* sets = reinterpret_cast<const VkDescriptorSet*>(a[5]);
     auto* dyn = reinterpret_cast<const uint32_t*>(a[7]);
     if (tex_mode() != TEX_DRIVER && a[1] == VK_PIPELINE_BIND_POINT_COMPUTE) {
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         auto& m = g_tex_cb[cb].sets;
         m.erase(m.lower_bound((uint32_t)a[3]), m.lower_bound((uint32_t)a[3] + (uint32_t)a[4]));
         m[(uint32_t)a[3]] = {(VkPipelineLayout)a[2], {sets, sets + (uint32_t)a[4]}, {dyn, dyn + (uint32_t)a[6]}};
@@ -165,7 +165,7 @@ uint64_t sp_vkCmdBindDescriptorSets(uint64_t* a, void* f) {   // (cb, punto, lay
     return 0;
 }
 void tex_restore(VkCommandBuffer cb) {
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     TexCb& c = g_tex_cb[cb];
     for (auto& [first, s] : c.sets)
         R<PFN_vkCmdBindDescriptorSets>("vkCmdBindDescriptorSets")(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, first, (uint32_t)s.sets.size(), s.sets.data(), (uint32_t)s.dyn.size(), s.dyn.data());
@@ -183,19 +183,31 @@ struct TexGpu {
     PFN_vkCmdPushDescriptorSetKHR push;
     TexTmp lut{}, rgba{}, bc7{};   // rgba y bc7: de paso, compartidos por todos los command buffers (hay una sola cola)
 };
-VkPipeline tex_pipeline(VkPipelineLayout layout, const uint32_t* spv, size_t n) {
+VkPipeline tex_pipeline(const char* what, VkPipelineLayout layout, const uint32_t* spv, size_t n) {
+    // Cada línea va a stderr.txt al momento: si el driver no vuelve, queda el inicio sin su fin.
+    auto note = [&](const std::string& t) { log(fmt("conversor BC7, %s: ", what) + t); vlog(fmt("conversor BC7, %s: ", what) + t); };
     VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, n, spv};
     VkShaderModule m;
-    if (R<PFN_vkCreateShaderModule>("vkCreateShaderModule")(g_dev, &mi, nullptr, &m) != VK_SUCCESS) return VK_NULL_HANDLE;
+    if (const VkResult r = driver_call("vkCreateShaderModule (conversor BC7)", R<PFN_vkCreateShaderModule>("vkCreateShaderModule"), g_dev, &mi, nullptr, &m); r != VK_SUCCESS) {
+        note(fmt("vkCreateShaderModule = %s", string_VkResult(r)));
+        return VK_NULL_HANDLE;
+    }
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = layout;
     VkPipeline p = VK_NULL_HANDLE;
-    R<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(g_dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p);
+    note(fmt("empieza a compilar a los %.1f s de onCreate", since_oncreate_ms() / 1000));
+    const int64_t start = now_ns();
+    const VkResult r = driver_call("vkCreateComputePipelines (conversor BC7)", [&] {
+        // PB3_BC7_RETRASO=segundos: imita un driver que tarda en compilar el codificador (solo para pruebas).
+        static const int delay = std::getenv("PB3_BC7_RETRASO") ? std::atoi(std::getenv("PB3_BC7_RETRASO")) : 0;
+        if (spv == g_plat->tex_encode && delay > 0) std::this_thread::sleep_for(std::chrono::seconds(delay));
+        return R<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(g_dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p);
+    });
+    note(fmt("termina a los %.1f s, en %.0f ms: %s", since_oncreate_ms() / 1000, (now_ns() - start) / 1e6, string_VkResult(r)));
     R<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(g_dev, m, nullptr);
     return p;
 }
-std::mutex g_tex_gpu_mu;
 TexGpu& tex_gpu() {   // con g_tex_gpu_mu
     static TexGpu g = [] {
         TexGpu x;
@@ -212,8 +224,8 @@ TexGpu& tex_gpu() {   // con g_tex_gpu_mu
         VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TexParams)};
         VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &x.dsl, 1, &pr};
         if (R<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(g_dev, &pi, nullptr, &x.layout) != VK_SUCCESS) return x;
-        x.decode = tex_pipeline(x.layout, g_plat->tex_decode, g_plat->tex_decode_bytes);
-        x.encode = tex_pipeline(x.layout, g_plat->tex_encode, g_plat->tex_encode_bytes);
+        x.decode = tex_pipeline("decodificador", x.layout, g_plat->tex_decode, g_plat->tex_decode_bytes);
+        x.encode = tex_pipeline("codificador", x.layout, g_plat->tex_encode, g_plat->tex_encode_bytes);
         x.ok = x.decode && x.encode;
         return x;
     }();
@@ -221,7 +233,7 @@ TexGpu& tex_gpu() {   // con g_tex_gpu_mu
 }
 // Compilar el codificador le cuesta a RADV ~6 s la primera vez (después sale de su caché): se empieza al crear el
 // dispositivo, en otro hilo, para no parar el que sube los mips.
-void tex_gpu_warm() { std::thread([] { std::lock_guard<std::mutex> l(g_tex_gpu_mu); tex_gpu(); }).detach(); }
+void tex_gpu_warm() { std::thread([] { std::lock_guard l(g_tex_gpu_mu); tex_gpu(); }).detach(); }
 // Graba la conversión y la copia de las regiones (ya con bufferOffset del juego) de un buffer de la GPU.
 void tex_upload_gpu(VkCommandBuffer cb, VkBuffer buf, const TexImg& t, VkImage img, VkImageLayout layout, uint32_t n, const VkBufferImageCopy* rg, PFN_vkCmdCopyBufferToImage copy) {
     uint64_t need = 0;
@@ -229,7 +241,7 @@ void tex_upload_gpu(VkCommandBuffer cb, VkBuffer buf, const TexImg& t, VkImage i
     VkBuffer lut, rgba, bc7;
     TexGpu* g;
     {
-        std::lock_guard<std::mutex> l(g_tex_gpu_mu);
+        std::lock_guard l(g_tex_gpu_mu);
         g = &tex_gpu();
         if (g->ok && !g->lut.buf) {
             uint8_t* p = nullptr;
@@ -246,7 +258,7 @@ void tex_upload_gpu(VkCommandBuffer cb, VkBuffer buf, const TexImg& t, VkImage i
         lut = g->lut.buf, rgba = g->rgba.buf, bc7 = g->bc7.buf;
     }
     VkBufferUsageFlags usage;
-    { std::lock_guard<std::mutex> l(g_mu); usage = g_bufs[buf].usage; }
+    { std::lock_guard l(g_mu); usage = g_bufs[buf].usage; }
     if (!g->ok || !lut || !rgba || !bc7 || !(usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) { tex_problem("ruta GPU no disponible"); return; }
     auto bind = [&](VkPipeline p, std::initializer_list<VkBuffer> bufs, const void* pc, uint32_t size) {
         VkDescriptorBufferInfo bi[3];
@@ -292,7 +304,7 @@ void tex_upload_gpu(VkCommandBuffer cb, VkBuffer buf, const TexImg& t, VkImage i
         }
     }
     tex_restore(cb);
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     g_tex_n.gpu += done, g_tex_n.gpu_texels += texels;
 }
 
@@ -309,7 +321,7 @@ void tex_ab_keep(VkImage img, const TexImg& t, const VkBufferImageCopy& r, uint3
     if (!on || tex_mode() != TEX_RGBA8) return;
     VkImageSubresourceLayers sub = r.imageSubresource;
     sub.baseArrayLayer += layer, sub.layerCount = 1;
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     g_tex_kept.push_back({img, t.af, sub, r.imageExtent, {p, p + n}});
 }
 void tex_swap_present(VkQueue q) {   // en vkQueuePresentKHR: la cola es de este hilo
@@ -318,7 +330,7 @@ void tex_swap_present(VkQueue q) {   // en vkQueuePresentKHR: la cola es de este
     via_bc7 = !via_bc7;
     std::vector<TexKept> kept;
     uint32_t fam;
-    { std::lock_guard<std::mutex> l(g_mu); for (auto& k : g_tex_kept) if (g_tex.count(k.img)) kept.push_back(k); fam = g_queue_family[q]; }
+    { std::lock_guard l(g_mu); for (auto& k : g_tex_kept) if (g_tex.count(k.img)) kept.push_back(k); fam = g_queue_family[q]; }
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, fam};
     VkCommandPool pool;
     VkCommandBuffer cb;
@@ -349,7 +361,7 @@ void tex_swap_present(VkQueue q) {   // en vkQueuePresentKHR: la cola es de este
         D<PFN_vkQueueSubmit>("vkQueueSubmit")(q, 1, &si, VK_NULL_HANDLE);
         idle(q);
         std::vector<TexTmp> v{t};
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         tex_free(v);
     }
     D<PFN_vkDestroyCommandPool>("vkDestroyCommandPool")(g_dev, pool, nullptr);
@@ -361,7 +373,7 @@ void tex_upload(VkCommandBuffer cb, VkBuffer buf, VkImage img, VkImageLayout lay
     TexImg t;
     uint8_t* map;
     {
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         t = g_tex[img];
         buf_name(buf, &map);
     }
@@ -411,7 +423,7 @@ void tex_upload(VkCommandBuffer cb, VkBuffer buf, VkImage img, VkImageLayout lay
         }
     }
     copy(cb, tmp.buf, img, layout, (uint32_t)out.size(), out.data());
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     g_tex_cb[cb].tmp.push_back(tmp);
     g_tex_n.cpu += out.size(), g_tex_n.texels += texels;
     g_tex_n.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -419,7 +431,7 @@ void tex_upload(VkCommandBuffer cb, VkBuffer buf, VkImage img, VkImageLayout lay
 uint64_t sp_vkBeginCommandBuffer(uint64_t* a, void* f) {
     auto* bi = reinterpret_cast<const VkCommandBufferBeginInfo*>(a[1]);
     if (tex_mode() != TEX_DRIVER) {
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         // Si se vuelve a grabar ya no está en uso: lo que quede de la vez anterior sobra.
         // shortcut: los temporales de un command buffer grabado y destruido sin enviarlo se quedan hasta que se reutilice
         // su handle; el juego envía todo lo que graba.
@@ -439,7 +451,7 @@ std::string tex_report() {   // con g_mu
 uint64_t sp_vkCmdCopyBufferToImage(uint64_t* a, void* f) {   // (cb, buffer, imagen, layout, n, regiones)
     auto* rg = reinterpret_cast<const VkBufferImageCopy*>(a[5]);
     if (texlog()) {
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         if (auto it = g_tex.find((VkImage)a[2]); it != g_tex.end())
             for (uint32_t i = 0; i < (uint32_t)a[4]; i++) {
                 auto& r = rg[i];
@@ -453,7 +465,7 @@ uint64_t sp_vkCmdCopyBufferToImage(uint64_t* a, void* f) {   // (cb, buffer, ima
             }
     }
     bool ours = false;
-    if (tex_mode() != TEX_DRIVER) { std::lock_guard<std::mutex> l(g_mu); ours = g_tex.count((VkImage)a[2]); }
+    if (tex_mode() != TEX_DRIVER) { std::lock_guard l(g_mu); ours = g_tex.count((VkImage)a[2]); }
     auto cb = reinterpret_cast<VkCommandBuffer>(a[0]);
     auto copy = FWD(f, PFN_vkCmdCopyBufferToImage);
     if (ours) tex_upload(cb, (VkBuffer)a[1], (VkImage)a[2], (VkImageLayout)a[3], (uint32_t)a[4], rg, copy);
@@ -464,7 +476,7 @@ uint64_t sp_vkCmdCopyBufferToImage(uint64_t* a, void* f) {   // (cb, buffer, ima
 uint64_t sp_vkCmdCopyImage(uint64_t* a, void* f) {   // (cb, origen, layout, destino, layout, n, regiones)
     auto* rg = reinterpret_cast<const VkImageCopy*>(a[6]);
     if (texlog()) {
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         if (g_tex.count((VkImage)a[1]) || g_tex.count((VkImage)a[3]))
             for (uint32_t i = 0; i < (uint32_t)a[5]; i++)
                 tex_line(tex_head("CopyImage") + tex_name((VkImage)a[1]) + "\t" + tex_name((VkImage)a[3]) + "\t" + sub_str(rg[i].srcSubresource, rg[i].srcOffset) + " -> " +
@@ -475,12 +487,12 @@ uint64_t sp_vkCmdCopyImage(uint64_t* a, void* f) {   // (cb, origen, layout, des
 }
 // Lo que el juego nunca hace con una textura ASTC (0c): no se convierte, solo se registra.
 void tex_unexpected(const char* what, VkImage i) {
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     if (tex_mode() != TEX_DRIVER && g_tex.count(i)) vlog(std::string("TEXTURAS: operación no prevista: ") + what), g_tex_n.lost++;
     if (g_tex.count(i) && texlog()) tex_line(tex_head(what) + tex_name(i) + "\t\t\t");
 }
 CopySource copy_source(VkImage image) {
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     if (auto it = g_copy_sources.find(image); it != g_copy_sources.end()) return it->second;
     for (const auto& [handle, swap] : g_swaps) {
         if (std::find(swap.images.begin(), swap.images.end(), image) != swap.images.end()) return {swap.fmt, swap.layers};
@@ -544,7 +556,7 @@ uint64_t sp_vkCmdBlitImage(uint64_t* a, void* f) {
 }
 uint64_t sp_vkCmdCopyBuffer(uint64_t* a, void* f) {
     if (texlog()) {   // la lectura de vuelta de MipGen: de un buffer de la GPU a uno mapeado
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         auto* r = reinterpret_cast<const VkBufferCopy*>(a[4]);
         if (!(g_bufs[(VkBuffer)a[1]].usage & ~0x23u) && g_bufs[(VkBuffer)a[2]].usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT)
             tex_line(tex_head("CopyBuffer") + buf_name((VkBuffer)a[1], nullptr) + "\t" + buf_name((VkBuffer)a[2], nullptr) + fmt("\t+%llu %llu bytes\t", (unsigned long long)r->dstOffset, (unsigned long long)r->size));
@@ -555,7 +567,7 @@ uint64_t sp_vkCmdCopyBuffer(uint64_t* a, void* f) {
 uint64_t sp_vkQueueSubmit(uint64_t* a, void* f) {   // (cola, n, submits, fence)
     auto* si = reinterpret_cast<const VkSubmitInfo*>(a[2]);
     if (texlog()) {
-        std::lock_guard<std::mutex> l(g_mu);
+        std::lock_guard l(g_mu);
         for (uint32_t i = 0; i < (uint32_t)a[1]; i++)
             for (uint32_t k = 0; k < si[i].commandBufferCount; k++) {
                 auto it = g_tex_pend.find(si[i].pCommandBuffers[k]);
@@ -568,7 +580,7 @@ uint64_t sp_vkQueueSubmit(uint64_t* a, void* f) {   // (cola, n, submits, fence)
     auto submit = FWD(f, PFN_vkQueueSubmit);
     VkResult r = submit(q, (uint32_t)a[1], si, (VkFence)a[3]);
     if (tex_mode() == TEX_DRIVER) return RES(r);
-    std::lock_guard<std::mutex> l(g_mu);
+    std::lock_guard l(g_mu);
     tex_reap();
     TexFlight fl{};
     for (uint32_t i = 0; r == VK_SUCCESS && i < (uint32_t)a[1]; i++)
@@ -581,7 +593,7 @@ uint64_t sp_vkQueueSubmit(uint64_t* a, void* f) {   // (cola, n, submits, fence)
     // Un envío vacío con fence propio termina cuando termina todo lo anterior de la cola. El juego ya serializa los
     // accesos a la cola y este va dentro de su misma llamada.
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (R<PFN_vkCreateFence>("vkCreateFence")(g_dev, &fi, nullptr, &fl.fence) != VK_SUCCESS || submit(q, 0, nullptr, fl.fence) != VK_SUCCESS) {
+    if (R<PFN_vkCreateFence>("vkCreateFence")(g_dev, &fi, nullptr, &fl.fence) != VK_SUCCESS || driver_call("vkQueueSubmit (texturas)", submit, q, 0, nullptr, fl.fence) != VK_SUCCESS) {
         vlog("TEXTURAS: sin fence para liberar el staging");   // se pierde esa memoria: mejor que liberarla en uso
         return RES(r);
     }

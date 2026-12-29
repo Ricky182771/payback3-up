@@ -146,6 +146,7 @@ uint64_t activity_native(const std::string& name);   // dirección del nativo re
 void set_save_pending(bool (*f)());   // ¿quedan partidas por escribir? El cierre espera a que no
 void set_host_pump(int (*pump)());   // devuelve un HostEvent (HOST_NONE si no hay más)
 double since_oncreate_ms();          // ms desde initializeNativeCode
+bool activity_paused();              // entre onPause y onResume
 
 // ---------------------------------------------------------------- utilidades para los shims
 inline uint64_t X(const Ctx* c, int i) { return c->x[i]; }
