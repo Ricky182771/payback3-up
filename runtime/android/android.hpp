@@ -103,8 +103,13 @@ struct VkPlatform {
     // Lo mismo en compute, para los datos que escribe la GPU: SPIR-V (tamaño en bytes) y las tablas del decodificador.
     const uint32_t *tex_decode = nullptr, *tex_encode = nullptr, *tex_lut = nullptr;
     size_t tex_decode_bytes = 0, tex_encode_bytes = 0, tex_lut_bytes = 0;
+    // El VkPipelineCache de esos dos shaders, en disco. load: nullptr si vale para esa clave o por qué no.
+    const char* (*load_pipelines)(const std::string& key, std::vector<uint8_t>* data) = nullptr;
+    bool (*save_pipelines)(const std::string& key, const std::vector<uint8_t>& data) = nullptr;
 };
 void set_vk_platform(const VkPlatform* p);
+// Compila los shaders del conversor sin abrir el juego y guarda su VkPipelineCache, si el de disco no vale (vk_prepare.inc).
+int vk_prepare_converter();
 float vk_fixed_scene_scale();
 void vk_request_render(bool configured);
 bool vk_take_swap_extent(uint32_t& w, uint32_t& h);

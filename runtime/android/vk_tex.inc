@@ -183,6 +183,35 @@ struct TexGpu {
     PFN_vkCmdPushDescriptorSetKHR push;
     TexTmp lut{}, rgba{}, bc7{};   // rgba y bc7: de paso, compartidos por todos los command buffers (hay una sola cola)
 };
+// El codificador puede tardar segundos o minutos en compilar. El lanzador lo hace antes de abrir el juego (vk_prepare.inc) y deja
+// el VkPipelineCache en disco; el juego solo lo carga. Si falta o no vale, compila como si no existiera.
+VkPipelineCache g_tex_pipelines = VK_NULL_HANDLE;
+bool g_tex_preparing = false, g_tex_loaded = false;
+std::atomic<int> g_tex_step{0};   // el shader que se compila: 1 o 2
+std::string tex_pipelines_key(VkPhysicalDevice physical) {
+    VkPhysicalDeviceProperties p;
+    instance_proc<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(physical, &p);
+    std::string key = fmt("%08x %08x %08x ", p.vendorID, p.deviceID, p.driverVersion);
+    key.append(reinterpret_cast<const char*>(p.pipelineCacheUUID), VK_UUID_SIZE);
+    key.append(reinterpret_cast<const char*>(g_plat->tex_decode), g_plat->tex_decode_bytes);
+    return key.append(reinterpret_cast<const char*>(g_plat->tex_encode), g_plat->tex_encode_bytes);
+}
+void tex_open_pipelines() {
+    std::vector<uint8_t> data;
+    if (!g_tex_preparing) {
+        if (!g_plat->load_pipelines) return;
+        const char* problem = g_plat->load_pipelines(tex_pipelines_key(g_phys), &data);
+        const std::string s = std::string("conversor BC7: el caché de pipelines ") + (problem ? problem : "vale");
+        log(s), vlog(s);
+        if (problem) return;
+    }
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, data.size(), data.data()};
+    if (const VkResult r = D<PFN_vkCreatePipelineCache>("vkCreatePipelineCache")(g_dev, &ci, nullptr, &g_tex_pipelines); r != VK_SUCCESS) {
+        g_tex_pipelines = VK_NULL_HANDLE;
+        log(fmt("conversor BC7: vkCreatePipelineCache = %s", string_VkResult(r)));
+    }
+    g_tex_loaded = g_tex_pipelines && !g_tex_preparing;
+}
 VkPipeline tex_pipeline(const char* what, VkPipelineLayout layout, const uint32_t* spv, size_t n) {
     // Cada línea va a stderr.txt al momento: si el driver no vuelve, queda el inicio sin su fin.
     auto note = [&](const std::string& t) { log(fmt("conversor BC7, %s: ", what) + t); vlog(fmt("conversor BC7, %s: ", what) + t); };
@@ -196,13 +225,14 @@ VkPipeline tex_pipeline(const char* what, VkPipelineLayout layout, const uint32_
     ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", nullptr};
     ci.layout = layout;
     VkPipeline p = VK_NULL_HANDLE;
+    g_tex_step = spv == g_plat->tex_encode ? 2 : 1;
     note(fmt("empieza a compilar a los %.1f s de onCreate", since_oncreate_ms() / 1000));
     const int64_t start = now_ns();
     const VkResult r = driver_call("vkCreateComputePipelines (conversor BC7)", [&] {
         // PB3_BC7_RETRASO=segundos: imita un driver que tarda en compilar el codificador (solo para pruebas).
         static const int delay = std::getenv("PB3_BC7_RETRASO") ? std::atoi(std::getenv("PB3_BC7_RETRASO")) : 0;
-        if (spv == g_plat->tex_encode && delay > 0) std::this_thread::sleep_for(std::chrono::seconds(delay));
-        return R<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(g_dev, VK_NULL_HANDLE, 1, &ci, nullptr, &p);
+        if (spv == g_plat->tex_encode && delay > 0 && !g_tex_loaded) std::this_thread::sleep_for(std::chrono::seconds(delay));
+        return R<PFN_vkCreateComputePipelines>("vkCreateComputePipelines")(g_dev, g_tex_pipelines, 1, &ci, nullptr, &p);
     });
     note(fmt("termina a los %.1f s, en %.0f ms: %s", since_oncreate_ms() / 1000, (now_ns() - start) / 1e6, string_VkResult(r)));
     R<PFN_vkDestroyShaderModule>("vkDestroyShaderModule")(g_dev, m, nullptr);
@@ -224,6 +254,7 @@ TexGpu& tex_gpu() {   // con g_tex_gpu_mu
         VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(TexParams)};
         VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &x.dsl, 1, &pr};
         if (R<PFN_vkCreatePipelineLayout>("vkCreatePipelineLayout")(g_dev, &pi, nullptr, &x.layout) != VK_SUCCESS) return x;
+        tex_open_pipelines();
         x.decode = tex_pipeline("decodificador", x.layout, g_plat->tex_decode, g_plat->tex_decode_bytes);
         x.encode = tex_pipeline("codificador", x.layout, g_plat->tex_encode, g_plat->tex_encode_bytes);
         x.ok = x.decode && x.encode;
@@ -231,8 +262,8 @@ TexGpu& tex_gpu() {   // con g_tex_gpu_mu
     }();
     return g;
 }
-// Compilar el codificador le cuesta a RADV ~6 s la primera vez (después sale de su caché): se empieza al crear el
-// dispositivo, en otro hilo, para no parar el que sube los mips.
+// Sin el caché de disco, compilar el codificador le cuesta a RADV entre 6 y 34 s: se empieza al crear el dispositivo, en otro
+// hilo, para no parar el que sube los mips hasta que los necesite.
 void tex_gpu_warm() { std::thread([] { std::lock_guard l(g_tex_gpu_mu); tex_gpu(); }).detach(); }
 // Graba la conversión y la copia de las regiones (ya con bufferOffset del juego) de un buffer de la GPU.
 void tex_upload_gpu(VkCommandBuffer cb, VkBuffer buf, const TexImg& t, VkImage img, VkImageLayout layout, uint32_t n, const VkBufferImageCopy* rg, PFN_vkCmdCopyBufferToImage copy) {

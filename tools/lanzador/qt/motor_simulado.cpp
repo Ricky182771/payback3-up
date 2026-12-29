@@ -213,6 +213,11 @@ int main(int argc, char **argv)
                              {"registro", ficheroLog}});
             return fin(1);
         }
+        if (modo == "conversor") {
+            enviar("etapa", {{"id", "conversor"}, {"detalle", "Compilando"}});
+            enviar("progreso", {{"id", "conversor"}, {"hecho", 0}, {"total", QJsonValue()}, {"detalle", "Shader 2 de 2 · 1 min 05 s"}});
+            return fin(std::cin.get() == EOF ? 130 : 1);
+        }
         if (modo == "jugando")
             std::this_thread::sleep_for(std::chrono::milliseconds(600));
         return fin(hecho == etapas.size() ? 0 : 1);

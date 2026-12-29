@@ -2,6 +2,8 @@
 
 estado no escribe. requisitos publica estado y comprobaciones. preparar acepta una ruta
 opcional y conserva la selección hasta extraerla. jugar exige una instalación lista.
+Los dos crean antes, si falta o cambió el controlador, el caché del conversor de texturas
+(etapa conversor). progreso con total null: no se sabe cuánto falta.
 SIGTERM cancela la preparación. Con PB3_LANZADOR_STDIN=1, cerrar stdin también cancela
 la operación. fin cierra la operación con el estado actual.
 
@@ -138,7 +140,7 @@ class Avance:
     def __call__(self, hecho, total, detalle=""):
         self.ui.control.comprobar()
         ahora = time.monotonic()
-        if hecho < total and ahora - self.ultimo < 0.12:
+        if total and hecho < total and ahora - self.ultimo < 0.12:
             return
         self.ultimo = ahora
         emitir("progreso", id=self.nombre, hecho=hecho, total=total, detalle=detalle)
@@ -314,7 +316,9 @@ def ejecutar(motor, ui, accion, ruta, pedido):
         version, juego = motor.juego_preparado()
         sha = motor.leer_json(os.path.join(juego, "completo.json"))["so_sha256"]
         motor.crear_port_toml(version)
-        motor.jugar(ui, version, juego, motor.ruta_lib(version, sha))
+        lib = motor.ruta_lib(version, sha)
+        motor.preparar_conversor(ui, lib)
+        motor.jugar(ui, version, juego, lib)
 
 
 def abrir_registro(motor, escribir):

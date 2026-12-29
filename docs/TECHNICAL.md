@@ -87,6 +87,10 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
   GPU memory for the whole system during the first mission, against 2.5 GB with emulation. Average quality is 45.6 dB PSNR over the 81 textures.
 - Data written by the CPU is converted there (basis_universal's bc7f) and cached on disk. Data written by the GPU (mipmaps on the first run) is converted by two compute
   passes, ASTC → RGBA8 → BC7, and is not cached because its quality is lower.
+- Compiling those two shaders takes RADV 6 s on an idle CPU and over 30 s while the game loads, and the game cannot draw until they are ready. So the launcher compiles
+  them before the game opens (`pb3_m4 --conversor`, `vk_prepare.inc`), on the GPU and with the device options the game will use, and stores the `VkPipelineCache` in
+  `bc7/conversor.bin`. The file is identified by GPU, driver version, `pipelineCacheUUID` and shader contents, and carries a hash. The launcher checks it before every
+  start, which takes 0.1 s, and compiles again when it does not match. If the game itself finds no valid file, it compiles while running, as before.
 - Cache files are written to a temporary name, synced and renamed, and carry a hash. Killing the process repeatedly never left a damaged entry.
 - Host-visible memory that is not cached is remapped to a cached type: the game reads it back every frame, and doing so uncached took 27 % of the CPU time.
 - The game stamps its own mipmap cache with the path, size and date of the APK, so the launcher gives the copied `base.apk` a fixed date. With another date the
@@ -99,7 +103,7 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
 If 10 s pass without a presented frame while the window is visible and the game is not paused, `vk_watch.inc` appends a report to `atasco.txt`, next to `stderr.txt`, and
 repeats it at 30 and 60 s: the Vulkan call each thread is in, who holds and who waits for the layer's mutexes, the copy fence, the last `VkResult` and the memory in use. It
 only reads atomics, so it still works when those mutexes are stuck, and it never stops the game. The start, end and result of each texture converter compilation go to
-`stderr.txt`. `PB3_BC7_RETRASO=60` adds 60 s to the encoder's compilation, to test a slow driver.
+`stderr.txt`. `PB3_BC7_RETRASO=60` adds 60 s to the encoder's compilation, in the launcher or in the game, to test a slow driver.
 
 ### Frame limit
 

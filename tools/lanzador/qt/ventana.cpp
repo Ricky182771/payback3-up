@@ -194,6 +194,7 @@ Ventana::Ventana(ComandoMotor comando, const QString &ruta, bool espanolSistema)
     cabecera->addLayout(preferencias);
 
     titulo = etiqueta();
+    titulo->setObjectName("titulo");
     destacar(titulo, 4);
     detalle = etiqueta();
     detalle->setObjectName("detalle");
@@ -579,6 +580,11 @@ bool Ventana::eventFilter(QObject *objeto, QEvent *evento)
     return QWidget::eventFilter(objeto, evento);
 }
 
+bool Ventana::compilandoGpu() const
+{
+    return actividad.value("id") == "conversor";
+}
+
 QString Ventana::textoActividad() const
 {
     if (cancelando && esImportacion(accion))
@@ -588,11 +594,13 @@ QString Ventana::textoActividad() const
     if (actividad.isEmpty())
         return texto("Iniciando…", "Starting…");
 
+    const auto avisoGpu = texto("Compilando el conversor de texturas para tu GPU. Puede tardar varios minutos.",
+                                "Compiling the texture converter for your GPU. This can take several minutes.");
     auto detalleMotor = actividad.value("detalle").toString();
     if (actividad.value("tipo") == "progreso") {
         if (!espanol)
             detalleMotor.replace(" de ", " of ").replace(" texturas", " textures");
-        return detalleMotor;
+        return compilandoGpu() ? avisoGpu + " " + detalleMotor : detalleMotor;
     }
     const QHash<QString, QString> etapas{
         {"verificar", texto("Verificando los APK…", "Checking the APKs…")},
@@ -602,6 +610,7 @@ QString Ventana::textoActividad() const
         {"compilar", texto("Recompilando el juego…", "Recompiling the game…")},
         {"enlazar", texto("Enlazando el juego…", "Linking the game…")},
         {"texturas", texto("Convirtiendo texturas a BC7…", "Converting textures to BC7…")},
+        {"conversor", avisoGpu},
         {"jugar", texto("Abriendo el juego…", "Starting the game…")},
         {"adb-detectar", texto("Buscando el teléfono con ADB…", "Looking for the phone with ADB…")},
         {"adb-descargar", texto("Descargando ADB de Google…", "Downloading ADB from Google…")},
@@ -671,12 +680,13 @@ void Ventana::actualizar()
     const bool reposo = accion.isEmpty();
     const bool preparando = accion == "preparar";
     const bool importando = esImportacion(accion);
-    const bool operacionCancelable = preparando || importando;
+    const bool preparandoGpu = accion == "jugar" && compilandoGpu();
+    const bool operacionCancelable = preparando || importando || preparandoGpu;
     const bool lista = fase == "lista" && rutaNueva.isEmpty();
     const bool continuar = fase == "pendiente" && rutaNueva.isEmpty();
     const bool desdeTelefono = continuar && estado.value("adb").toBool();
 
-    if (preparando) {
+    if (preparando || preparandoGpu) {
         titulo->setText(cancelando ? texto("Cancelando preparación…", "Cancelling preparation…")
                                    : texto("Preparando el juego", "Preparing the game"));
     } else if (importando) {
@@ -904,10 +914,11 @@ void Ventana::recibir(const QJsonObject &datos)
             avance->setRange(0, 0);
         }
     } else if (tipo == "progreso" && !cancelando) {
+        const bool sinTotal = datos.value("total").isNull();
         const auto total = datos.value("total").toInteger();
         const auto hecho = datos.value("hecho").toInteger();
         const auto fraccion = total > 0 ? double(qMin(hecho, total)) / double(total) : 1.0;
-        avance->setRange(0, 100);
+        avance->setRange(0, sinTotal ? 0 : 100);
         avance->setValue(qRound(100 * fraccion));
         if (!textoMotor.isEmpty())
             actividad = datos;
@@ -1014,7 +1025,7 @@ void Ventana::closeEvent(QCloseEvent *evento)
     }
     evento->ignore();
     cerrando = true;
-    if (accion == "jugar")
+    if (accion == "jugar" && !compilandoGpu())
         hide();
     else
         cancelar();

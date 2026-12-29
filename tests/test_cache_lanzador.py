@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import warnings
 from pathlib import Path
@@ -141,6 +142,58 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
             self.assertEqual(motor["recompilar"](ui, version, str(juego)), lib2)
             self.assertEqual(ejecutar.call_count, 1)
 
+
+    def test_conversor(self):
+        """El conversor de la GPU: progreso, silencio si el caché vale, errores claros y cancelación que mata al compilador."""
+        with tempfile.TemporaryDirectory() as tmp:
+            raiz = Path(tmp)
+            (raiz / "share/payback3-up").mkdir(parents=True)
+            (raiz / "share/payback3-up/VERSION").write_text("0.8.4-1\n")
+            falso = raiz / "libexec/payback3-up/pb3_m4"
+            falso.parent.mkdir(parents=True)
+            with (patch.dict(os.environ, {"PB3_PREFIX": tmp, "XDG_CACHE_HOME": tmp + "/cache", "XDG_CONFIG_HOME": tmp + "/config"}),
+                  patch.object(sys, "path", [str(ROOT / "tools/py"), str(ROOT / "tools/lanzador"), *sys.path]),
+                  contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings()):
+                warnings.simplefilter("ignore")
+                e = runpy.run_path(str(ROOT / "tools/lanzador/payback3-up"), run_name="prueba")["preparar_conversor"].__globals__
+
+                def correr(guion, al_avanzar=lambda ui: None):
+                    falso.write_text(f"#!/bin/sh\n[ \"$*\" = --conversor ] && [ \"$PB3_CACHE\" = {tmp}/cache/payback3 ] || exit 9\n{guion}\n")
+                    falso.chmod(0o755)
+                    avisos = []
+
+                    class Ui(e["Interfaz"]):
+                        def progreso(self, nombre, titulo):
+                            avisos.append((nombre, titulo))
+
+                            class Avance:
+                                fin = staticmethod(lambda texto: avisos.append(texto))
+
+                                def __call__(_, hecho, total, detalle):
+                                    avisos.append((total, detalle))
+                                    al_avanzar(self)
+                            return Avance()
+                    e["preparar_conversor"](Ui(), str(raiz / "lib/libpb3.so"))
+                    return avisos
+
+                self.assertEqual(correr("echo '[conversor] el caché de GPU vale'"), [])
+                compila = "echo '[conversor] compila: el caché no existe (GPU)'; echo '[conversor] shader 2 de 2, 65 s'"
+                avisos = correr(compila)
+                self.assertEqual(avisos[0][0], "conversor")
+                self.assertIn("varios minutos", avisos[0][1])
+                self.assertEqual(avisos[1:], [(None, "Shader 2 de 2 · 1 min 05 s"), "conversor listo"])
+                with self.assertRaisesRegex(e["Fallo"], "^No hay una GPU compatible$"):
+                    correr("echo '[conversor] error: No hay una GPU compatible'; exit 1")
+                with self.assertRaisesRegex(e["Fallo"], "su controlador falló"):
+                    correr("kill -SEGV $$")
+                with self.assertRaises(e["Cancelado"]):
+                    correr(f"echo $$ > {tmp}/pid; {compila}; exec sleep 60", lambda ui: ui.control.cancelada.set())
+                pid = int((raiz / "pid").read_text())
+                for _ in range(50):
+                    if not Path(f"/proc/{pid}").exists():
+                        break
+                    time.sleep(0.1)
+                self.assertFalse(Path(f"/proc/{pid}").exists())
 
     def test_espacio_para_reanudar_y_discos_separados(self):
         # Los límites se evalúan en bytes y se suman solo si ambas rutas comparten disco.

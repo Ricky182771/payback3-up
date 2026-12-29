@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -2359,5 +2360,7 @@ void vk_report() {
 }
 
 void set_stop_hook(void (*hook)(const std::string& what, const std::string& dump)) { g_stop = hook; }
+
+#include "vk_prepare.inc"
 
 }  // namespace rt::android

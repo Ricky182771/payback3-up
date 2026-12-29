@@ -496,6 +496,46 @@ private slots:
         QTRY_COMPARE(cerrada.size(), 1);
     }
 
+    void conversorAntesDeJugar()
+    {
+        qputenv("PB3_PRUEBA_MODO", "conversor");
+        QFile pasos(home->filePath("pasos"));
+        QVERIFY(pasos.open(QIODevice::WriteOnly));
+        QCOMPARE(pasos.write("1234567"), 7);
+        pasos.close();
+
+        Ventana ventana(comando(), {}, false);
+        ventana.resize(420, 390);
+        ventana.show();
+        ventana.arrancar();
+        auto *principal = ventana.findChild<QPushButton *>("principal");
+        auto *detener = ventana.findChild<QPushButton *>("cancelar");
+        auto *avance = ventana.findChild<QProgressBar *>("avance");
+        auto *detalle = ventana.findChild<QLabel *>("detalle");
+        QTRY_VERIFY(principal->isEnabled());
+        principal->click();
+        QTRY_VERIFY(detalle->text().endsWith("This can take several minutes. Shader 2 of 2 · 1 min 05 s"));
+        QCOMPARE(ventana.findChild<QLabel *>("titulo")->text(), "Preparing the game");
+        QVERIFY(detener->isVisible() && detener->isEnabled());
+        QVERIFY(avance->isVisible());
+        QCOMPARE(avance->maximum(), 0);
+        const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        if (!capturas.isEmpty())
+            QVERIFY(ventana.grab().save(QDir(capturas).filePath("conversor.png")));
+        QTest::keyClick(&ventana, Qt::Key_Escape);
+        QTRY_VERIFY(principal->isEnabled());
+        QCOMPARE(principal->text(), "&Play");
+        QVERIFY(ventana.findChild<QLabel *>("aviso")->isVisible());
+
+        // Cerrar la ventana mientras compila cancela; no se queda oculta esperando.
+        principal->click();
+        QTRY_VERIFY(detener->isVisible());
+        QSignalSpy cerrada(&ventana, &Ventana::cerrada);
+        QVERIFY(!ventana.close());
+        QVERIFY(ventana.isVisible());
+        QTRY_COMPARE(cerrada.size(), 1);
+    }
+
     void selectorYTema()
     {
         const auto ruta = home->filePath("Selección con espacios.apk");
