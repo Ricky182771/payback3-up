@@ -91,6 +91,7 @@ position. Source controls and the menu live in `input.cpp` and `hud.inc`. The na
   them before the game opens (`pb3_m4 --conversor`, `vk_prepare.inc`), on the GPU and with the device options the game will use, and stores the `VkPipelineCache` in
   `bc7/conversor.bin`. The file is identified by GPU, driver version, `pipelineCacheUUID` and shader contents, and carries a hash. The launcher checks it before every
   start, which takes 0.1 s, and compiles again when it does not match. If the game itself finds no valid file, it compiles while running, as before.
+  A failed compilation does not block the game: the user can retry or open it anyway. Only missing Vulkan or an incompatible GPU does.
 - Cache files are written to a temporary name, synced and renamed, and carry a hash. Killing the process repeatedly never left a damaged entry.
 - Host-visible memory that is not cached is remapped to a cached type: the game reads it back every frame, and doing so uncached took 27 % of the CPU time.
 - The game stamps its own mipmap cache with the path, size and date of the APK, so the launcher gives the copied `base.apk` a fixed date. With another date the

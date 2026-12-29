@@ -133,6 +133,10 @@ class Cancelado(Fallo):
     pass
 
 
+class FalloConversor(Fallo):
+    """El conversor no se pudo compilar, pero el juego puede abrirse."""
+
+
 class FalloJuego(Fallo):
     def __init__(self, mensaje, registro):
         super().__init__(mensaje)
@@ -211,6 +215,9 @@ class Control:
         return p.returncode, salida.decode(errors="replace")
 
 
+AVISO_CONVERSOR = "Si abres el juego así, puede haber texturas incompletas o una pausa larga al cargar."
+
+
 class Interfaz:
     def __init__(self):
         self.terminal = sys.stdin.isatty() and sys.stdout.isatty()
@@ -250,6 +257,18 @@ class Interfaz:
             r = self.leer_terminal("Ruta del APK o de la carpeta: ").strip().strip("'\"")
             return os.path.expanduser(r) if r else None
         raise Fallo(texto + " Ejecuta: payback3-up RUTA")
+
+    def reintentar_conversor(self, fallo):
+        """True: reintentar. False: abrir el juego sin el conversor compilado."""
+        self.error(f"{fallo}\n{AVISO_CONVERSOR}")
+        if not self.terminal or os.environ.get("PB3_SOLO_PREPARAR"):
+            return False   # sin nadie a quien preguntar no se bloquea el juego
+        while True:
+            r = self.leer_terminal("[r] Reintentar, [a] Abrir de todos modos, [s] Salir: ").strip().lower()
+            if r in ("r", "a"):
+                return r == "r"
+            if r == "s":
+                raise Cancelado("No se abrió el juego.")
 
     def etapa(self, nombre, titulo):
         self.control.comprobar()
@@ -910,13 +929,23 @@ def preparar_texturas(ui, juego, lib):
 
 
 def preparar_conversor(ui, lib):
+    while True:
+        try:
+            return compilar_conversor(ui, lib)
+        except FalloConversor as e:
+            if not ui.reintentar_conversor(e):
+                ui.registro("Se sigue sin el conversor de texturas compilado.")
+                return
+
+
+def compilar_conversor(ui, lib):
     """pb3_m4 --conversor: compila para la GPU del juego los shaders que convierten texturas, si el caché de disco no vale ya.
 
     Lo comprueba en cada arranque (0,1 s): el controlador puede cambiar sin que cambie nada del port."""
-    pr, error = None, ""
+    pr, error, clase = None, "", FalloConversor
 
     def linea(l):
-        nonlocal pr, error
+        nonlocal pr, error, clase
         l = l.strip()
         if l.startswith("[conversor] compila: "):
             ui.registro(l)
@@ -925,11 +954,13 @@ def preparar_conversor(ui, lib):
             pr(0, None, f"Shader {m[1]} de {m[2]} · {minutos(m[3])}")
         elif l.startswith("[conversor] error: "):
             error = l.removeprefix("[conversor] error: ")
+        elif l.startswith("[conversor] bloquea: "):   # sin Vulkan o sin GPU compatible el juego tampoco abre
+            error, clase = l.removeprefix("[conversor] bloquea: "), Fallo
 
     r, salida = ui.control.ejecutar([programa_juego(lib, "pb3_m4"), "--conversor"], env=entorno_juego(lib), linea=linea)
     if r:
         ui.registro(salida[-2000:])
-        raise Fallo(error or f"El conversor de texturas no se pudo compilar para tu GPU: su controlador falló ({r}). Actualízalo y vuelve a intentarlo.")
+        raise clase(error or f"El conversor de texturas no se pudo compilar para tu GPU: su controlador falló ({r}). Actualízalo y vuelve a intentarlo.")
     if pr:
         pr.fin("conversor listo")
 

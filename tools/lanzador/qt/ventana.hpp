@@ -64,6 +64,7 @@ private:
     void cancelar();
     void abrirRegistro();
     void ofrecerAdb();
+    void ofrecerConversor(const QString &operacion);
 
     const ComandoMotor comando;
     Motor motor;

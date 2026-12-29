@@ -289,11 +289,13 @@ int prepare_converter() {
     rt::android::vk_load();
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "windows,wayland,x11,offscreen");   // sin escritorio (preparar por SSH) también vale
     if (!SDL_Init(SDL_INIT_VIDEO)) return fail(std::string("No se pudo iniciar el vídeo. ") + SDL_GetError());
-    g_win = SDL_CreateWindow("Payback 3 UP", 64, 64, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
-    if (!g_win) {
-        std::fprintf(stderr, "[sdl] SDL_CreateWindow: %s\n", SDL_GetError());
-        return fail("Vulkan no funciona en este equipo. Instala o actualiza el controlador de tu GPU.");
+    if (!SDL_Vulkan_LoadLibrary(nullptr)) {
+        std::fprintf(stderr, "[sdl] SDL_Vulkan_LoadLibrary: %s\n", SDL_GetError());
+        std::puts("[conversor] bloquea: Vulkan no funciona en este equipo. Instala o actualiza el controlador de tu GPU.");
+        return 1;
     }
+    g_win = SDL_CreateWindow("Payback 3 UP", 64, 64, SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN);
+    if (!g_win) return fail(std::string("No se pudo crear la ventana de Vulkan. ") + SDL_GetError());
     static rt::android::VkPlatform plat;
     gpu_platform(plat, cfg);
     rt::android::set_vk_platform(&plat);

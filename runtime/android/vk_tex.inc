@@ -186,7 +186,7 @@ struct TexGpu {
 // El codificador puede tardar segundos o minutos en compilar. El lanzador lo hace antes de abrir el juego (vk_prepare.inc) y deja
 // el VkPipelineCache en disco; el juego solo lo carga. Si falta o no vale, compila como si no existiera.
 VkPipelineCache g_tex_pipelines = VK_NULL_HANDLE;
-bool g_tex_preparing = false, g_tex_loaded = false;
+bool g_tex_loaded = false;
 std::atomic<int> g_tex_step{0};   // el shader que se compila: 1 o 2
 std::string tex_pipelines_key(VkPhysicalDevice physical) {
     VkPhysicalDeviceProperties p;

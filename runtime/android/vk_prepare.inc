@@ -3,7 +3,7 @@
 // Sigue el camino del juego, con sus mismos shims (instancia, superficie, elección de GPU y dispositivo): así la GPU y las opciones
 // del dispositivo, que el driver puede meter en la clave de sus pipelines, son las que el juego tendrá.
 // Lo que lee el lanzador, por stdout: "[conversor] compila: MOTIVO", "[conversor] shader N de 2, S s" cada segundo y
-// "[conversor] error: MENSAJE". Si el caché vale, nada de eso.
+// "[conversor] error: MENSAJE", o "[conversor] bloquea: MENSAJE" si el juego tampoco podría abrirse. Si el caché vale, nada de eso.
 
 namespace {
 void prepare_say(const std::string& s) {
@@ -11,6 +11,7 @@ void prepare_say(const std::string& s) {
     std::fflush(stdout);   // el lanzador lo lee por una tubería
 }
 int prepare_fail(const std::string& s) { prepare_say("error: " + s); return EXIT_FAILURE; }
+int prepare_block(const std::string& s) { prepare_say("bloquea: " + s); return EXIT_FAILURE; }   // falta Vulkan o una GPU compatible
 int prepare_on(VkInstance instance) {
     const std::string driver = "Instala o actualiza el controlador de tu GPU.";
     uint64_t surface = 0;
@@ -21,7 +22,7 @@ int prepare_on(VkInstance instance) {
     if (select_physical_device()) {
         g_gpu_selection = choose_gpu(instance, enumerate);
         if (g_gpu_selection->result == VK_ERROR_INCOMPATIBLE_DRIVER)
-            return prepare_fail("No hay una GPU compatible con el juego para gpu.dispositivo = \"" + g_plat->device_selector +
+            return prepare_block("No hay una GPU compatible con el juego para gpu.dispositivo = \"" + g_plat->device_selector +
                                 "\". Revisa ese ajuste en Configuración o actualiza el controlador de tu GPU.");
         if (g_gpu_selection->result != VK_SUCCESS) return prepare_fail(fmt("Vulkan no pudo buscar la GPU (%s). ", string_VkResult(g_gpu_selection->result)) + driver);
     }
@@ -30,7 +31,7 @@ int prepare_on(VkInstance instance) {
     sp_vkEnumeratePhysicalDevices(ea, (void*)enumerate);
     std::vector<VkPhysicalDevice> devices(count);
     ea[2] = (uint64_t)devices.data();
-    if (!count || (VkResult)(int32_t)sp_vkEnumeratePhysicalDevices(ea, (void*)enumerate) < 0) return prepare_fail("Vulkan no encontró ninguna GPU. " + driver);
+    if (!count || (VkResult)(int32_t)sp_vkEnumeratePhysicalDevices(ea, (void*)enumerate) < 0) return prepare_block("Vulkan no encontró ninguna GPU. " + driver);
     const VkPhysicalDevice physical = devices[0];   // sin selector (Windows) el juego toma la primera
     VkPhysicalDeviceProperties props;
     instance_proc<PFN_vkGetPhysicalDeviceProperties>("vkGetPhysicalDeviceProperties")(physical, &props);
@@ -48,7 +49,7 @@ int prepare_on(VkInstance instance) {
     VkPhysicalDeviceFeatures features;
     uint64_t fa[2]{(uint64_t)physical, (uint64_t)&features};
     sp_vkGetPhysicalDeviceFeatures(fa, (void*)instance_proc<PFN_vkGetPhysicalDeviceFeatures>("vkGetPhysicalDeviceFeatures"));
-    if (!features.textureCompressionBC) return prepare_fail(std::string(props.deviceName) + " no admite texturas BC7, que el juego necesita. " + driver);
+    if (!features.textureCompressionBC) return prepare_block(std::string(props.deviceName) + " no admite texturas BC7, que el juego necesita. " + driver);
     features.robustBufferAccess = VK_FALSE;
     const float priority = 1;
     const char* swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -89,7 +90,7 @@ int vk_prepare_converter() {
     VkInstance instance = VK_NULL_HANDLE;
     uint64_t a[3]{(uint64_t)&ci, 0, (uint64_t)&instance};
     if (!create || (VkResult)(int32_t)sp_vkCreateInstance(a, (void*)create) != VK_SUCCESS)
-        return prepare_fail("Vulkan no funciona en este equipo. Instala o actualiza el controlador de tu GPU.");
+        return prepare_block("Vulkan no funciona en este equipo. Instala o actualiza el controlador de tu GPU.");
     const int code = prepare_on(instance);
     std::fflush(nullptr);
     std::_Exit(code);   // sin destruir nada: el proceso solo existe para esto

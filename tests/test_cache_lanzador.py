@@ -142,6 +142,25 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
             self.assertEqual(motor["recompilar"](ui, version, str(juego)), lib2)
             self.assertEqual(ejecutar.call_count, 1)
 
+        # Con el protocolo de la ventana: el conversor falla y se puede abrir el juego de todos modos.
+        (share / "port.toml").write_text('[juego]\nversion = "@VERSION@"\n')
+        juego_falso = recomp.with_name("pb3_m4")
+        juego_falso.write_text(f"#!/bin/sh\n[ \"$1\" != --conversor ] || {{ echo '[conversor] error: MOTIVO'; exit 1; }}\ntouch {raiz}/abierto\n")
+        juego_falso.chmod(0o755)
+
+        def protocolo(*accion):
+            r = subprocess.run([sys.executable, "-I", str(lanzador), "--lanzador-interno", *accion], cwd=raiz, capture_output=True, text=True)
+            return r.returncode, [json.loads(l) for l in r.stdout.splitlines()]
+
+        codigo, mensajes = protocolo("jugar")
+        error = next(m for m in mensajes if m["tipo"] == "error")
+        self.assertEqual((codigo, error["id"], error["detalle"], mensajes[-1]["fase"]), (1, "conversor", "MOTIVO", "lista"))
+        self.assertIn("MOTIVO", Path(error["registro"]).read_text())
+        self.assertFalse((raiz / "abierto").exists())
+        self.assertEqual(protocolo("jugar", "sin-conversor")[0], 0)
+        self.assertTrue((raiz / "abierto").exists())
+        self.assertIn("sin el conversor", Path(error["registro"]).read_text())
+
 
     def test_conversor(self):
         """El conversor de la GPU: progreso, silencio si el caché vale, errores claros y cancelación que mata al compilador."""
@@ -157,12 +176,20 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
                 warnings.simplefilter("ignore")
                 e = runpy.run_path(str(ROOT / "tools/lanzador/payback3-up"), run_name="prueba")["preparar_conversor"].__globals__
 
-                def correr(guion, al_avanzar=lambda ui: None):
+                def correr(guion, al_avanzar=lambda ui: None, responde="", log=None):
+                    respuestas = iter(responde)
                     falso.write_text(f"#!/bin/sh\n[ \"$*\" = --conversor ] && [ \"$PB3_CACHE\" = {tmp}/cache/payback3 ] || exit 9\n{guion}\n")
                     falso.chmod(0o755)
                     avisos = []
 
                     class Ui(e["Interfaz"]):
+                        def __init__(self):
+                            super().__init__()
+                            self.terminal, self.log = bool(responde), log
+
+                        def leer_terminal(self, _):
+                            return next(respuestas)
+
                         def progreso(self, nombre, titulo):
                             avisos.append((nombre, titulo))
 
@@ -182,10 +209,28 @@ extern "C" int valor_enlazado() { return SUMANDO + valor_runtime(); }
                 self.assertEqual(avisos[0][0], "conversor")
                 self.assertIn("varios minutos", avisos[0][1])
                 self.assertEqual(avisos[1:], [(None, "Shader 2 de 2 · 1 min 05 s"), "conversor listo"])
-                with self.assertRaisesRegex(e["Fallo"], "^No hay una GPU compatible$"):
-                    correr("echo '[conversor] error: No hay una GPU compatible'; exit 1")
-                with self.assertRaisesRegex(e["Fallo"], "su controlador falló"):
+                # Sin Vulkan o sin GPU compatible se bloquea, sin preguntar.
+                with self.assertRaisesRegex(e["Fallo"], "^No hay una GPU compatible$") as bloqueo:
+                    correr("echo '[conversor] bloquea: No hay una GPU compatible'; exit 1", responde="a")
+                self.assertNotIsInstance(bloqueo.exception, e["FalloConversor"])
+                # Lo demás no bloquea: sin terminal sigue; en ella, reintentar, abrir o salir. El motivo queda en el registro.
+                falla = f"echo x >> {tmp}/veces; echo '[conversor] error: No compila (MOTIVO)'; exit 1"
+                veces = raiz / "veces"
+                for responde, esperadas in (("", 1), ("a", 1), ("?ra", 2)):
+                    veces.unlink(missing_ok=True)
+                    registro = io.StringIO()
+                    with contextlib.redirect_stderr(io.StringIO()) as pantalla:
+                        correr(falla, responde=responde, log=registro)
+                    self.assertEqual(len(veces.read_text().split()), esperadas)
+                    self.assertIn("No compila (MOTIVO)", pantalla.getvalue())
+                    self.assertIn("texturas incompletas o una pausa", pantalla.getvalue())
+                    self.assertIn("No compila (MOTIVO)", registro.getvalue())
+                    self.assertIn("Se sigue sin el conversor", registro.getvalue())
+                with contextlib.redirect_stderr(io.StringIO()) as pantalla:
                     correr("kill -SEGV $$")
+                    self.assertIn("su controlador falló", pantalla.getvalue())
+                    with self.assertRaises(e["Cancelado"]):
+                        correr(falla, responde="s")
                 with self.assertRaises(e["Cancelado"]):
                     correr(f"echo $$ > {tmp}/pid; {compila}; exec sleep 60", lambda ui: ui.control.cancelada.set())
                 pid = int((raiz / "pid").read_text())

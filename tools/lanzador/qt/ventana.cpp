@@ -984,6 +984,28 @@ void Ventana::finalizar(Motor::Salida salida, const QString &detalleMotor)
         archivo->setFocus();
     if (operacion == "adb-importar" && idError == "adb_descargable")
         ofrecerAdb();
+    if (idError == "conversor")
+        ofrecerConversor(operacion);
+}
+
+void Ventana::ofrecerConversor(const QString &operacion)
+{
+    auto *dialogo = new QMessageBox(QMessageBox::Warning, texto("Conversor de texturas", "Texture converter"),
+        texto("No se pudo compilar el conversor de texturas para tu GPU.", "Could not compile the texture converter for your GPU."),
+        QMessageBox::Cancel, this);
+    dialogo->setObjectName("ofrecerConversor");
+    dialogo->setAttribute(Qt::WA_DeleteOnClose);
+    dialogo->setTextFormat(Qt::PlainText);
+    dialogo->setInformativeText(mensajeMotor + "\n\n" + texto(
+        "Si abres el juego así, puede haber texturas incompletas o una pausa larga al cargar.",
+        "If you open the game anyway, textures may be incomplete or loading may pause for a long time."));
+    auto *reintentar = dialogo->addButton(texto("&Reintentar", "&Retry"), QMessageBox::AcceptRole);
+    auto *abrir = dialogo->addButton(texto("&Abrir de todos modos", "&Open anyway"), QMessageBox::DestructiveRole);
+    dialogo->button(QMessageBox::Cancel)->setText(texto("Cancelar", "Cancel"));
+    dialogo->setDefaultButton(reintentar);
+    connect(reintentar, &QPushButton::clicked, this, [this, operacion] { iniciar(operacion); });
+    connect(abrir, &QPushButton::clicked, this, [this] { iniciar("jugar", "sin-conversor"); });
+    dialogo->open();
 }
 
 void Ventana::ofrecerAdb()

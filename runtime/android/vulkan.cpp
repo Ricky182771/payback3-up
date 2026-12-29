@@ -744,6 +744,7 @@ uint64_t sp_vkGetPhysicalDeviceSurfacePresentModesKHR(uint64_t* a, void* f) {
 std::map<VkQueue, uint32_t> g_queue_family;
 VkQueue g_first_queue = VK_NULL_HANDLE;   // la primera que pide el juego (familia 0: gráficos/present)
 void tex_gpu_warm();   // vk_tex.inc
+bool g_tex_preparing = false;   // pb3_m4 --conversor (vk_prepare.inc)
 uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
     auto* gci = reinterpret_cast<const VkDeviceCreateInfo*>(a[1]);
     std::ostringstream o;
@@ -799,7 +800,7 @@ uint64_t sp_vkCreateDevice(uint64_t* a, void* f) {
     ci.ppEnabledExtensionNames = exts.data(), ci.enabledExtensionCount = (uint32_t)exts.size();
     VkResult r = FWD(f, PFN_vkCreateDevice)(reinterpret_cast<VkPhysicalDevice>(a[0]), &ci, nullptr, reinterpret_cast<VkDevice*>(a[3]));
     vlog(std::string("vkCreateDevice = ") + string_VkResult(r));
-    if (select_physical_device() && r != VK_SUCCESS) fail_gpu_start("vkCreateDevice", r);
+    if (select_physical_device() && r != VK_SUCCESS && !g_tex_preparing) fail_gpu_start("vkCreateDevice", r);
     if (r == VK_SUCCESS) {
         g_phys = reinterpret_cast<VkPhysicalDevice>(a[0]);
         g_dev = *reinterpret_cast<VkDevice*>(a[3]);

@@ -536,6 +536,56 @@ private slots:
         QTRY_COMPARE(cerrada.size(), 1);
     }
 
+    void conversorFalla()
+    {
+        qputenv("PB3_PRUEBA_MODO", "conversor-falla");
+        QFile pasos(home->filePath("pasos"));
+        QVERIFY(pasos.open(QIODevice::WriteOnly));
+        QCOMPARE(pasos.write("1234567"), 7);
+        pasos.close();
+        const auto intentos = [this] { return QFileInfo(home->filePath("intentos")).size(); };
+
+        Ventana ventana(comando(), {}, true);
+        ventana.show();
+        ventana.arrancar();
+        auto *principal = ventana.findChild<QPushButton *>("principal");
+        const auto dialogo = [&ventana] { return ventana.findChild<QMessageBox *>("ofrecerConversor"); };
+        const auto boton = [&](const QString &texto) {
+            for (auto *b : dialogo()->buttons())
+                if (b->text() == texto)
+                    return b;
+            return static_cast<QAbstractButton *>(nullptr);
+        };
+        QTRY_VERIFY(principal->isEnabled());
+        principal->click();
+        QTRY_VERIFY(dialogo() && dialogo()->isVisible());
+        QVERIFY(dialogo()->informativeText().contains("(MOTIVO)"));
+        QVERIFY(dialogo()->informativeText().contains("texturas incompletas o una pausa"));
+        const auto capturas = qEnvironmentVariable("PB3_PRUEBA_CAPTURAS");
+        if (!capturas.isEmpty())
+            QVERIFY(dialogo()->grab().save(QDir(capturas).filePath("conversor-falla.png")));
+        QCOMPARE(dialogo()->defaultButton()->text(), "&Reintentar");
+        dialogo()->defaultButton()->click();
+        QTRY_COMPARE(intentos(), 2);
+        QTRY_VERIFY(dialogo() && dialogo()->isVisible() && principal->isEnabled());
+        dialogo()->button(QMessageBox::Cancel)->click();
+        QTRY_VERIFY(!dialogo());
+        QVERIFY(ventana.findChild<QLabel *>("error")->text().contains("(MOTIVO)"));
+
+        principal->click();
+        QTRY_VERIFY(dialogo() && dialogo()->isVisible());
+        QVERIFY(boton("&Abrir de todos modos"));
+        boton("&Abrir de todos modos")->click();
+        const auto argumentos = [this] {
+            QFile f(home->filePath("argumentos"));
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        };
+        QTRY_COMPARE(argumentos(), QByteArray("sin-conversor"));
+        QTRY_VERIFY(principal->isEnabled());
+        QVERIFY(!dialogo());
+        QCOMPARE(intentos(), 3);
+    }
+
     void selectorYTema()
     {
         const auto ruta = home->filePath("Selección con espacios.apk");

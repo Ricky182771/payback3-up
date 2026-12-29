@@ -308,7 +308,7 @@ game code generated; see [docs/PORT-WINDOWS.md](docs/PORT-WINDOWS.md).
 - **"Falta el código del juego para arm64"**: you copied only `base.apk`. Copy every APK.
 - **"no admite texturas BC7"** or **"Vulkan no funciona"**: install the Vulkan driver for your GPU and check it with `vulkaninfo --summary`.
 - **The computer runs out of memory while preparing the game**: close other programs and choose fewer **Compiler threads** in the window, or run `PB3_TRABAJOS=1 ./payback3-up` in the terminal.
-- **"Compilando el conversor de texturas para tu GPU"** ("Compiling the texture converter for your GPU"): this happens once, and again after updating the graphics driver. Some drivers need several minutes. You can cancel; it starts over next time.
+- **"Compilando el conversor de texturas para tu GPU"** ("Compiling the texture converter for your GPU"): this happens once, and again after updating the graphics driver. Some drivers need several minutes. You can cancel; it starts over next time. If it fails, the launcher shows the reason and lets you retry or open the game anyway; then textures may be incomplete or loading may pause for a long time.
 - **Something stopped working after updating the port**: run `scripts/build.sh` and then `./payback3-up --reconstruir`.
 - **The game closes with an error**: open an issue with the output of `./payback3-up --diagnostico`.
 - **Windows: the preparation fails or stops for a long time while compiling**: an antivirus may be checking every file. Select **Resume**: it continues where it stopped.
